@@ -167,7 +167,7 @@ The script expects `banks.json` and the jar to live alongside it.
 
 ### Browser selection
 
-Chrome and Firefox run headless (no visible window). Safari runs in a visible window and is useful as a fallback when a bank's login flow doesn't behave correctly in headless mode.
+Chrome and Firefox run headless (no visible window), except for **OCBC**: OCBC's bot protection (Akamai) answers headless and automated browsers with an "Access Denied" page, so OCBC always opens a visible browser window, and with Chrome the automation markers (`navigator.webdriver`, the "controlled by automated test software" switch) are also hidden. Safari runs in a visible window and is useful as a fallback when a bank's login flow doesn't behave correctly in headless mode.
 
 The matching driver (chromedriver / geckodriver) is resolved automatically by Selenium Manager on every run, based on the browser version currently installed, and cached under `~/.cache/selenium`. No manual driver install is needed, and browser auto-updates are picked up immediately (a driver/browser version mismatch can make bank logins fail, e.g. UOB rejecting an approved push notification).
 

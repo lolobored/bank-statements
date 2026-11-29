@@ -63,6 +63,11 @@ public class BankStatementsApplication implements ApplicationRunner {
   private static final String UOB = "uob";
   private static final String OCBC = "ocbc";
 
+  // Banks whose bot protection (OCBC: Akamai Bot Manager) answers headless/automated browsers
+  // with an "Access Denied" page. These run in a visible window with Chrome's automation markers
+  // hidden.
+  private static final Set<String> BOT_PROTECTED_BANKS = Set.of(OCBC);
+
   private static final int CHROME_BROWSER = 0;
   private static final int FIREFOX_BROWSER = 1;
   private static final int SAFARI_BROWSER = 2;
@@ -217,7 +222,9 @@ public class BankStatementsApplication implements ApplicationRunner {
         taskBankNames.add(bank.getName());
         tasks.add(
             () -> {
-              WebDriver driver = createWebDriver(finalBrowserType, bankDownloadDir);
+              WebDriver driver =
+                  createWebDriver(
+                      finalBrowserType, bankDownloadDir, isBotProtected(bank.getName()));
               activeDrivers.add(driver);
               try {
                 return service.downloadStatements(driver, bank, bankDownloadDir.toString());
@@ -311,18 +318,32 @@ public class BankStatementsApplication implements ApplicationRunner {
     };
   }
 
-  private WebDriver createWebDriver(int browserType, Path downloadDir) {
+  static boolean isBotProtected(String bankName) {
+    return BOT_PROTECTED_BANKS.contains(bankName);
+  }
+
+  static ChromeOptions chromeOptions(Path downloadDir, boolean botProtected) {
+    ChromeOptions opts = new ChromeOptions();
+    opts.addArguments("--window-size=1920,1080", "--disable-popup-blocking");
+    if (botProtected) {
+      // Visible window + no navigator.webdriver flag / "controlled by automated software" switch
+      opts.addArguments("--disable-blink-features=AutomationControlled");
+      opts.setExperimentalOption("excludeSwitches", List.of("enable-automation"));
+    } else {
+      opts.addArguments("--headless=new");
+    }
+    Map<String, Object> prefs = new HashMap<>();
+    prefs.put("profile.default_content_settings.popups", 0);
+    prefs.put("download.default_directory", downloadDir.toAbsolutePath().toString());
+    opts.setExperimentalOption("prefs", prefs);
+    return opts;
+  }
+
+  private WebDriver createWebDriver(int browserType, Path downloadDir, boolean botProtected) {
     switch (browserType) {
       case CHROME_BROWSER:
         {
-          ChromeOptions opts = new ChromeOptions();
-          opts.addArguments(
-              "--headless=new", "--window-size=1920,1080", "--disable-popup-blocking");
-          Map<String, Object> prefs = new HashMap<>();
-          prefs.put("profile.default_content_settings.popups", 0);
-          prefs.put("download.default_directory", downloadDir.toAbsolutePath().toString());
-          opts.setExperimentalOption("prefs", prefs);
-          return new ChromeDriver(opts);
+          return new ChromeDriver(chromeOptions(downloadDir, botProtected));
         }
       case FIREFOX_BROWSER:
         {
@@ -332,7 +353,9 @@ public class BankStatementsApplication implements ApplicationRunner {
           profile.setPreference("browser.download.dir", downloadDir.toAbsolutePath().toString());
           profile.setPreference("browser.helperApps.neverAsk.saveToDisk", "application/x-gzip");
           FirefoxOptions opts = new FirefoxOptions();
-          opts.addArguments("--headless");
+          if (!botProtected) {
+            opts.addArguments("--headless");
+          }
           opts.setProfile(profile);
           return new FirefoxDriver(opts);
         }
