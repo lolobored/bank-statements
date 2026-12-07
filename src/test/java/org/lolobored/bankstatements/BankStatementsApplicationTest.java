@@ -11,6 +11,9 @@ import org.openqa.selenium.chrome.ChromeOptions;
 class BankStatementsApplicationTest {
 
   private static final Path DOWNLOADS = Path.of("/tmp/downloads");
+  private static final String USER_AGENT =
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)"
+          + " Chrome/158.0.0.0 Safari/537.36";
 
   @Test
   void ocbcIsBotProtected() {
@@ -26,31 +29,64 @@ class BankStatementsApplicationTest {
   }
 
   @Test
-  void botProtectedChromeIsVisibleAndHidesAutomation() {
+  void botProtectedChromeIsHeadlessWithRegularUserAgentAndHiddenAutomation() {
     Map<String, Object> chrome =
-        chromeCaps(BankStatementsApplication.chromeOptions(DOWNLOADS, true));
+        chromeCaps(BankStatementsApplication.chromeOptions(DOWNLOADS, false, true, USER_AGENT));
 
     assertThat(args(chrome))
-        .doesNotContain("--headless=new")
+        .contains("--headless=new")
+        .contains("--user-agent=" + USER_AGENT)
         .contains("--disable-blink-features=AutomationControlled");
     assertThat(chrome.get("excludeSwitches")).isEqualTo(List.of("enable-automation"));
   }
 
   @Test
+  void botProtectedChromeIsVisibleWhenNoUserAgentIsAvailable() {
+    Map<String, Object> chrome =
+        chromeCaps(BankStatementsApplication.chromeOptions(DOWNLOADS, false, true, null));
+
+    assertThat(args(chrome))
+        .doesNotContain("--headless=new")
+        .noneMatch(a -> a.startsWith("--user-agent="))
+        .contains("--disable-blink-features=AutomationControlled");
+    assertThat(chrome.get("excludeSwitches")).isEqualTo(List.of("enable-automation"));
+  }
+
+  @Test
+  void headedBotProtectedChromeIsVisibleWithBrowserUserAgent() {
+    Map<String, Object> chrome =
+        chromeCaps(BankStatementsApplication.chromeOptions(DOWNLOADS, true, true, USER_AGENT));
+
+    assertThat(args(chrome))
+        .doesNotContain("--headless=new")
+        .noneMatch(a -> a.startsWith("--user-agent="))
+        .contains("--disable-blink-features=AutomationControlled");
+  }
+
+  @Test
   void regularChromeIsHeadlessWithoutStealthFlags() {
     Map<String, Object> chrome =
-        chromeCaps(BankStatementsApplication.chromeOptions(DOWNLOADS, false));
+        chromeCaps(BankStatementsApplication.chromeOptions(DOWNLOADS, false, false, USER_AGENT));
 
     assertThat(args(chrome))
         .contains("--headless=new")
+        .noneMatch(a -> a.startsWith("--user-agent="))
         .doesNotContain("--disable-blink-features=AutomationControlled");
     assertThat(chrome).doesNotContainKey("excludeSwitches");
   }
 
   @Test
+  void headedRegularChromeIsVisible() {
+    Map<String, Object> chrome =
+        chromeCaps(BankStatementsApplication.chromeOptions(DOWNLOADS, true, false, null));
+
+    assertThat(args(chrome)).doesNotContain("--headless=new");
+  }
+
+  @Test
   void chromeDownloadsGoToBankDirectory() {
     Map<String, Object> chrome =
-        chromeCaps(BankStatementsApplication.chromeOptions(DOWNLOADS, false));
+        chromeCaps(BankStatementsApplication.chromeOptions(DOWNLOADS, false, false, null));
 
     @SuppressWarnings("unchecked")
     Map<String, Object> prefs = (Map<String, Object>) chrome.get("prefs");

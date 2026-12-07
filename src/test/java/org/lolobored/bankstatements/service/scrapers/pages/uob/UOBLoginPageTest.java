@@ -51,15 +51,14 @@ class UOBLoginPageTest {
   /** The login form only renders once the page has been loaded {@code loadsNeeded} times. */
   private void formRendersAfterLoads(int loadsNeeded) {
     when(driver.findElement(any(By.class)))
-        .thenAnswer(
-            inv -> {
-              By by = inv.getArgument(0);
-              if (by.equals(LOG_IN_AGAIN_BUTTON)
-                  || (by.equals(USERNAME_FIELD) && pageLoads.get() < loadsNeeded)) {
-                throw new NoSuchElementException("blank page");
-              }
-              return element;
-            });
+        .thenAnswer(inv -> {
+          By by = inv.getArgument(0);
+          if (by.equals(LOG_IN_AGAIN_BUTTON)
+              || (by.equals(USERNAME_FIELD) && pageLoads.get() < loadsNeeded)) {
+            throw new NoSuchElementException("blank page");
+          }
+          return element;
+        });
   }
 
   @Test

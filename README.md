@@ -167,7 +167,9 @@ The script expects `banks.json` and the jar to live alongside it.
 
 ### Browser selection
 
-Chrome and Firefox run headless (no visible window), except for **OCBC**: OCBC's bot protection (Akamai) answers headless and automated browsers with an "Access Denied" page, so OCBC always opens a visible browser window, and with Chrome the automation markers (`navigator.webdriver`, the "controlled by automated test software" switch) are also hidden. Safari runs in a visible window and is useful as a fallback when a bank's login flow doesn't behave correctly in headless mode.
+Chrome and Firefox run headless (no visible window). Safari runs in a visible window and is useful as a fallback when a bank's login flow doesn't behave correctly in headless mode. Pass `--headed` to show the Chrome/Firefox windows (useful for debugging).
+
+**OCBC** is bot-protected (Akamai) and answers the `HeadlessChrome` user-agent and automated browsers with an "Access Denied" page. With Chrome, OCBC still runs headless but with the automation markers hidden (`navigator.webdriver`, the "controlled by automated test software" switch) and a regular Chrome user-agent built from the installed Chrome's major version (read via `Google Chrome --version`). If that version can't be read, or with Firefox, OCBC falls back to a visible window. If OCBC starts blocking the headless browser again, `--headed` brings back the visible-window behaviour.
 
 The matching driver (chromedriver / geckodriver) is resolved automatically by Selenium Manager on every run, based on the browser version currently installed, and cached under `~/.cache/selenium`. No manual driver install is needed, and browser auto-updates are picked up immediately (a driver/browser version mismatch can make bank logins fail, e.g. UOB rejecting an approved push notification).
 
@@ -180,6 +182,9 @@ The matching driver (chromedriver / geckodriver) is resolved automatically by Se
 
 # Visible Safari window — fallback
 ./download-ofx --monthly --browser=safari
+
+# Visible Chrome windows (debugging, or if OCBC blocks headless again)
+./download-ofx --monthly --headed
 ```
 
 ### Keeping up to date
@@ -261,6 +266,7 @@ java -jar bank-statements-<VERSION>.jar --json=<path/to/config.json> --output=<o
 | `--days=<n>` | Only include transactions from the last `n` days |
 | `--date=<yyyy-MM-dd>` | Only include transactions on or after this date |
 | `--browser=<name>` | Browser to use: `chrome` (default, headless), `firefox` (headless), `safari` (visible window — useful as fallback) |
+| `--headed` | Show the Chrome/Firefox browser windows instead of running headless |
 | `--screenshots=<dir>` | Directory where error screenshots are saved on scraping failure. Defaults to `~/Downloads` |
 | `--history=<dir>` | Directory for the fuzzy-dedup history files. Defaults to `<output>/tx-history` |
 

@@ -20,6 +20,7 @@ import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationServic
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
 import org.lolobored.bankstatements.service.ofx.OfxConversionService;
 import org.lolobored.bankstatements.service.scrapers.*;
+import org.lolobored.bankstatements.utils.ChromeUserAgent;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.WebDriver;
@@ -64,8 +65,9 @@ public class BankStatementsApplication implements ApplicationRunner {
   private static final String OCBC = "ocbc";
 
   // Banks whose bot protection (OCBC: Akamai Bot Manager) answers headless/automated browsers
-  // with an "Access Denied" page. These run in a visible window with Chrome's automation markers
-  // hidden.
+  // with an "Access Denied" page. With Chrome they run headless with the automation markers hidden
+  // and a regular (non-"HeadlessChrome") user-agent; when the installed Chrome version can't be
+  // read to build that user-agent, or with Firefox, they run in a visible window instead.
   private static final Set<String> BOT_PROTECTED_BANKS = Set.of(OCBC);
 
   private static final int CHROME_BROWSER = 0;
@@ -80,15 +82,14 @@ public class BankStatementsApplication implements ApplicationRunner {
     var app = ctx.getBean(BankStatementsApplication.class);
     Runtime.getRuntime()
         .addShutdownHook(
-            new Thread(
-                () -> {
-                  for (WebDriver driver : app.activeDrivers) {
-                    try {
-                      driver.quit();
-                    } catch (Exception ignored) {
-                    }
-                  }
-                }));
+            new Thread(() -> {
+              for (WebDriver driver : app.activeDrivers) {
+                try {
+                  driver.quit();
+                } catch (Exception ignored) {
+                }
+              }
+            }));
   }
 
   @Override
@@ -146,6 +147,8 @@ public class BankStatementsApplication implements ApplicationRunner {
       System.exit(-1);
     }
 
+    boolean headed = args.containsOption("headed");
+
     int browserType = CHROME_BROWSER;
     if (args.getOptionValues("browser") != null) {
       switch (args.getOptionValues("browser").get(0).toLowerCase().trim()) {
@@ -202,8 +205,22 @@ public class BankStatementsApplication implements ApplicationRunner {
         bitwardenService.resolveCredentials(bank);
       }
 
+      String regularUserAgent = null;
+      if (browserType == CHROME_BROWSER
+          && !headed
+          && banks.stream().anyMatch(b -> b.isEnabled() && isBotProtected(b.getName()))) {
+        regularUserAgent = ChromeUserAgent.detect().orElse(null);
+        if (regularUserAgent == null) {
+          logger.warn(
+              "Could not read the installed Chrome version: bot-protected banks will run in a"
+                  + " visible window");
+        }
+      }
+
       // Build one task per enabled bank — each gets its own WebDriver and download subdirectory
       final int finalBrowserType = browserType;
+      final boolean finalHeaded = headed;
+      final String finalUserAgent = regularUserAgent;
       final File finalScreenshotsDirectory = screenshotsDirectory;
       List<Callable<List<Statement>>> tasks = new ArrayList<>();
       List<String> taskBankNames = new ArrayList<>();
@@ -220,22 +237,25 @@ public class BankStatementsApplication implements ApplicationRunner {
         Files.createDirectories(bankDownloadDir);
 
         taskBankNames.add(bank.getName());
-        tasks.add(
-            () -> {
-              WebDriver driver =
-                  createWebDriver(
-                      finalBrowserType, bankDownloadDir, isBotProtected(bank.getName()));
-              activeDrivers.add(driver);
-              try {
-                return service.downloadStatements(driver, bank, bankDownloadDir.toString());
-              } catch (Exception e) {
-                saveErrorScreenshot(driver, bank.getName(), finalScreenshotsDirectory);
-                throw e;
-              } finally {
-                activeDrivers.remove(driver);
-                driver.quit();
-              }
-            });
+        tasks.add(() -> {
+          WebDriver driver =
+              createWebDriver(
+                  finalBrowserType,
+                  bankDownloadDir,
+                  finalHeaded,
+                  isBotProtected(bank.getName()),
+                  finalUserAgent);
+          activeDrivers.add(driver);
+          try {
+            return service.downloadStatements(driver, bank, bankDownloadDir.toString());
+          } catch (Exception e) {
+            saveErrorScreenshot(driver, bank.getName(), finalScreenshotsDirectory);
+            throw e;
+          } finally {
+            activeDrivers.remove(driver);
+            driver.quit();
+          }
+        });
       }
 
       // Run all banks in parallel
@@ -275,11 +295,10 @@ public class BankStatementsApplication implements ApplicationRunner {
 
       // Apply per-account currency overrides before filtering (filtering may modify account
       // numbers)
-      statements.forEach(
-          s -> {
-            String currency = accountCurrencies.get(s.getAccountNumber());
-            if (currency != null) s.setCurrency(currency);
-          });
+      statements.forEach(s -> {
+        String currency = accountCurrencies.get(s.getAccountNumber());
+        if (currency != null) s.setCurrency(currency);
+      });
 
       statements =
           statementsFilterService.filterStatements(statements, startingDate, accountReplacements);
@@ -322,15 +341,29 @@ public class BankStatementsApplication implements ApplicationRunner {
     return BOT_PROTECTED_BANKS.contains(bankName);
   }
 
-  static ChromeOptions chromeOptions(Path downloadDir, boolean botProtected) {
+  /**
+   * Bot-protected banks only run headless when a regular user-agent is available to replace the
+   * "HeadlessChrome" one.
+   */
+  static boolean runsHeadless(boolean headed, boolean botProtected, String regularUserAgent) {
+    return !headed && (!botProtected || regularUserAgent != null);
+  }
+
+  static ChromeOptions chromeOptions(
+      Path downloadDir, boolean headed, boolean botProtected, String regularUserAgent) {
     ChromeOptions opts = new ChromeOptions();
     opts.addArguments("--window-size=1920,1080", "--disable-popup-blocking");
+    boolean headless = runsHeadless(headed, botProtected, regularUserAgent);
+    if (headless) {
+      opts.addArguments("--headless=new");
+    }
     if (botProtected) {
-      // Visible window + no navigator.webdriver flag / "controlled by automated software" switch
+      // No navigator.webdriver flag / "controlled by automated software" switch
       opts.addArguments("--disable-blink-features=AutomationControlled");
       opts.setExperimentalOption("excludeSwitches", List.of("enable-automation"));
-    } else {
-      opts.addArguments("--headless=new");
+      if (headless) {
+        opts.addArguments("--user-agent=" + regularUserAgent);
+      }
     }
     Map<String, Object> prefs = new HashMap<>();
     prefs.put("profile.default_content_settings.popups", 0);
@@ -339,11 +372,17 @@ public class BankStatementsApplication implements ApplicationRunner {
     return opts;
   }
 
-  private WebDriver createWebDriver(int browserType, Path downloadDir, boolean botProtected) {
+  private WebDriver createWebDriver(
+      int browserType,
+      Path downloadDir,
+      boolean headed,
+      boolean botProtected,
+      String regularUserAgent) {
     switch (browserType) {
       case CHROME_BROWSER:
         {
-          return new ChromeDriver(chromeOptions(downloadDir, botProtected));
+          return new ChromeDriver(
+              chromeOptions(downloadDir, headed, botProtected, regularUserAgent));
         }
       case FIREFOX_BROWSER:
         {
@@ -353,7 +392,7 @@ public class BankStatementsApplication implements ApplicationRunner {
           profile.setPreference("browser.download.dir", downloadDir.toAbsolutePath().toString());
           profile.setPreference("browser.helperApps.neverAsk.saveToDisk", "application/x-gzip");
           FirefoxOptions opts = new FirefoxOptions();
-          if (!botProtected) {
+          if (!headed && !botProtected) {
             opts.addArguments("--headless");
           }
           opts.setProfile(profile);
