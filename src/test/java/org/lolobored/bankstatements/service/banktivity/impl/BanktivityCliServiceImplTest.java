@@ -30,25 +30,27 @@ class BanktivityCliServiceImplTest {
          {"accountAmount":18.56,"accountName":"Groceries","id":88701}]}]
       """;
 
-  private static final String SOURCE_88617 =
+  private static final String DETAILS =
       """
-      [{"amount":-500,"date":"2026-12-28","details":"OTHR-Other 4223 to Me-","sourceType":"ofx"}]
+      [{"line":88617,"details":"OTHR-Other 4223 to Me-"},{"line":88700,"details":"7-ELEVEN SGP"}]
       """;
 
   private final List<List<String>> calls = new ArrayList<>();
 
-  private BanktivityCliServiceImpl service(String sourceJson) {
-    return new BanktivityCliServiceImpl(command -> {
-      if (command.get(0).endsWith("sqlite3")) throw new IOException("not in this test");
-      calls.add(command);
-      return command.contains("transactions") ? TRANSACTIONS : sourceJson;
-    });
+  private BanktivityCliServiceImpl service(String details) {
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(command -> {
+          calls.add(command);
+          return command.contains("transactions") ? TRANSACTIONS : details;
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+    return service;
   }
 
   @Test
   void keepsOnlyLinesOfTheRequestedAccount() {
     List<BanktivityEntry> entries =
-        service(SOURCE_88617)
+        service(DETAILS)
             .findEntries(
                 "ocbc-savings",
                 LocalDate.of(2026, 12, 20),
@@ -67,17 +69,15 @@ class BanktivityCliServiceImplTest {
   }
 
   @Test
-  void fetchesRawDetailsOnlyForAmountsOfInterest() {
-    service(SOURCE_88617)
+  void readsNoDescriptionWhenNoAmountIsOfInterest() {
+    service(DETAILS)
         .findEntries(
             "ocbc-savings",
             LocalDate.of(2026, 12, 20),
             LocalDate.of(2026, 12, 31),
-            Set.of(new BigDecimal("-500")));
+            Set.of(new BigDecimal("-7")));
 
-    assertThat(calls).hasSize(2);
-    assertThat(calls.get(1))
-        .containsExactly("banktivity-cli", "line-items", "source", "88617", "--format", "compact");
+    assertThat(calls).hasSize(1);
   }
 
   @Test
@@ -164,12 +164,12 @@ class BanktivityCliServiceImplTest {
         """;
     BanktivityCliServiceImpl service =
         new BanktivityCliServiceImpl(command -> {
-          if (command.get(0).endsWith("sqlite3")) throw new IOException("not in this test");
           return command.contains("transactions")
               ? imported
-              : "[{\"details\":\"AMAZON MKTPLC SG SINGAPORE SGP\"}]";
+              : "[{\"line\":88000,\"details\":\"AMAZON MKTPLC SG SINGAPORE SGP\"}]";
         });
 
+    service.configure("cli", "/tmp/Test.bank8");
     assertThat(
             service
                 .findEntries(
@@ -374,18 +374,17 @@ class BanktivityCliServiceImplTest {
   }
 
   @Test
-  void asksTheCliForEachDescriptionWhenTheyCannotBeReadAtOnce() {
+  void unreadableDescriptionsAreAFailure() {
+    // without them, everything already in Banktivity would look new
     BanktivityCliServiceImpl service =
         new BanktivityCliServiceImpl(command -> {
-          calls.add(command);
           if (command.get(0).endsWith("sqlite3")) throw new IOException("no such table");
-          return command.contains("transactions") ? TRANSACTIONS : SOURCE_88617;
+          return TRANSACTIONS;
         });
     service.configure("cli", "/tmp/Test.bank8");
 
-    var lines = service.lines("ocbc-savings", LocalDate.of(2026, 12, 1));
-
-    assertThat(lines).extracting(l -> l.rawDetails()).containsOnly("OTHR-Other 4223 to Me-");
-    assertThat(calls).filteredOn(c -> c.get(0).endsWith("sqlite3")).hasSize(1);
+    assertThatThrownBy(() -> service.lines("ocbc-savings", LocalDate.of(2026, 12, 1)))
+        .isInstanceOf(BanktivityException.class)
+        .hasMessageContaining("no such table");
   }
 }
