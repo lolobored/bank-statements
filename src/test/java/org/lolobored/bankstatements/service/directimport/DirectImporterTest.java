@@ -401,7 +401,7 @@ class DirectImporterTest {
   }
 
   @Test
-  void keepsTheTenLatestCopies() throws Exception {
+  void keepsTheThreeLatestCopies() throws Exception {
     for (int i = 0; i < 12; i++) {
       Files.createDirectories(imports.resolve("2026-11-%02d_100000".formatted(i + 1)));
     }
@@ -412,9 +412,9 @@ class DirectImporterTest {
 
     try (Stream<Path> left = Files.list(imports)) {
       assertThat(left.map(p -> p.getFileName().toString()))
-          .hasSize(11)
-          .contains("my notes", "2026-11-12_100000")
-          .doesNotContain("2026-11-03_100000");
+          .hasSize(4)
+          .contains("my notes", "2026-11-12_100000", "2026-11-11_100000")
+          .doesNotContain("2026-11-10_100000");
     }
   }
 }

@@ -24,7 +24,7 @@ import org.lolobored.bankstatements.model.banktivity.NewTransaction;
  */
 class ImportFolder {
 
-  static final int KEPT = 10;
+  static final int KEPT = 3;
 
   private static final String NAME_PATTERN = "\\d{4}-\\d{2}-\\d{2}_\\d{6}(-\\d+)?";
   private static final String CREATED = "created.jsonl";

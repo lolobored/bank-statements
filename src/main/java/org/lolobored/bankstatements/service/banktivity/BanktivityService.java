@@ -32,7 +32,7 @@ public interface BanktivityService {
   /**
    * Returns the lines of a Banktivity account dated between {@code from} and {@code to}
    * (inclusive). The raw import description is given only for lines whose amount is in {@code
-   * amountsOfInterest}, since reading it can cost one CLI call per line.
+   * amountsOfInterest}.
    *
    * @throws BanktivityException if the CLI cannot be run or reports an error
    */

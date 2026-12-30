@@ -49,7 +49,6 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   static final String DEFAULT_CLI_NAME = "banktivity-cli";
   private static final long TIMEOUT_SECONDS = 60;
   private static final long WRITE_TIMEOUT_SECONDS = 600;
-  private static final int PARALLEL_READS = 8;
   private static final Set<String> WRITES = Set.of("transactions import", "transactions delete");
 
   /** Part of macOS. */
@@ -80,8 +79,8 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   private String cliPath;
   private String vaultPath;
 
-  /** The bank's description by line id, read once. Empty when it has to be asked line by line. */
-  private Optional<Map<String, String>> allDetails;
+  /** The bank's description by line id, or null until it is read. */
+  private Map<String, String> allDetails;
 
   public BanktivityCliServiceImpl() {
     this.runner = BanktivityCliServiceImpl::runProcess;
@@ -158,7 +157,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     JsonNode transactions =
         call(
             "transactions", "list", "--account-name", accountName, "--start-date", from.toString());
-    List<java.util.concurrent.Callable<BanktivityLine>> reads = new ArrayList<>();
+    List<BanktivityLine> lines = new ArrayList<>();
     for (JsonNode transaction : transactions) {
       LocalDate date = LocalDate.parse(transaction.path("date").asText());
       String title = transaction.path("title").asText("");
@@ -172,7 +171,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
         BigDecimal amount = normalizeAmount(line.path("accountAmount").decimalValue());
         String lineId = line.path("id").asText();
         String memo = memoOf(line);
-        reads.add(() ->
+        lines.add(
             new BanktivityLine(
                 date,
                 amount,
@@ -181,24 +180,8 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
                 memo != null ? memo : rawDetails(lineId)));
       }
     }
-    // one read-only CLI call per line if they can't be read at once: run several together
-    java.util.concurrent.ExecutorService pool =
-        java.util.concurrent.Executors.newFixedThreadPool(PARALLEL_READS);
-    try {
-      List<BanktivityLine> lines = new ArrayList<>();
-      for (var future : pool.invokeAll(reads)) lines.add(future.get());
-      logger.info("Banktivity account [{}]: {} lines since {}", accountName, lines.size(), from);
-      return lines;
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new BanktivityException("interrupted while reading " + accountName, e);
-    } catch (java.util.concurrent.ExecutionException e) {
-      throw e.getCause() instanceof BanktivityException be
-          ? be
-          : new BanktivityException("reading " + accountName + " failed", e.getCause());
-    } finally {
-      pool.shutdownNow();
-    }
+    logger.info("Banktivity account [{}]: {} lines since {}", accountName, lines.size(), from);
+    return lines;
   }
 
   @Override
@@ -398,38 +381,28 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
 
   /** The bank's original description for a line item, or null for a manual entry. */
   private String rawDetails(String lineItemId) {
-    Optional<Map<String, String>> all = allDetails();
-    if (all.isPresent()) return all.get().get(lineItemId);
-    JsonNode sources = call("line-items", "source", lineItemId);
-    for (JsonNode source : sources) {
-      String details = source.path("details").asText(null);
-      if (details != null && !details.isBlank()) return details;
-    }
-    return null;
+    if (allDetails == null) allDetails = readAllDetails();
+    return allDetails.get(lineItemId);
   }
 
   /**
-   * One read-only query on the vault's database, as the CLI only gives the description of one line
-   * per call, and there are more than a thousand to read.
+   * One read-only query on the vault's database, as the CLI doesn't give the descriptions. A
+   * failure isn't ignored: without them, everything already in Banktivity would look new.
    */
-  private synchronized Optional<Map<String, String>> allDetails() {
-    if (allDetails != null) return allDetails;
+  private Map<String, String> readAllDetails() {
+    String database = vault().resolve("StoreContent/core.sql").toString();
+    Map<String, String> details = new HashMap<>();
     try {
-      String database = vault().resolve("StoreContent/core.sql").toString();
       String json = runner.run(List.of(SQLITE, "-readonly", "-json", database, ALL_DETAILS));
-      Map<String, String> details = new HashMap<>();
       // sqlite3 prints nothing at all when there are no rows
-      if (!json.isBlank()) {
-        for (JsonNode row : objectMapper.readTree(json)) {
-          details.putIfAbsent(row.path("line").asText(), row.path("details").asText());
-        }
+      if (json.isBlank()) return details;
+      for (JsonNode row : objectMapper.readTree(json)) {
+        details.putIfAbsent(row.path("line").asText(), row.path("details").asText());
       }
-      allDetails = Optional.of(details);
-    } catch (IOException | BanktivityException e) {
-      logger.info("Reading the bank descriptions one by one, which is slower: {}", e.getMessage());
-      allDetails = Optional.empty();
+      return details;
+    } catch (IOException e) {
+      throw new BanktivityException("cannot read the bank descriptions: " + e.getMessage(), e);
     }
-    return allDetails;
   }
 
   private JsonNode call(String... arguments) {
