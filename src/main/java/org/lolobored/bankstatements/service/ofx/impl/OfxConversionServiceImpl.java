@@ -65,7 +65,7 @@ public class OfxConversionServiceImpl implements OfxConversionService {
           .append(transaction.getDate().format(DATE_FORMATTER))
           .append("\n");
       if (StringUtils.isNotEmpty(transaction.getReference())) {
-        ofx.append("\t\t\t\t\t<FTID>").append(transaction.getReference()).append("\n");
+        ofx.append("\t\t\t\t\t<FITID>").append(transaction.getReference()).append("\n");
         ofx.append("\t\t\t\t\t<REFNUM>").append(transaction.getReference()).append("\n");
       }
       ofx.append("\t\t\t\t\t<TRNAMT>").append(transaction.getAmount()).append("\n");
