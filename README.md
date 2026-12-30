@@ -315,7 +315,7 @@ java -jar bank-statements-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--undo-import` | Delete what the last import created. Nothing is downloaded |
 | `--import-backups=<dir>` | Where an import copies the vault first. Defaults to `banktivity-imports` next to the JSON file |
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
-| `--banktivity-vault=<path>` | Banktivity `.bank8` vault to use. Defaults to the CLI's own choice (`BANKTIVITY_FILE_PATH`, or the single Banktivity 10 vault) |
+| `--banktivity-vault=<path>` | Banktivity `.bank8` vault to use. Defaults to `BANKTIVITY_FILE_PATH`, or else the single Banktivity 10 vault. With several vaults, it has to be set |
 
 If none of the date options are provided, all available transactions are downloaded.
 

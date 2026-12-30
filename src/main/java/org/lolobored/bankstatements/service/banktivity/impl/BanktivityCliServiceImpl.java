@@ -75,6 +75,8 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   private final ObjectMapper objectMapper =
       new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
   private final CommandRunner runner;
+  private final String environmentVault;
+  private final Path library;
 
   private String cliPath;
   private String vaultPath;
@@ -84,11 +86,15 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
 
   public BanktivityCliServiceImpl() {
     this.runner = BanktivityCliServiceImpl::runProcess;
+    this.environmentVault = System.getenv("BANKTIVITY_FILE_PATH");
+    this.library = DEFAULT_VAULTS;
     this.cliPath = defaultCliPath();
   }
 
-  BanktivityCliServiceImpl(CommandRunner runner) {
+  BanktivityCliServiceImpl(CommandRunner runner, String environmentVault, Path library) {
     this.runner = runner;
+    this.environmentVault = environmentVault;
+    this.library = library;
     this.cliPath = DEFAULT_CLI_NAME;
   }
 
@@ -254,13 +260,13 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   @Override
   public Path vault() {
     if (vaultPath != null) return Path.of(vaultPath);
-    String fromEnvironment = System.getenv("BANKTIVITY_FILE_PATH");
-    if (fromEnvironment != null && !fromEnvironment.isBlank()) return Path.of(fromEnvironment);
-    try (Stream<Path> files = Files.walk(DEFAULT_VAULTS, 2)) {
-      List<Path> vaults = files.filter(p -> p.toString().endsWith(".bank8")).toList();
+    if (environmentVault != null && !environmentVault.isBlank()) return Path.of(environmentVault);
+    try (Stream<Path> files = Files.walk(library, 2)) {
+      List<Path> vaults =
+          files.filter(p -> p.toString().endsWith(".bank8") && Files.isDirectory(p)).toList();
       if (vaults.size() == 1) return vaults.get(0);
       throw new BanktivityException(
-          vaults.size() + " vaults in " + DEFAULT_VAULTS + ", set --banktivity-vault", null);
+          vaults.size() + " vaults in " + library + ", set --banktivity-vault", null);
     } catch (IOException | UncheckedIOException e) {
       throw new BanktivityException(
           "cannot look for the vault (" + e.getMessage() + "), set --banktivity-vault", e);
@@ -285,7 +291,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
       Path file = Files.createTempFile("bank-statements-import", ".json");
       try {
         Files.writeString(file, objectMapper.writeValueAsString(input));
-        created = write("transactions", "import", "--file=" + file);
+        created = call("transactions", "import", "--file=" + file);
       } finally {
         Files.deleteIfExists(file);
       }
@@ -334,7 +340,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   public Optional<StoredTransaction> find(long transactionId) {
     JsonNode found;
     try {
-      found = callVault(vaultPath, "transactions", "get", String.valueOf(transactionId));
+      found = call("transactions", "get", String.valueOf(transactionId));
     } catch (BanktivityException e) {
       if (e.getMessage().contains("[not_found]")) return Optional.empty();
       throw e;
@@ -357,17 +363,12 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
 
   @Override
   public void delete(long transactionId) {
-    write("transactions", "delete", String.valueOf(transactionId));
+    call("transactions", "delete", String.valueOf(transactionId));
   }
 
   /** The only commands allowed to write; every other one runs with the read-only guard. */
   static boolean isWrite(List<String> command) {
     return command.size() > 2 && WRITES.contains(command.get(1) + " " + command.get(2));
-  }
-
-  /** Names the vault, so that what is changed is what was copied. */
-  private JsonNode write(String... arguments) {
-    return callVault(vault().toString(), arguments);
   }
 
   /**
@@ -405,18 +406,17 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     }
   }
 
+  /**
+   * Always names the vault: the CLI doesn't look for it, and what is read, copied and changed has
+   * to be the same one.
+   */
   private JsonNode call(String... arguments) {
-    return callVault(vaultPath, arguments);
-  }
-
-  private JsonNode callVault(String vault, String... arguments) {
+    String vault = vault().toString();
     List<String> command = new ArrayList<>();
     command.add(cliPath);
     command.addAll(List.of(arguments));
-    if (vault != null) {
-      command.add("--vault");
-      command.add(vault);
-    }
+    command.add("--vault");
+    command.add(vault);
     command.add("--format");
     command.add("compact");
     try {
