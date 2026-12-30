@@ -29,11 +29,7 @@ class ImportPlanTest {
         "ocbc-card",
         tx("BILL PAYMENT INB 5413", "500.00"),
         new ImportSuggestion(
-            "credit card payment",
-            null,
-            "ocbc-savings",
-            "rule → template 3",
-            List.of("transfer")));
+            "credit card payment", null, "ocbc-savings", "rule → template 3", List.of("transfer")));
     plan.add(
         "ocbc-card",
         tx("SOME NEW SHOP", "-5.00"),

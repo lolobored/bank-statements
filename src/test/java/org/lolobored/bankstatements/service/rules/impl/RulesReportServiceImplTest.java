@@ -144,8 +144,7 @@ class RulesReportServiceImplTest {
 
   @Test
   void transferTemplateAgreesWithAnyTransfer() {
-    assertThat(RulesReportServiceImpl.sameCategory("<transfer> ocbc-card", "<transfer>"))
-        .isTrue();
+    assertThat(RulesReportServiceImpl.sameCategory("<transfer> ocbc-card", "<transfer>")).isTrue();
     assertThat(RulesReportServiceImpl.sameCategory("Groceries", "<transfer>")).isFalse();
     assertThat(
             RulesReportServiceImpl.keptCategory(

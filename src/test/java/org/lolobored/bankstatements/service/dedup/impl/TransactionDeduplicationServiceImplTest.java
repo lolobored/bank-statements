@@ -356,10 +356,8 @@ class TransactionDeduplicationServiceImplTest {
   @Test
   void reorderedWordsAreNearDuplicate() {
     // OCBC moved the reference number between two downloads
-    Transaction tx =
-        tx(LocalDate.of(2026, 12, 21), "-500.00", "to John Doe OTHR-Other 9876543210");
-    var historical =
-        historical("2026-12-21", "-500.00", "othr other 9876543210 to john doe");
+    Transaction tx = tx(LocalDate.of(2026, 12, 21), "-500.00", "to John Doe OTHR-Other 9876543210");
+    var historical = historical("2026-12-21", "-500.00", "othr other 9876543210 to john doe");
     assertThat(service.isNearDuplicate(tx, historical, 5, 0.85)).isTrue();
   }
 
