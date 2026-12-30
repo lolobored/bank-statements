@@ -2,10 +2,13 @@ package org.lolobored.bankstatements;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.lolobored.bankstatements.model.config.Account;
+import org.lolobored.bankstatements.model.config.Bank;
 import org.openqa.selenium.chrome.ChromeOptions;
 
 class BankStatementsApplicationTest {
@@ -14,6 +17,41 @@ class BankStatementsApplicationTest {
   private static final String USER_AGENT =
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)"
           + " Chrome/158.0.0.0 Safari/537.36";
+
+  @Test
+  void configAllowsCommentsAndTrailingCommas() throws Exception {
+    String json =
+        """
+        [
+          // OCBC
+          {
+            "name": "ocbc",
+            "accounts": [
+              { "accountId": "501-234567-001", "type": "DEBIT" },
+              /* not used yet
+              { "accountId": "4000-0000-0000-5678", "type": "CREDIT" },
+              */
+            ],
+          },
+        ]
+        """;
+
+    List<Bank> banks =
+        BankStatementsApplication.configObjectMapper()
+            .readValue(json, new TypeReference<List<Bank>>() {});
+
+    assertThat(banks).singleElement().extracting(Bank::getName).isEqualTo("ocbc");
+    assertThat(banks.get(0).getAccounts())
+        .extracting(Account::getAccountId)
+        .containsExactly("501-234567-001");
+  }
+
+  @Test
+  void supportedBanksCoverEveryScraper() {
+    assertThat(BankStatementsApplication.SUPPORTED_BANKS)
+        .containsExactlyInAnyOrder(
+            "metro", "credit mutuel", "amex", "revolut", "comm bank", "westpac", "uob", "ocbc");
+  }
 
   @Test
   void ocbcIsBotProtected() {

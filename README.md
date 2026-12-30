@@ -25,6 +25,7 @@ This became a necessity when Banktivity and its provider (Yodlee) decided to **n
 - **Google Chrome** — default browser for scraping (Firefox and Safari also supported)
 - **[Bitwarden CLI](https://bitwarden.com/help/cli/)** (`bw`) — optional, required only if managing credentials via Bitwarden
 - **[GitHub CLI](https://cli.github.com)** (`gh`) — optional, required only for `download-ofx --update`
+- **[banktivity-cli](https://github.com/david00769/banktivity-swift-mcp)** — optional, required only for accounts that set `banktivityAccount` (see [Duplicate detection against Banktivity](#duplicate-detection-against-banktivity))
 
 ## Configuration
 
@@ -55,6 +56,7 @@ The application is driven by a JSON file defining the banks and accounts to proc
 | `banktivitySuffix` | no | 4-character suffix appended to the account number in the OFX. Banktivity shows only the last 4 characters of an account number, so this makes it easy to identify accounts at a glance |
 | `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency. Set this when a bank holds accounts in multiple currencies |
 | `dedup` | no | Set to `true` to enable fuzzy duplicate detection for this account. Disabled by default |
+| `banktivityAccount` | no | Name of the matching account in Banktivity. With `dedup: true`, duplicates are checked against the transactions already in Banktivity instead of the `tx-history` file. See [Duplicate detection against Banktivity](#duplicate-detection-against-banktivity) |
 
 ### Sample configuration
 
@@ -75,8 +77,8 @@ The application is driven by a JSON file defining the banks and accounts to proc
     "connectionUrl": "https://internet.ocbc.com/internet-banking/digital/web/sg/cfo/login/login",
     "bitwardenItemName": "OCBC",
     "accounts": [
-      { "accountId": "602-124109-001", "accountName": "360 Account",             "type": "DEBIT",  "banktivitySuffix": "ocbc" },
-      { "accountId": "5413-8301-0026-1510", "accountName": "OCBC Cashback Card", "type": "CREDIT", "banktivitySuffix": "cash" }
+      { "accountId": "501-234567-001", "accountName": "360 Account",             "type": "DEBIT",  "banktivitySuffix": "ocbc" },
+      { "accountId": "5500-0000-0000-1234", "accountName": "OCBC Cashback Card", "type": "CREDIT", "banktivitySuffix": "cash" }
     ]
   },
   {
@@ -104,6 +106,33 @@ Each bank has a hardcoded default currency. Override it per account with the `cu
 | UOB | SGD | |
 | OCBC | SGD | Applies to both debit and credit accounts |
 | Revolut | auto | Read from the CSV column header — no override needed |
+
+### Comments
+
+`banks.json` accepts `//` and `/* … */` comments and trailing commas, so an account or bank can be switched off by commenting it out:
+
+```json
+"accounts": [
+  { "accountId": "501-234567-001", "accountName": "360 Account", "type": "DEBIT" },
+  // Not used yet:
+  // { "accountId": "4000-0000-0000-5678", "accountName": "OCBC PREMIER VISA INFINITE CREDIT CARD", "type": "CREDIT" },
+]
+```
+
+For OCBC this also stops the account being scraped, since only listed accounts are opened.
+
+### Configuration check
+
+Before any browser opens or any MFA prompt is sent, the configuration of every **enabled** bank is checked. If anything is wrong, the run stops and lists every problem it found, for example:
+
+- an unknown bank `name`, a bank without `accounts`, or an account without `accountId`
+- OCBC accounts without `accountName` or `type`, or Revolut without `statementsDirectory`
+- a `type` other than `DEBIT`/`CREDIT`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
+- the same account listed twice
+- `banktivityAccount` set without `"dedup": true`
+- a `banktivityAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names), or Banktivity that can't be read when an account needs it
+
+Disabled banks (`"enabled": false`) aren't checked, so a half-configured bank can stay in the file.
 
 ## Bitwarden integration
 
@@ -137,6 +166,11 @@ bw login
 ## `download-ofx` — setup and automation
 
 `download-ofx` is a wrapper script that handles everything in one command: it unlocks Bitwarden if needed, picks the right Java, and runs the jar. It is the recommended way to run the application.
+
+Besides `downloaded.ofx`, each run writes two reports to the same folder (`~/Downloads`):
+
+- `dedup-report.md`: per account, what goes into the OFX and what was skipped as a duplicate (see [Dedup report](#dedup-report)).
+- `import-plan.md`: what a direct import would create in Banktivity, with the payee and category chosen for each transaction. It's a dry run, and nothing is written to Banktivity (see [Import plan](#import-plan-dry-run)).
 
 ### First-time setup
 
@@ -190,6 +224,8 @@ The matching driver (chromedriver / geckodriver) is resolved automatically by Se
 ### Keeping up to date
 
 The script updates itself automatically on every run. If the [GitHub CLI](https://cli.github.com) (`gh`) is installed and authenticated, it checks for a newer jar on GitHub Releases, downloads it, removes the old one, and then proceeds with the run as normal. If `gh` is not available or there is no network, it silently skips the check and runs with whatever jar is already present.
+
+**Development builds:** to try a version that isn't released yet, copy its `bank-statements-<version>-SNAPSHOT.jar` (from `./gradlew bootJar`) next to the script. It is used instead of the newest release as long as its version is later. Once a release with that version or later is downloaded, the script uses the release and deletes the development build.
 
 ### Automation
 
@@ -269,6 +305,12 @@ java -jar bank-statements-<VERSION>.jar --json=<path/to/config.json> --output=<o
 | `--headed` | Show the Chrome/Firefox browser windows instead of running headless |
 | `--screenshots=<dir>` | Directory where error screenshots are saved on scraping failure. Defaults to `~/Downloads` |
 | `--history=<dir>` | Directory for the fuzzy-dedup history files. Defaults to `<output>/tx-history` |
+| `--banktivity-cli=<path>` | Path to `banktivity-cli`. Defaults to `~/.local/bin/banktivity-cli` if it exists, otherwise `banktivity-cli` on the `PATH` |
+| `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. See [Import rules report](#import-rules-report) |
+| `--rules-since=<yyyy-MM-dd>` | With `--rules-report` or `--import-plan`: learn from transactions since this date. Defaults to 6 months ago |
+| `--import-plan=<file>` | Dry run of a direct import: write what would be created in Banktivity, with payee and category, to this file. Nothing is written to Banktivity. See [Import plan](#import-plan-dry-run) |
+| `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
+| `--banktivity-vault=<path>` | Banktivity `.bank8` vault to read. Defaults to the CLI's own choice (`BANKTIVITY_FILE_PATH`, or the single Banktivity 10 vault) |
 
 If none of the date options are provided, all available transactions are downloaded.
 
@@ -278,9 +320,13 @@ Duplicate detection is **opt-in per account** — set `"dedup": true` on any acc
 
 When enabled, each run checks new transactions against a persisted history (one JSON file per account under `tx-history/`). Matching runs in two passes:
 
-1. **Pass 1 — exact date:** every transaction in the download is first matched against history on exact date + fuzzy description (substring or Jaro-Winkler ≥ 0.85). All exact matches are claimed before any fuzzy-date matching starts, so a re-downloaded transaction can never steal the history entry that belongs to a same-day neighbour.
+1. **Pass 1 — exact date:** every transaction in the download is first matched against history on exact date + fuzzy description: substring, or Jaro-Winkler ≥ 0.85 on the labels as they are or with their words sorted (banks sometimes reorder the parts of a description). All exact-date matches are claimed before any fuzzy-date matching starts, so a re-downloaded transaction can never steal the history entry that belongs to a same-day neighbour.
 
-2. **Pass 2 — fuzzy date:** transactions that found no exact match are then matched against remaining history entries within ±5 days (configurable per account with `dateTolerance`), using the same description check. This pass runs oldest-first so that a slightly date-shifted older transaction gets priority over a newer one.
+2. **Pass 2 — fuzzy date:** transactions that found no exact match are then matched against remaining history entries within ±5 days (configurable per account with `dateTolerance`), using the same description check.
+
+In each pass, pairs are assigned globally, best first: closest date, then most similar label (identical, then substring, then highest similarity), then oldest transaction. So two same-amount, same-day lines with similar labels (OCBC's "360 SALARY BONUS" and "360 INSURE BONUS") each keep their own match. A line without any description (e.g. an OCBC card cash rebate) matches on amount and date alone, and only when nothing better is available.
+
+**Choosing `dateTolerance`:** a wide tolerance catches a bank that moves a transaction's date between downloads, but it can also pair a new purchase with an older identical one (the same coffee every other day). If an account's dates never move, as with OCBC card statements, set `"dateTolerance": 0`.
 
 A matched transaction is suppressed from the output and replaced by its original (first-seen) version, preserving the stable date and label. This prevents Banktivity duplicates when a bank initially posts a transaction with a pending description or an approximate date that later settles to a slightly different value.
 
@@ -297,6 +343,97 @@ Per-account tuning in your JSON config:
 ```
 
 To reset the history for an account (e.g. after a fresh Banktivity import), delete the corresponding `<accountNumber>.json` file inside the `tx-history/` directory.
+
+### Duplicate detection against Banktivity
+
+Instead of a history file, an account can be checked against what is already in Banktivity. Add `banktivityAccount` (the account's name in Banktivity) next to `"dedup": true`:
+
+```json
+{
+  "accountId": "501-234567-001",
+  "banktivitySuffix": "ocbc",
+  "dedup": true,
+  "banktivityAccount": "ocbc-savings"
+}
+```
+
+For that account, each run:
+
+1. Reads the Banktivity account's transactions from the earliest to the latest downloaded date, widened by `dateTolerance`, with [banktivity-cli](https://github.com/david00769/banktivity-swift-mcp).
+2. For each line whose amount equals a downloaded amount, reads the bank's original description from its import record (`line-items source`). The description is compared with that text, not with the payee Banktivity renamed it to. Manual entries have no import record, so their title is used, unless the account's line has a memo: that's where a transaction created by this app keeps the bank's description. The transaction's note is never read, since it holds your own notes.
+3. Runs the same two-pass matching as above, and **drops** every downloaded transaction already in Banktivity. Only new transactions go into `downloaded.ofx`, so Banktivity's import rules still assign payees and categories.
+
+Notes:
+
+- **Read-only.** Every CLI call runs with `BANKTIVITY_STORE_READ_ONLY=1`, and Banktivity may stay open.
+- **No history file** is read or written for these accounts.
+- **If Banktivity can't be read** (CLI missing, account name wrong, no access to the vault), the error is logged and every transaction of that account is kept.
+- **macOS asks for permission** the first time a process reads Banktivity's vault folder. If the run comes from launchd, grant access when prompted (see banktivity-cli's *Granting access on macOS*).
+- **Check before trusting it:** do a dry run with `--dedup-report` (see below) and review the decisions before importing.
+- **Install banktivity-cli** from its [releases](https://github.com/david00769/banktivity-swift-mcp/releases) into `~/.local/bin`. That's where this app looks first, since launchd jobs don't have it on their `PATH`.
+
+### Dedup report
+
+`--dedup-report=<file>` writes a Markdown file showing what duplicate detection decided for every account, so you can review it before importing `downloaded.ofx`:
+
+- **Summary table:** for each account, the mode (Banktivity, tx-history or off), with how many transactions were downloaded, how many go into the OFX, and how many matched.
+- **Would be created:** the transactions that go into the OFX. In Banktivity mode, a transaction gets a ⚠ warning when Banktivity has a line with the same amount within 10 days that the matching didn't accept. That's the place to look for an **extra** (duplicate) transaction.
+- **Skipped: already in Banktivity** (or *Matched in history*): each downloaded transaction next to the entry it matched. A pair that isn't really the same transaction means a **missed** one.
+- **In Banktivity but not in this download:** Banktivity lines in the matching window that matched nothing. Usually transfers entered from the other account, manual entries, or lines outside the download. One that's the same as a *Would be created* line means a missed match.
+
+For a dry run that leaves your real files alone, point `--output` (and `--history`, if you use tx-history) at a scratch folder and don't import the resulting OFX:
+
+```bash
+java -jar bank-statements-<VERSION>.jar --json=~/banks-test.json --output=/tmp/dry-run \
+  --history=/tmp/dry-run/tx-history --monthly --dedup-report=/tmp/dry-run/dedup-report.md
+```
+
+Banktivity is only ever read, so a dry run never changes the vault.
+
+### Import rules report
+
+Banktivity's import rules (a pattern on the bank's description that applies a payee and category) are what make imports land with the right payee and category. `--rules-report=<file>` checks how well they work on your recent imports, and what to change so you edit fewer transactions by hand. It reads the accounts that set `banktivityAccount` in your config. Nothing is scraped and **nothing is changed in Banktivity**.
+
+```bash
+java -jar bank-statements-<VERSION>.jar --json=~/banks.json --rules-report=/tmp/rules-report.md
+```
+
+For each imported line since `--rules-since` (default: 6 months ago), it compares the rules that match the bank's description with the payee and category the transaction has now. The report has:
+
+- **A summary per account:** how often a rule set the final payee and category, set the payee but the category was changed, set a payee that was changed, or matched nothing.
+- **1. Rules whose default category is out of date:** the payee is right, but at least 60% of 3+ transactions were given another category. Changing the template's category would have saved those edits.
+- **2. Lines with no rule that could get one:** lines no rule matches that were always given the same payee and category, with a proposed pattern (the start their descriptions share, cut before the first digit). There's a warning if the pattern would also match lines with another payee.
+- **3. Rules whose payee is always renamed** (3+ times).
+- **4. Payees whose category varies:** no category reaches 60%, so a rule can't fix it (e.g. a taxi app used for work and personal trips).
+- **5. Other lines with no rule.**
+
+Reading the bank's description costs one banktivity-cli call per line. They run 8 at a time, so six months of three accounts take about 15 seconds.
+
+### Import plan (dry run)
+
+The next step is for this app to create the new transactions in Banktivity itself, with payee and category, instead of writing an OFX to import. Until that exists, `--import-plan=<file>` shows what it **would** create. The OFX is still written as usual, and **nothing is written to Banktivity**.
+
+```bash
+./download-ofx --monthly            # download-ofx already passes --import-plan
+java -jar bank-statements-<VERSION>.jar --json=~/banks.json --output=~/Downloads --monthly \
+  --import-plan=~/Downloads/import-plan.md
+```
+
+It covers accounts with `banktivityAccount` and `"dedup": true`, and lists the transactions left after duplicate detection. For each one, payee and category are chosen this way:
+
+1. **Your import rules**, the way Banktivity applies them: the rule's template gives payee and category. If several rules with different payees match, the template used most often is chosen.
+2. **Corrected by what you did since `--rules-since`** (default: 6 months), the same analysis as the [Import rules report](#import-rules-report): a category you usually change the rule's to, a payee you always rename it to, the account a transfer rule's lines went to.
+3. **With no rule:** a pattern learned from lines that were always given the same payee and category. Otherwise the bank's text becomes the payee, with no category ("Unknown").
+
+A transaction is marked ⚠ to review, with the reason, when the choice is uncertain:
+
+- the learned category was kept less than 80% of the time, or the category varies
+- the rule's last 10 uses mostly went another way (a change of habit)
+- several rules match, or the template is a split
+- no rule matches, or the pattern was learned from fewer than 3 lines
+- it's a transfer: an OFX import pairs it with the other account's side, a direct import doesn't yet
+
+Once the app creates transactions itself, these will be tagged `to-review` in Banktivity. A back-test on real data (learning from July–October, predicting November–December, 430 lines) gave the final payee and category for 88% of transactions. About 78% weren't flagged, and 96% of those were right. Most remaining misses were a habit change that no history can predict.
 
 ### Examples
 

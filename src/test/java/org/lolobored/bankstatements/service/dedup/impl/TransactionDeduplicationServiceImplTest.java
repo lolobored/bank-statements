@@ -9,22 +9,29 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.lolobored.bankstatements.model.BanktivityEntry;
 import org.lolobored.bankstatements.model.Statement;
 import org.lolobored.bankstatements.model.Transaction;
 import org.lolobored.bankstatements.model.config.Account;
+import org.lolobored.bankstatements.service.banktivity.BanktivityException;
+import org.lolobored.bankstatements.service.banktivity.BanktivityService;
+import org.lolobored.bankstatements.service.dedup.DedupReport;
 
 class TransactionDeduplicationServiceImplTest {
 
   private TransactionDeduplicationServiceImpl service;
+  private FakeBanktivity banktivity;
 
   @TempDir File tempDir;
 
   @BeforeEach
   void setUp() {
-    service = new TransactionDeduplicationServiceImpl();
+    banktivity = new FakeBanktivity();
+    service = new TransactionDeduplicationServiceImpl(banktivity);
   }
 
   // --- unit tests for the matching logic ---
@@ -333,6 +340,310 @@ class TransactionDeduplicationServiceImplTest {
   // --- normalisation ---
 
   @Test
+  void emptyLabelMatchesOnAmountAndDate() {
+    Transaction tx = tx(LocalDate.of(2026, 1, 1), "50.70", "");
+    assertThat(
+            service.isNearDuplicate(tx, historical("2026-01-01", "50.70", "cash rebate"), 5, 0.85))
+        .isTrue();
+    assertThat(
+            service.isNearDuplicate(tx, historical("2026-01-01", "50.71", "cash rebate"), 5, 0.85))
+        .isFalse();
+    assertThat(
+            service.isNearDuplicate(tx, historical("2026-01-09", "50.70", "cash rebate"), 5, 0.85))
+        .isFalse();
+  }
+
+  @Test
+  void reorderedWordsAreNearDuplicate() {
+    // OCBC moved the reference number between two downloads
+    Transaction tx =
+        tx(LocalDate.of(2026, 12, 21), "-500.00", "to John Doe OTHR-Other 9876543210");
+    var historical =
+        historical("2026-12-21", "-500.00", "othr other 9876543210 to john doe");
+    assertThat(service.isNearDuplicate(tx, historical, 5, 0.85)).isTrue();
+  }
+
+  @Test
+  void banktivityModeMatchesLineWithoutDescription() {
+    // OCBC card cash rebates come without a description; Banktivity shows the renamed title
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 11, 30), new BigDecimal("50.70"), "cash rebate", null));
+    Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 11, 30), "50.7", ""));
+
+    List<Statement> result =
+        service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"));
+
+    assertThat(result.get(0).getTransactions()).isEmpty();
+  }
+
+  @Test
+  void labelledEntryIsPreferredOverEmptyOne() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "", null),
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"));
+    Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"));
+    DedupReport report = new DedupReport();
+
+    service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"), report);
+
+    assertThat(report.getSections().get(0).getMatched())
+        .singleElement()
+        .satisfies(r -> assertThat(r.matchLabel()).isEqualTo("KOPI KING"));
+  }
+
+  // --- Banktivity mode ---
+
+  @Test
+  void banktivityModeDropsTransactionsAlreadyInBanktivity() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 2), new BigDecimal("-50.00"), "uber", "UBER EATS SINGAPORE"));
+    Statement stmt =
+        statement(
+            "ACC1",
+            tx(LocalDate.of(2026, 1, 3), "-50.00", "UBER EATS"),
+            tx(LocalDate.of(2026, 1, 3), "-12.00", "STARBUCKS"));
+
+    List<Statement> result =
+        service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"));
+
+    assertThat(result.get(0).getTransactions())
+        .extracting(Transaction::getLabel)
+        .containsExactly("STARBUCKS");
+    assertThat(new File(tempDir, "ACC1.json")).doesNotExist();
+  }
+
+  @Test
+  void banktivityModeAsksForWindowWidenedByToleranceAndDownloadedAmounts() {
+    Statement stmt =
+        statement(
+            "ACC1",
+            tx(LocalDate.of(2026, 1, 20), "-50.00", "UBER EATS"),
+            tx(LocalDate.of(2026, 1, 10), "-12.00", "STARBUCKS"));
+
+    service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"));
+
+    assertThat(banktivity.accountName).isEqualTo("ocbc");
+    assertThat(banktivity.from).isEqualTo(LocalDate.of(2026, 1, 5));
+    assertThat(banktivity.to).isEqualTo(LocalDate.of(2026, 1, 25));
+    assertThat(banktivity.amounts)
+        .containsExactlyInAnyOrder(new BigDecimal("-50.00"), new BigDecimal("-12.00"));
+  }
+
+  @Test
+  void banktivityModeFallsBackToTitleForManualEntries() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-12.00"), "Starbucks", null));
+    Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 1, 3), "-12.00", "STARBUCKS 123"));
+
+    List<Statement> result =
+        service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"));
+
+    assertThat(result.get(0).getTransactions()).isEmpty();
+  }
+
+  @Test
+  void banktivityModeMatchesEachEntryOnlyOnce() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"));
+    Statement stmt =
+        statement(
+            "ACC1",
+            tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"),
+            tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"));
+
+    List<Statement> result =
+        service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"));
+
+    assertThat(result.get(0).getTransactions()).hasSize(1);
+  }
+
+  @Test
+  void banktivityModeKeepsSimilarSameDayEntriesApart() {
+    // OCBC posts two bonus lines with the same amount and day and similar labels; the one that
+    // re-downloads unchanged must not steal the twin of the one whose date and label shifted.
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 12, 9), new BigDecimal("47.42"), "bonus", "360 INVEST BONUS"),
+            new BanktivityEntry(
+                LocalDate.of(2026, 12, 9), new BigDecimal("47.42"), "bonus", "360 SALARY BONUS"));
+    Statement stmt =
+        statement(
+            "ACC1",
+            tx(LocalDate.of(2026, 12, 11), "47.42", "360 INVEST B"),
+            tx(LocalDate.of(2026, 12, 9), "47.42", "360 SALARY BONUS"));
+
+    List<Statement> result =
+        service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"));
+
+    assertThat(result.get(0).getTransactions()).isEmpty();
+  }
+
+  @Test
+  void banktivityModeKeepsEverythingWhenBanktivityCannotBeRead() {
+    banktivity.failure = new BanktivityException("banktivity-cli not found");
+    Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"));
+
+    List<Statement> result =
+        service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"));
+
+    assertThat(result.get(0).getTransactions()).hasSize(1);
+    assertThat(new File(tempDir, "ACC1.json")).doesNotExist();
+  }
+
+  @Test
+  void banktivityAccountIsIgnoredWhenDedupIsOff() {
+    Map<String, Account> settings = withBanktivity("ACC1", "ocbc");
+    settings.get("ACC1").setDedup(false);
+    Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"));
+
+    List<Statement> result = service.deduplicateAndUpdate(List.of(stmt), tempDir, settings);
+
+    assertThat(result.get(0).getTransactions()).hasSize(1);
+    assertThat(banktivity.accountName).isNull();
+  }
+
+  // --- dedup report ---
+
+  @Test
+  void reportRecordsBanktivityDecisions() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"),
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 12), new BigDecimal("-12.00"), "Grab", "GRAB RIDES"),
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 4), new BigDecimal("-99.00"), "transfer", null));
+    Statement stmt =
+        statement(
+            "ACC1",
+            tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"),
+            tx(LocalDate.of(2026, 1, 4), "-12.00", "STARBUCKS"));
+    DedupReport report = new DedupReport();
+
+    service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"), report);
+
+    DedupReport.AccountSection section = report.getSections().get(0);
+    assertThat(section.getMode()).isEqualTo(DedupReport.Mode.BANKTIVITY);
+    assertThat(section.getMatched())
+        .singleElement()
+        .satisfies(r -> {
+          assertThat(r.tx().getLabel()).isEqualTo("KOPI KING");
+          assertThat(r.matchDate()).isEqualTo(LocalDate.of(2026, 1, 3));
+          assertThat(r.matchLabel()).isEqualTo("KOPI KING");
+        });
+    assertThat(section.getCreated())
+        .singleElement()
+        .satisfies(r -> {
+          assertThat(r.tx().getLabel()).isEqualTo("STARBUCKS");
+          assertThat(r.warning()).contains("2026-01-12").contains("GRAB RIDES");
+        });
+    // -12.00 Grab on the 12th is outside the ±5 day match window of the download (3rd–4th)
+    assertThat(section.getUnmatchedInBanktivity())
+        .extracting(BanktivityEntry::title)
+        .containsExactly("transfer");
+  }
+
+  @Test
+  void reportWidensBanktivityWindowForSuspectCheck() {
+    Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 1, 20), "-5.00", "KOPI KING"));
+
+    service.deduplicateAndUpdate(
+        List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"), new DedupReport());
+
+    assertThat(banktivity.from).isEqualTo(LocalDate.of(2026, 1, 10));
+    assertThat(banktivity.to).isEqualTo(LocalDate.of(2026, 1, 30));
+  }
+
+  @Test
+  void reportFlagsSuspectAlreadyMatchedToAnotherTransaction() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"));
+    Statement stmt =
+        statement(
+            "ACC1",
+            tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"),
+            tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"));
+    DedupReport report = new DedupReport();
+
+    service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"), report);
+
+    assertThat(report.getSections().get(0).getCreated())
+        .singleElement()
+        .satisfies(r -> assertThat(r.warning()).contains("matched to another"));
+  }
+
+  @Test
+  void reportRecordsHistoryOffAndUnreadableAccounts() {
+    service.deduplicateAndUpdate(
+        List.of(statement("HIST", tx(LocalDate.of(2026, 1, 1), "-50.00", "UBER EATS"))),
+        tempDir,
+        withDedup("HIST"));
+    banktivity.failure = new BanktivityException("Account not found: ocbc");
+    Map<String, Account> settings = withBanktivity("BKT", "ocbc");
+    settings.putAll(withDedup("HIST"));
+    DedupReport report = new DedupReport();
+
+    service.deduplicateAndUpdate(
+        List.of(
+            statement("HIST", tx(LocalDate.of(2026, 1, 1), "-50.00", "UBER EATS")),
+            statement("OFF", tx(LocalDate.of(2026, 1, 1), "-7.00", "BUS")),
+            statement("BKT", tx(LocalDate.of(2026, 1, 1), "-9.00", "KOPI"))),
+        tempDir,
+        settings,
+        report);
+
+    assertThat(report.getSections())
+        .extracting(DedupReport.AccountSection::getMode)
+        .containsExactly(
+            DedupReport.Mode.HISTORY, DedupReport.Mode.OFF, DedupReport.Mode.BANKTIVITY_UNREADABLE);
+    assertThat(report.getSections().get(0).getMatched()).hasSize(1);
+    assertThat(report.getSections().get(1).getCreated()).hasSize(1);
+    assertThat(report.getSections().get(2).getError()).contains("Account not found");
+    assertThat(report.getSections().get(2).getCreated()).hasSize(1);
+  }
+
+  @Test
+  void reportRendersMarkdown() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI | KING"));
+    DedupReport report = new DedupReport();
+    service.deduplicateAndUpdate(
+        List.of(
+            statement(
+                "ACC1",
+                tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI | KING"),
+                tx(LocalDate.of(2026, 1, 3), "-8.00", "NEW SHOP"))),
+        tempDir,
+        withBanktivity("ACC1", "ocbc"),
+        report);
+
+    String md = report.toMarkdown();
+
+    assertThat(md)
+        .contains("| ACC1 | Banktivity (ocbc) | 2 | 1 | 1 | 0 |")
+        .contains("### Would be created (1)")
+        .contains("| 2026-01-03 | -8.00 | NEW SHOP |")
+        .contains("### Skipped: already in Banktivity (1)")
+        .contains("KOPI \\| KING");
+  }
+
+  @Test
   void normalizesLabel() {
     assertThat(service.normalize("  UBER  EATS!! ")).isEqualTo("uber eats");
     assertThat(service.normalize(null)).isEqualTo("");
@@ -349,6 +660,61 @@ class TransactionDeduplicationServiceImplTest {
       map.put(id, acc);
     }
     return map;
+  }
+
+  private Map<String, Account> withBanktivity(String accountNumber, String banktivityAccount) {
+    Map<String, Account> map = withDedup(accountNumber);
+    map.get(accountNumber).setBanktivityAccount(banktivityAccount);
+    return map;
+  }
+
+  private static class FakeBanktivity implements BanktivityService {
+    List<BanktivityEntry> entries = List.of();
+    BanktivityException failure;
+    String accountName;
+    LocalDate from;
+    LocalDate to;
+    Set<BigDecimal> amounts;
+
+    @Override
+    public void configure(String cliPath, String vaultPath) {}
+
+    @Override
+    public List<org.lolobored.bankstatements.model.banktivity.BanktivityLine> lines(
+        String accountName, LocalDate from) {
+      return List.of();
+    }
+
+    @Override
+    public List<org.lolobored.bankstatements.model.banktivity.ImportRule> importRules() {
+      return List.of();
+    }
+
+    @Override
+    public List<org.lolobored.bankstatements.model.banktivity.TransactionTemplate> templates() {
+      return List.of();
+    }
+
+    @Override
+    public List<org.lolobored.bankstatements.model.banktivity.Category> categories() {
+      return List.of();
+    }
+
+    @Override
+    public Set<String> accountNames() {
+      return Set.of();
+    }
+
+    @Override
+    public List<BanktivityEntry> findEntries(
+        String accountName, LocalDate from, LocalDate to, Set<BigDecimal> amountsOfInterest) {
+      this.accountName = accountName;
+      this.from = from;
+      this.to = to;
+      this.amounts = amountsOfInterest;
+      if (failure != null) throw failure;
+      return entries;
+    }
   }
 
   private Transaction tx(LocalDate date, String amount, String label) {

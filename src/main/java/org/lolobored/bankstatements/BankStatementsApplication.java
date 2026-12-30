@@ -1,8 +1,11 @@
 package org.lolobored.bankstatements;
 
+import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,10 +18,18 @@ import org.apache.commons.io.FileUtils;
 import org.lolobored.bankstatements.model.Statement;
 import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.model.config.Bank;
+import org.lolobored.bankstatements.service.banktivity.BanktivityException;
+import org.lolobored.bankstatements.service.banktivity.BanktivityService;
 import org.lolobored.bankstatements.service.bitwarden.BitwardenService;
+import org.lolobored.bankstatements.service.config.ConfigValidationService;
+import org.lolobored.bankstatements.service.dedup.DedupReport;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
 import org.lolobored.bankstatements.service.ofx.OfxConversionService;
+import org.lolobored.bankstatements.service.rules.CategorizationService;
+import org.lolobored.bankstatements.service.rules.Categorizer;
+import org.lolobored.bankstatements.service.rules.ImportPlan;
+import org.lolobored.bankstatements.service.rules.RulesReportService;
 import org.lolobored.bankstatements.service.scrapers.*;
 import org.lolobored.bankstatements.utils.ChromeUserAgent;
 import org.openqa.selenium.OutputType;
@@ -43,6 +54,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class BankStatementsApplication implements ApplicationRunner {
 
   @Autowired private TransactionDeduplicationService transactionDeduplicationService;
+  @Autowired private BanktivityService banktivityService;
+  @Autowired private ConfigValidationService configValidationService;
+  @Autowired private RulesReportService rulesReportService;
+  @Autowired private CategorizationService categorizationService;
   @Autowired private MetroService metroService;
   @Autowired private AmexService amexService;
   @Autowired private CreditMutService creditMutService;
@@ -63,6 +78,8 @@ public class BankStatementsApplication implements ApplicationRunner {
   private static final String WESTPAC = "westpac";
   private static final String UOB = "uob";
   private static final String OCBC = "ocbc";
+  static final Set<String> SUPPORTED_BANKS =
+      Set.of(METRO, CREDIT_MUT, AMEX, REVOLUT, COMM_BANK, WESTPAC, UOB, OCBC);
 
   // Banks whose bot protection (OCBC: Akamai Bot Manager) answers headless/automated browsers
   // with an "Access Denied" page. With Chrome they run headless with the automation markers hidden
@@ -94,6 +111,10 @@ public class BankStatementsApplication implements ApplicationRunner {
 
   @Override
   public void run(ApplicationArguments args) throws Exception {
+    if (args.containsOption("rules-report")) {
+      runRulesReport(args);
+      return;
+    }
     Path downloads = Files.createTempDirectory("statements");
     Map<String, String> accountReplacements = new HashMap<>();
     Map<String, String> accountCurrencies = new HashMap<>();
@@ -172,7 +193,7 @@ public class BankStatementsApplication implements ApplicationRunner {
     // Driver binaries are resolved by Selenium Manager on each driver creation, matching the
     // installed browser version (WebDriverManager cached a stale Chrome version after updates)
     try {
-      ObjectMapper objectMapper = new ObjectMapper();
+      ObjectMapper objectMapper = configObjectMapper();
       List<Bank> banks =
           objectMapper.readValue(
               Files.readString(Path.of(jsonFilePath)), new TypeReference<List<Bank>>() {});
@@ -192,6 +213,24 @@ public class BankStatementsApplication implements ApplicationRunner {
             settingsKey += "-" + account.getBanktivitySuffix();
           accountSettings.put(settingsKey, account);
         }
+      }
+
+      banktivityService.configure(
+          args.containsOption("banktivity-cli")
+              ? args.getOptionValues("banktivity-cli").get(0)
+              : null,
+          args.containsOption("banktivity-vault")
+              ? args.getOptionValues("banktivity-vault").get(0)
+              : null);
+      // Stop before any browser opens or MFA prompt is sent if the config can't work
+      List<String> configProblems = configValidationService.validate(banks, SUPPORTED_BANKS);
+      if (!configProblems.isEmpty()) {
+        logger.error("╔══════════════════════════════════════╗");
+        logger.error("║  CONFIGURATION PROBLEMS — NOT RUN    ║");
+        logger.error("╚══════════════════════════════════════╝");
+        logger.error("In [{}]:", new File(jsonFilePath).getAbsolutePath());
+        configProblems.forEach(p -> logger.error("  - {}", p));
+        System.exit(-1);
       }
 
       boolean anyBankUsesBitwarden =
@@ -307,9 +346,20 @@ public class BankStatementsApplication implements ApplicationRunner {
           args.containsOption("history")
               ? new File(args.getOptionValues("history").get(0))
               : new File(outputDirectory.getAbsolutePath(), "tx-history");
+      DedupReport dedupReport = args.containsOption("dedup-report") ? new DedupReport() : null;
       statements =
           transactionDeduplicationService.deduplicateAndUpdate(
-              statements, historyDir, accountSettings);
+              statements, historyDir, accountSettings, dedupReport);
+      if (dedupReport != null) {
+        File reportFile = new File(args.getOptionValues("dedup-report").get(0));
+        if (reportFile.getParentFile() != null) reportFile.getParentFile().mkdirs();
+        FileUtils.writeStringToFile(reportFile, dedupReport.toMarkdown(), Charset.defaultCharset());
+        logger.info("Dedup report written to [{}]", reportFile.getAbsolutePath());
+      }
+
+      if (args.containsOption("import-plan")) {
+        writeImportPlan(args, statements, accountSettings);
+      }
 
       String ofxResult = ofxConversionService.convertStatementsToOfx(statements);
 
@@ -321,6 +371,113 @@ public class BankStatementsApplication implements ApplicationRunner {
     } finally {
       FileUtils.deleteDirectory(downloads.toFile());
     }
+  }
+
+  /**
+   * Dry run of a direct import: for every account checked against Banktivity, the transactions left
+   * after duplicate detection with the payee and category they would get. Nothing is written to
+   * Banktivity; a failure only skips the plan.
+   */
+  private void writeImportPlan(
+      ApplicationArguments args, List<Statement> statements, Map<String, Account> accountSettings)
+      throws IOException {
+    Map<Statement, String> banktivityAccountOf = new LinkedHashMap<>();
+    for (Statement statement : statements) {
+      Account account = accountSettings.get(statement.getAccountNumber());
+      if (account != null
+          && Boolean.TRUE.equals(account.getDedup())
+          && account.getBanktivityAccount() != null
+          && !account.getBanktivityAccount().isBlank()) {
+        banktivityAccountOf.put(statement, account.getBanktivityAccount());
+      }
+    }
+    ImportPlan plan = new ImportPlan();
+    if (banktivityAccountOf.isEmpty()) {
+      logger.warn("--import-plan: no account sets banktivityAccount with dedup, nothing to plan");
+    } else {
+      LocalDate since = rulesSince(args);
+      try {
+        Categorizer categorizer =
+            categorizationService.load(
+                banktivityAccountOf.values().stream().distinct().toList(), since);
+        banktivityAccountOf.forEach((statement, banktivityAccount) -> {
+          plan.account(banktivityAccount);
+          statement
+              .getTransactions()
+              .forEach(tx -> plan.add(banktivityAccount, tx, categorizer.suggest(tx.getLabel())));
+        });
+      } catch (BanktivityException e) {
+        logger.error("Could not prepare the import plan: {}", e.getMessage());
+        banktivityAccountOf.values().forEach(a -> plan.error(a, e.getMessage()));
+      }
+    }
+    File planFile = new File(args.getOptionValues("import-plan").get(0));
+    if (planFile.getParentFile() != null) planFile.getParentFile().mkdirs();
+    FileUtils.writeStringToFile(planFile, plan.toMarkdown(), Charset.defaultCharset());
+    logger.info("Import plan written to [{}]", planFile.getAbsolutePath());
+  }
+
+  private static LocalDate rulesSince(ApplicationArguments args) {
+    return args.containsOption("rules-since")
+        ? LocalDate.parse(args.getOptionValues("rules-since").get(0))
+        : LocalDate.now().minusMonths(6);
+  }
+
+  /**
+   * Read-only: compares Banktivity's import rules with what was kept on the imported transactions
+   * of every enabled account that sets banktivityAccount, and writes the suggestions. Nothing is
+   * scraped.
+   */
+  private void runRulesReport(ApplicationArguments args) throws IOException {
+    if (!args.containsOption("json")) {
+      logger.error("Option --json is mandatory: the accounts to analyse come from it");
+      System.exit(-1);
+    }
+    String jsonFilePath = args.getOptionValues("json").get(0);
+    List<Bank> banks =
+        configObjectMapper()
+            .readValue(Files.readString(Path.of(jsonFilePath)), new TypeReference<List<Bank>>() {});
+    List<String> accounts =
+        banks.stream()
+            .filter(Bank::isEnabled)
+            .filter(b -> b.getAccounts() != null)
+            .flatMap(b -> b.getAccounts().stream())
+            .map(Account::getBanktivityAccount)
+            .filter(a -> a != null && !a.isBlank())
+            .distinct()
+            .toList();
+    if (accounts.isEmpty()) {
+      logger.error(
+          "No enabled account in [{}] sets \"banktivityAccount\": nothing to analyse",
+          jsonFilePath);
+      System.exit(-1);
+    }
+    banktivityService.configure(
+        args.containsOption("banktivity-cli")
+            ? args.getOptionValues("banktivity-cli").get(0)
+            : null,
+        args.containsOption("banktivity-vault")
+            ? args.getOptionValues("banktivity-vault").get(0)
+            : null);
+    LocalDate since = rulesSince(args);
+    logger.info("Analysing import rules on {} since {}", accounts, since);
+    File reportFile = new File(args.getOptionValues("rules-report").get(0));
+    if (reportFile.getParentFile() != null) reportFile.getParentFile().mkdirs();
+    FileUtils.writeStringToFile(
+        reportFile,
+        rulesReportService.build(accounts, since).toMarkdown(),
+        Charset.defaultCharset());
+    logger.info("Rules report written to [{}]", reportFile.getAbsolutePath());
+  }
+
+  /**
+   * Reads banks.json allowing // and block comments and trailing commas, to comment out entries.
+   */
+  static ObjectMapper configObjectMapper() {
+    return JsonMapper.builder()
+        .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
+        .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
+        .build();
   }
 
   private BankGenericService resolveService(String bankName) {
