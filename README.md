@@ -424,7 +424,7 @@ java -jar bank-statements-<VERSION>.jar --json=~/banks.json --output=~/Downloads
 
 It covers accounts with `banktivityAccount` and `"dedup": true`, and lists the transactions left after duplicate detection. For each one, payee and category are chosen this way:
 
-1. **Your import rules**, the way Banktivity applies them: the rule's template gives payee and category. If several rules with different payees match, the template used most often is chosen.
+1. **Your import rules**, the way Banktivity applies them: the rule's template gives payee and category. If several rules with different payees match, the template used most often is chosen. If none matches, the rules are tried on a past line made of the same words in another order, since OCBC changes the order between downloads.
 2. **Corrected by what you did since `--rules-since`** (default: 6 months), the same analysis as the [Import rules report](#import-rules-report): a category you usually change the rule's to, a payee you always rename it to, the account a transfer rule's lines went to.
 3. **With no rule:** a pattern learned from lines that were always given the same payee and category. Otherwise the bank's text becomes the payee, with no category ("Unknown").
 
@@ -434,7 +434,17 @@ A transaction is marked ⚠ to review, with the reason, when the choice is uncer
 - the rule's last 10 uses mostly went another way (a change of habit)
 - several rules match, or the template is a split
 - no rule matches, or the pattern was learned from fewer than 3 lines
-- it's a transfer: an OFX import pairs it with the other account's side, a direct import doesn't yet
+- it's a transfer whose other side wasn't found (see below)
+
+**Transfers between your accounts** would be created once, as one transaction with a line in each account. The plan lists them in their own section:
+
+- **Both sides downloaded:** two transactions are paired when they're in different accounts with the same currency, have opposite amounts, are at most 3 days apart, and the rules recognise both as transfers (or one as a transfer to the other's account). The nearest dates are paired first.
+- **Other side already in Banktivity:** when a transfer was entered from the other account, the late side is listed under *Transfers already in Banktivity* and would not be created again.
+- **Not sure:** nothing is guessed. The transaction stays in its account's list with a ⚠ when several matches are equally near, when only the amounts suggest a transfer, when the other side isn't there yet or its account isn't downloaded, or when creating it would count a transfer twice.
+
+Transfers between accounts in different currencies aren't paired.
+
+**Scheduled transactions** are recognised when a download has the same amount and payee as a schedule's latest revision in Banktivity (for transfers, the same amount is enough). The schedule's payee and category are used, without review. A scheduled transfer still goes through the pairing above. Matches are listed under *Scheduled transactions*. The date and account aren't checked, because banktivity-cli doesn't report when a schedule is next due or which account it belongs to by name, so an ended schedule can match too. The schedule itself isn't changed: its occurrence stays due in Banktivity.
 
 Once the app creates transactions itself, these will be tagged `to-review` in Banktivity. A back-test on real data (learning from July–October, predicting November–December, 430 lines) gave the final payee and category for 88% of transactions. About 78% weren't flagged, and 96% of those were right. Most remaining misses were a habit change that no history can predict.
 

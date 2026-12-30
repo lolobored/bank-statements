@@ -114,6 +114,7 @@ public class RulesReportServiceImpl implements RulesReportService {
         if (bl.rawDetails() == null || bl.rawDetails().isBlank()) continue;
         Line line = new Line(account, bl, keptCategory(bl, categoryNames));
         allLines.add(line);
+        report.getBankDescriptions().add(bl.rawDetails());
 
         List<TransactionTemplate> hits = new ArrayList<>();
         for (Compiled c : compiled) {

@@ -8,6 +8,7 @@ import org.lolobored.bankstatements.model.BanktivityEntry;
 import org.lolobored.bankstatements.model.banktivity.BanktivityLine;
 import org.lolobored.bankstatements.model.banktivity.Category;
 import org.lolobored.bankstatements.model.banktivity.ImportRule;
+import org.lolobored.bankstatements.model.banktivity.ScheduledTransaction;
 import org.lolobored.bankstatements.model.banktivity.TransactionTemplate;
 
 /** Read-only access to the transactions already in Banktivity. */
@@ -49,4 +50,7 @@ public interface BanktivityService {
   List<TransactionTemplate> templates();
 
   List<Category> categories();
+
+  /** Returns every revision of every scheduled transaction, including ended ones. */
+  List<ScheduledTransaction> scheduledTransactions();
 }

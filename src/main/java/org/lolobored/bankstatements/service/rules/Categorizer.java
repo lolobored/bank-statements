@@ -29,6 +29,9 @@ public class Categorizer {
   /** A learned new rule is applied without review only with this many lines behind it. */
   public static final int CONFIDENT_NEW_RULE_LINES = 3;
 
+  /** Descriptions with fewer letters than this are never matched by their letters alone. */
+  static final int MIN_LETTERS = 10;
+
   private static final String SPLIT = "<split>";
   private static final String TRANSFER = "<transfer>";
 
@@ -43,6 +46,7 @@ public class Categorizer {
   private final Map<Long, RulesReport.CategoryUpdate> categoryUpdates = new HashMap<>();
   private final Map<Long, RulesReport.VaryingCategory> varying = new HashMap<>();
   private final Map<Long, RulesReport.PayeeRename> renames = new HashMap<>();
+  private final Map<String, List<String>> pastDescriptionsByLetters = new HashMap<>();
   private final Map<Long, Integer> templateUses;
   private final Map<Long, String> transferTargets;
   private final Map<Long, List<RulesReport.RecentUse>> recentOutcomes;
@@ -71,6 +75,11 @@ public class Categorizer {
       if (n.otherPayeesMatched() == 0)
         learnedRules.add(new Learned(Pattern.compile(n.proposedPattern()), n));
     }
+    for (String past : history.getBankDescriptions()) {
+      pastDescriptionsByLetters
+          .computeIfAbsent(sortedLetters(past), k -> new ArrayList<>())
+          .add(past);
+    }
     templateUses = history.getTemplateUses();
     transferTargets = history.getTransferTargets();
     recentOutcomes = history.getRecentOutcomes();
@@ -78,18 +87,14 @@ public class Categorizer {
 
   public ImportSuggestion suggest(String bankDescription) {
     List<String> review = new ArrayList<>();
-    String raw = bankDescription == null ? "" : bankDescription;
+    // Banktivity's import drops line breaks, and its rules are learned from the result
+    String raw = bankDescription == null ? "" : bankDescription.replaceAll("\\R", "");
 
-    List<TransactionTemplate> hits = new ArrayList<>();
-    List<Long> ruleTemplateIds = new ArrayList<>();
-    for (Compiled c : rules) {
-      if (c.pattern().matcher(raw).find()) {
-        TransactionTemplate t = templates.get(c.templateId());
-        if (t != null && !hits.contains(t)) {
-          hits.add(t);
-          ruleTemplateIds.add(t.id());
-        }
-      }
+    List<TransactionTemplate> hits = matchingTemplates(raw);
+    boolean reordered = false;
+    if (hits.isEmpty()) {
+      hits = templatesOfReorderedPastLine(raw);
+      reordered = !hits.isEmpty();
     }
 
     if (hits.isEmpty()) {
@@ -108,7 +113,7 @@ public class Categorizer {
       }
       review.add("no rule matches");
       return new ImportSuggestion(
-          raw.trim(), null, null, "no rule: payee is the bank's text", review);
+          raw.trim(), null, null, false, "no rule: payee is the bank's text", review);
     }
 
     TransactionTemplate t = hits.get(0);
@@ -125,6 +130,7 @@ public class Categorizer {
                   .collect(Collectors.joining(", ")));
     }
     StringBuilder source = new StringBuilder("rule → template ").append(t.id());
+    if (reordered) source.append("; same words as a past line, in another order");
 
     String payee = t.title();
     RulesReport.PayeeRename rename = renames.get(t.id());
@@ -137,7 +143,7 @@ public class Categorizer {
     String category;
     if (ids.size() > 1) {
       review.add("the rule's template is a split");
-      return new ImportSuggestion(payee, null, null, source.toString(), review);
+      return new ImportSuggestion(payee, null, null, false, source.toString(), review);
     } else if (ids.isEmpty()) {
       category = null;
     } else {
@@ -175,6 +181,43 @@ public class Categorizer {
     }
     checkRecent(t.id(), payee, category, review);
     return category(payee, category, source.toString(), review);
+  }
+
+  private List<TransactionTemplate> matchingTemplates(String description) {
+    List<TransactionTemplate> hits = new ArrayList<>();
+    for (Compiled c : rules) {
+      if (c.pattern().matcher(description).find()) {
+        TransactionTemplate t = templates.get(c.templateId());
+        if (t != null && !hits.contains(t)) hits.add(t);
+      }
+    }
+    return hits;
+  }
+
+  /**
+   * Some banks (OCBC) send the parts of a description in another order from one download to the
+   * next, sometimes without a space between them, so a rule written for one order misses the other.
+   * This applies the rules to a past line made of the same letters instead.
+   */
+  private List<TransactionTemplate> templatesOfReorderedPastLine(String description) {
+    String letters = sortedLetters(description);
+    if (letters.length() < MIN_LETTERS) return List.of();
+    for (String past : pastDescriptionsByLetters.getOrDefault(letters, List.of())) {
+      List<TransactionTemplate> hits = matchingTemplates(past);
+      if (!hits.isEmpty()) return hits;
+    }
+    return List.of();
+  }
+
+  /** The description's letters in alphabetical order: the same whatever the order of its parts. */
+  private static String sortedLetters(String description) {
+    return description
+        .toLowerCase()
+        .codePoints()
+        .filter(Character::isLetter)
+        .sorted()
+        .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append)
+        .toString();
   }
 
   /**
@@ -216,25 +259,17 @@ public class Categorizer {
       String payee, String category, String source, List<String> review) {
     if (category == null) {
       review.add("no category");
-      return new ImportSuggestion(payee, null, null, source, review);
+      return new ImportSuggestion(payee, null, null, false, source, review);
     }
     if (category.equals(SPLIT)) {
       review.add("split in the past");
-      return new ImportSuggestion(payee, null, null, source, review);
+      return new ImportSuggestion(payee, null, null, false, source, review);
     }
     if (category.startsWith(TRANSFER)) {
       String account =
           category.length() > TRANSFER.length() ? category.substring(TRANSFER.length() + 1) : null;
-      return transfer(payee, account, source, review);
+      return new ImportSuggestion(payee, null, account, true, source, review);
     }
-    return new ImportSuggestion(payee, category, null, source, review);
-  }
-
-  private ImportSuggestion transfer(
-      String payee, String account, String source, List<String> review) {
-    review.add(
-        "transfer: Banktivity's import pairs it with the other account's side; direct import"
-            + " doesn't yet");
-    return new ImportSuggestion(payee, null, account, source, review);
+    return new ImportSuggestion(payee, category, null, false, source, review);
   }
 }

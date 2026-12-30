@@ -16,6 +16,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import org.apache.commons.io.FileUtils;
 import org.lolobored.bankstatements.model.Statement;
+import org.lolobored.bankstatements.model.Transaction;
+import org.lolobored.bankstatements.model.banktivity.BanktivityLine;
 import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.model.config.Bank;
 import org.lolobored.bankstatements.service.banktivity.BanktivityException;
@@ -30,6 +32,8 @@ import org.lolobored.bankstatements.service.rules.CategorizationService;
 import org.lolobored.bankstatements.service.rules.Categorizer;
 import org.lolobored.bankstatements.service.rules.ImportPlan;
 import org.lolobored.bankstatements.service.rules.RulesReportService;
+import org.lolobored.bankstatements.service.rules.ScheduleMatcher;
+import org.lolobored.bankstatements.service.rules.TransferPairer;
 import org.lolobored.bankstatements.service.scrapers.*;
 import org.lolobored.bankstatements.utils.ChromeUserAgent;
 import org.openqa.selenium.OutputType;
@@ -400,12 +404,32 @@ public class BankStatementsApplication implements ApplicationRunner {
         Categorizer categorizer =
             categorizationService.load(
                 banktivityAccountOf.values().stream().distinct().toList(), since);
+        Map<String, List<BanktivityLine>> existing = new LinkedHashMap<>();
+        Set<String> realAccounts = banktivityService.accountNames();
+        LocalDate earliest =
+            banktivityAccountOf.keySet().stream()
+                .flatMap(s -> s.getTransactions().stream())
+                .map(Transaction::getDate)
+                .min(Comparator.naturalOrder())
+                .orElse(null);
+        if (earliest != null) {
+          LocalDate from = earliest.minusDays(TransferPairer.MAX_DAYS_APART);
+          for (String account : new LinkedHashSet<>(banktivityAccountOf.values())) {
+            existing.put(account, banktivityService.lines(account, from));
+          }
+        }
         banktivityAccountOf.forEach((statement, banktivityAccount) -> {
-          plan.account(banktivityAccount);
+          plan.account(banktivityAccount, statement.getCurrency());
           statement
               .getTransactions()
               .forEach(tx -> plan.add(banktivityAccount, tx, categorizer.suggest(tx.getLabel())));
         });
+        ScheduleMatcher.match(
+            plan,
+            banktivityService.scheduledTransactions(),
+            banktivityService.templates(),
+            banktivityService.categories());
+        TransferPairer.pair(plan, existing, realAccounts);
       } catch (BanktivityException e) {
         logger.error("Could not prepare the import plan: {}", e.getMessage());
         banktivityAccountOf.values().forEach(a -> plan.error(a, e.getMessage()));

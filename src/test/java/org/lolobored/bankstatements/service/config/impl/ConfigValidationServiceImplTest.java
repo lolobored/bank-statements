@@ -191,6 +191,12 @@ class ConfigValidationServiceImplTest {
     }
 
     @Override
+    public List<org.lolobored.bankstatements.model.banktivity.ScheduledTransaction>
+        scheduledTransactions() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
     public Set<String> accountNames() {
       calls++;
       if (failure != null) throw failure;

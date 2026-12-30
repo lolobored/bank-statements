@@ -1,11 +1,14 @@
 package org.lolobored.bankstatements.service.rules;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.lolobored.bankstatements.model.Transaction;
 
 /**
@@ -18,6 +21,24 @@ public class ImportPlan {
 
   public record Item(Transaction transaction, ImportSuggestion suggestion) {}
 
+  /** Both sides of one transfer, created as a single transaction with two lines. */
+  public record Transfer(
+      String fromAccount, Transaction from, String toAccount, Transaction to, String payee) {}
+
+  /**
+   * A downloaded side of a transfer that Banktivity already has, entered from the other account.
+   */
+  public record AlreadyThere(
+      String account, Transaction transaction, String otherAccount, LocalDate existingDate) {}
+
+  /** A downloaded transaction that is an occurrence of a schedule in Banktivity. */
+  public record Scheduled(
+      String account, Transaction transaction, String title, List<Long> scheduleIds) {}
+
+  private final List<Scheduled> scheduled = new ArrayList<>();
+  private final Map<String, String> currencyByAccount = new HashMap<>();
+  private final List<Transfer> transfers = new ArrayList<>();
+  private final List<AlreadyThere> alreadyThere = new ArrayList<>();
   private final Map<String, List<Item>> itemsByAccount = new LinkedHashMap<>();
   private final Map<String, String> errors = new LinkedHashMap<>();
 
@@ -27,7 +48,8 @@ public class ImportPlan {
         .add(new Item(tx, suggestion));
   }
 
-  public void account(String banktivityAccount) {
+  public void account(String banktivityAccount, String currency) {
+    currencyByAccount.put(banktivityAccount, currency);
     itemsByAccount.computeIfAbsent(banktivityAccount, a -> new ArrayList<>());
   }
 
@@ -37,6 +59,35 @@ public class ImportPlan {
 
   public Map<String, List<Item>> getItemsByAccount() {
     return itemsByAccount;
+  }
+
+  public void addTransfer(Transfer transfer) {
+    transfers.add(transfer);
+  }
+
+  public void addAlreadyThere(AlreadyThere line) {
+    alreadyThere.add(line);
+  }
+
+  public void addScheduled(Scheduled occurrence) {
+    scheduled.add(occurrence);
+  }
+
+  public List<Scheduled> getScheduled() {
+    return scheduled;
+  }
+
+  public List<Transfer> getTransfers() {
+    return transfers;
+  }
+
+  public List<AlreadyThere> getAlreadyThere() {
+    return alreadyThere;
+  }
+
+  /** The account's currency, or null when unknown. */
+  public String currency(String banktivityAccount) {
+    return currencyByAccount.get(banktivityAccount);
   }
 
   public Map<String, String> getErrors() {
@@ -65,8 +116,19 @@ public class ImportPlan {
           .append(review)
           .append(" |\n");
     }
+    if (!transfers.isEmpty()) {
+      md.append("| *Transfers (both sides)* | ")
+          .append(transfers.size())
+          .append(" | ")
+          .append(transfers.size())
+          .append(" | 0 |\n");
+    }
     errors.forEach((account, error) ->
         md.append("\n**").append(account).append(": no plan.** ").append(esc(error)).append("\n"));
+
+    appendTransfers(md);
+    appendAlreadyThere(md);
+    appendScheduled(md);
 
     for (var e : itemsByAccount.entrySet()) {
       if (e.getValue().isEmpty()) continue;
@@ -78,7 +140,9 @@ public class ImportPlan {
         String category =
             s.transferAccount() != null
                 ? "→ transfer to " + s.transferAccount()
-                : s.category() != null ? s.category() : "*(none: Unknown)*";
+                : s.transfer()
+                    ? "→ transfer"
+                    : s.category() != null ? s.category() : "*(none: Unknown)*";
         md.append("| ")
             .append(i.transaction().getDate())
             .append(" | ")
@@ -97,6 +161,81 @@ public class ImportPlan {
       }
     }
     return md.toString();
+  }
+
+  private void appendTransfers(StringBuilder md) {
+    if (transfers.isEmpty()) return;
+    md.append("\n## Transfers between your accounts\n\n");
+    md.append("Both sides were downloaded. Each would be created once, with a line in each");
+    md.append(" account that keeps its own bank description.\n\n");
+    md.append("| Date | Amount | From | To | Payee | Bank description (from) |");
+    md.append(" Bank description (to) |\n|---|---:|---|---|---|---|---|\n");
+    for (Transfer t : transfers) {
+      String date = t.from().getDate().toString();
+      if (!t.from().getDate().equals(t.to().getDate())) date += " (to: " + t.to().getDate() + ")";
+      md.append("| ")
+          .append(date)
+          .append(" | ")
+          .append(t.to().getAmount().toPlainString())
+          .append(" | ")
+          .append(esc(t.fromAccount()))
+          .append(" | ")
+          .append(esc(t.toAccount()))
+          .append(" | ")
+          .append(esc(t.payee()))
+          .append(" | ")
+          .append(esc(t.from().getLabel()))
+          .append(" | ")
+          .append(esc(t.to().getLabel()))
+          .append(" |\n");
+    }
+  }
+
+  private void appendAlreadyThere(StringBuilder md) {
+    if (alreadyThere.isEmpty()) return;
+    md.append("\n## Transfers already in Banktivity\n\n");
+    md.append("Entered earlier from the other account, so these would not be created again.\n\n");
+    md.append("| Date | Amount | Account | Bank description | Other account |");
+    md.append(" Date in Banktivity |\n|---|---:|---|---|---|---|\n");
+    for (AlreadyThere a : alreadyThere) {
+      md.append("| ")
+          .append(a.transaction().getDate())
+          .append(" | ")
+          .append(a.transaction().getAmount().toPlainString())
+          .append(" | ")
+          .append(esc(a.account()))
+          .append(" | ")
+          .append(esc(a.transaction().getLabel()))
+          .append(" | ")
+          .append(esc(a.otherAccount()))
+          .append(" | ")
+          .append(a.existingDate())
+          .append(" |\n");
+    }
+  }
+
+  private void appendScheduled(StringBuilder md) {
+    if (scheduled.isEmpty()) return;
+    md.append("\n## Scheduled transactions\n\n");
+    md.append("Same amount and payee as a schedule in Banktivity. These are also listed with the");
+    md.append(" transactions above or below. The schedule itself isn't changed.\n\n");
+    md.append("| Date | Amount | Account | Bank description | Schedule | Schedule id |\n");
+    md.append("|---|---:|---|---|---|---|\n");
+    for (Scheduled s : scheduled) {
+      md.append("| ")
+          .append(s.transaction().getDate())
+          .append(" | ")
+          .append(s.transaction().getAmount().toPlainString())
+          .append(" | ")
+          .append(esc(s.account()))
+          .append(" | ")
+          .append(esc(s.transaction().getLabel()))
+          .append(" | ")
+          .append(esc(s.title()))
+          .append(" | ")
+          .append(s.scheduleIds().stream().map(String::valueOf).collect(Collectors.joining(" or ")))
+          .append(" |\n");
+    }
   }
 
   private static String esc(String text) {

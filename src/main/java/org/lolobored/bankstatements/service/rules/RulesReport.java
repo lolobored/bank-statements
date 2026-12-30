@@ -76,6 +76,8 @@ public class RulesReport {
   private final Map<Long, String> transferTargets = new java.util.HashMap<>();
   private final Map<Long, List<RecentUse>> recentOutcomes = new java.util.HashMap<>();
 
+  private final List<String> bankDescriptions = new ArrayList<>();
+
   public RulesReport(LocalDate since) {
     this.since = since;
   }
@@ -124,6 +126,11 @@ public class RulesReport {
   /** For templates that make a transfer: the account most often on the other side. */
   public Map<Long, String> getTransferTargets() {
     return transferTargets;
+  }
+
+  /** The bank's description of every analysed line. */
+  public List<String> getBankDescriptions() {
+    return bankDescriptions;
   }
 
   /** For each template, the latest outcomes of lines it matched, newest first. */

@@ -19,6 +19,7 @@ import org.lolobored.bankstatements.model.BanktivityEntry;
 import org.lolobored.bankstatements.model.banktivity.BanktivityLine;
 import org.lolobored.bankstatements.model.banktivity.Category;
 import org.lolobored.bankstatements.model.banktivity.ImportRule;
+import org.lolobored.bankstatements.model.banktivity.ScheduledTransaction;
 import org.lolobored.bankstatements.model.banktivity.TransactionTemplate;
 import org.lolobored.bankstatements.service.banktivity.BanktivityException;
 import org.lolobored.bankstatements.service.banktivity.BanktivityService;
@@ -206,6 +207,21 @@ public class BanktivityCliServiceImpl implements BanktivityService {
               c.path("uniqueId").asText()));
     }
     return categories;
+  }
+
+  @Override
+  public List<ScheduledTransaction> scheduledTransactions() {
+    List<ScheduledTransaction> schedules = new ArrayList<>();
+    for (JsonNode s : call("scheduled", "list")) {
+      schedules.add(
+          new ScheduledTransaction(
+              s.path("id").asLong(),
+              s.path("recurringTransactionId").asLong(),
+              normalizeAmount(s.path("amount").decimalValue()),
+              s.path("templateId").asLong(),
+              s.path("templateTitle").asText("")));
+    }
+    return schedules;
   }
 
   /**
