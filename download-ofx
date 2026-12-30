@@ -113,12 +113,18 @@ case "$BW_STATUS" in
     ;;
 esac
 
-echo "Running $(basename "$JAR") with: $@"
-# Reports written next to the OFX:
+# --reports is an option of this script, not of the jar. It writes two reports next to the OFX:
 #   dedup-report.md  per account, what goes into the OFX and what was skipped as a duplicate
 #   import-plan.md   dry run: what a direct import would create in Banktivity, with payee and
 #                    category (nothing is written to Banktivity)
-java -jar "$JAR" --json="$JSON" --output="$OUTPUT" \
-  --dedup-report="$OUTPUT/dedup-report.md" \
-  --import-plan="$OUTPUT/import-plan.md" \
-  "$@"
+ARGS=()
+for arg in "$@"; do
+  if [ "$arg" = "--reports" ]; then
+    ARGS+=("--dedup-report=$OUTPUT/dedup-report.md" "--import-plan=$OUTPUT/import-plan.md")
+  else
+    ARGS+=("$arg")
+  fi
+done
+
+echo "Running $(basename "$JAR") with: $@"
+java -jar "$JAR" --json="$JSON" --output="$OUTPUT" "${ARGS[@]}"

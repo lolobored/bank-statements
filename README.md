@@ -167,7 +167,7 @@ bw login
 
 `download-ofx` is a wrapper script that handles everything in one command: it unlocks Bitwarden if needed, picks the right Java, and runs the jar. It is the recommended way to run the application.
 
-Besides `downloaded.ofx`, each run writes two reports to the same folder (`~/Downloads`):
+Each run writes `downloaded.ofx` to `~/Downloads`. Add `--reports` to also write two reports to the same folder (off by default):
 
 - `dedup-report.md`: per account, what goes into the OFX and what was skipped as a duplicate (see [Dedup report](#dedup-report)).
 - `import-plan.md`: what a direct import would create in Banktivity, with the payee and category chosen for each transaction. It's a dry run, and nothing is written to Banktivity (see [Import plan](#import-plan-dry-run)).
@@ -197,6 +197,9 @@ The script expects `banks.json` and the jar to live alongside it.
 
 # Last 30 days
 ./download-ofx --month
+
+# Also write dedup-report.md and import-plan.md
+./download-ofx --monthly --reports
 ```
 
 ### Browser selection
@@ -414,7 +417,7 @@ Reading the bank's description costs one banktivity-cli call per line. They run 
 The next step is for this app to create the new transactions in Banktivity itself, with payee and category, instead of writing an OFX to import. Until that exists, `--import-plan=<file>` shows what it **would** create. The OFX is still written as usual, and **nothing is written to Banktivity**.
 
 ```bash
-./download-ofx --monthly            # download-ofx already passes --import-plan
+./download-ofx --monthly --reports  # writes import-plan.md and dedup-report.md to ~/Downloads
 java -jar bank-statements-<VERSION>.jar --json=~/banks.json --output=~/Downloads --monthly \
   --import-plan=~/Downloads/import-plan.md
 ```
