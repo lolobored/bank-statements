@@ -188,4 +188,20 @@ class BanktivityCliServiceImplTest {
         .isInstanceOf(BanktivityException.class)
         .hasMessageContaining("Account not found");
   }
+
+  @Test
+  void readsScheduledTransactionsWithAmountsRoundedToCents() {
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(command ->
+            """
+            [{"accountId":"A-UUID","amount":-12.339999999999998,"id":70,
+              "recurringTransactionId":11,"startDate":"2020-01-01","templateId":160,
+              "templateTitle":"software"}]
+            """);
+
+    assertThat(service.scheduledTransactions())
+        .containsExactly(
+            new org.lolobored.bankstatements.model.banktivity.ScheduledTransaction(
+                70, 11, new BigDecimal("-12.34"), 160, "software"));
+  }
 }

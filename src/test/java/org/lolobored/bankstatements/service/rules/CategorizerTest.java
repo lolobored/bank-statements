@@ -128,7 +128,7 @@ class CategorizerTest {
   }
 
   @Test
-  void transferGoesToTheAccountHistoryUsedAndIsFlagged() {
+  void transferGoesToTheAccountHistoryUsed() {
     line("BILL PAYMENT INB 5413", "transfer", "ocbc-card");
     line("BILL PAYMENT INB 5413", "transfer", "ocbc-card");
     line("BILL PAYMENT INB 5413", "transfer", "ocbc-card");
@@ -137,7 +137,7 @@ class CategorizerTest {
 
     assertThat(s.transferAccount()).isEqualTo("ocbc-card");
     assertThat(s.category()).isNull();
-    assertThat(s.reviewReasons()).anyMatch(r -> r.startsWith("transfer"));
+    assertThat(s.transfer()).isTrue();
   }
 
   @Test

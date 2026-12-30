@@ -108,7 +108,7 @@ public class Categorizer {
       }
       review.add("no rule matches");
       return new ImportSuggestion(
-          raw.trim(), null, null, "no rule: payee is the bank's text", review);
+          raw.trim(), null, null, false, "no rule: payee is the bank's text", review);
     }
 
     TransactionTemplate t = hits.get(0);
@@ -137,7 +137,7 @@ public class Categorizer {
     String category;
     if (ids.size() > 1) {
       review.add("the rule's template is a split");
-      return new ImportSuggestion(payee, null, null, source.toString(), review);
+      return new ImportSuggestion(payee, null, null, false, source.toString(), review);
     } else if (ids.isEmpty()) {
       category = null;
     } else {
@@ -216,25 +216,17 @@ public class Categorizer {
       String payee, String category, String source, List<String> review) {
     if (category == null) {
       review.add("no category");
-      return new ImportSuggestion(payee, null, null, source, review);
+      return new ImportSuggestion(payee, null, null, false, source, review);
     }
     if (category.equals(SPLIT)) {
       review.add("split in the past");
-      return new ImportSuggestion(payee, null, null, source, review);
+      return new ImportSuggestion(payee, null, null, false, source, review);
     }
     if (category.startsWith(TRANSFER)) {
       String account =
           category.length() > TRANSFER.length() ? category.substring(TRANSFER.length() + 1) : null;
-      return transfer(payee, account, source, review);
+      return new ImportSuggestion(payee, null, account, true, source, review);
     }
-    return new ImportSuggestion(payee, category, null, source, review);
-  }
-
-  private ImportSuggestion transfer(
-      String payee, String account, String source, List<String> review) {
-    review.add(
-        "transfer: Banktivity's import pairs it with the other account's side; direct import"
-            + " doesn't yet");
-    return new ImportSuggestion(payee, null, account, source, review);
+    return new ImportSuggestion(payee, category, null, false, source, review);
   }
 }
