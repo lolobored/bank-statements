@@ -38,11 +38,11 @@ class DirectImporterTest {
     private final Path path;
     private final Map<Long, StoredTransaction> stored = new LinkedHashMap<>();
     private final Map<Long, NewTransaction> created = new LinkedHashMap<>();
-    private final List<Long> tagged = new ArrayList<>();
     private final Map<String, String> refusals = new LinkedHashMap<>();
+    private final List<Integer> calls = new ArrayList<>();
+    private boolean canImport = true;
     private boolean open;
     private long nextId = 100;
-    private int attempts;
 
     private FakeVault(Path path) {
       this.path = path;
@@ -59,20 +59,30 @@ class DirectImporterTest {
     }
 
     @Override
-    public long create(NewTransaction tx) {
-      attempts++;
-      String refusal = refusals.get(tx.title());
-      if (refusal != null) throw new BanktivityException(refusal, null);
-      long id = nextId++;
-      created.put(id, tx);
-      stored.put(id, new StoredTransaction(id, tx.date(), tx.title(), tx.lines()));
-      return id;
+    public boolean canImport() {
+      return canImport;
     }
 
     @Override
-    public void tag(List<Long> ids, String tag) {
-      assertThat(tag).isEqualTo("to-review");
-      tagged.addAll(ids);
+    public List<Long> importAll(List<NewTransaction> txs) {
+      calls.add(txs.size());
+      for (NewTransaction tx : txs) {
+        String refusal = refusals.get(tx.title());
+        if (refusal != null) throw new BanktivityException(refusal, null);
+      }
+      List<Long> ids = new ArrayList<>();
+      for (NewTransaction tx : txs) {
+        long id = nextId++;
+        created.put(id, tx);
+        // the bank's description is in the import record: the memo stays empty
+        List<NewTransaction.Line> lines =
+            tx.lines().stream()
+                .map(l -> new NewTransaction.Line(l.account(), l.amount(), null))
+                .toList();
+        stored.put(id, new StoredTransaction(id, tx.date(), tx.title(), lines));
+        ids.add(id);
+      }
+      return ids;
     }
 
     @Override
@@ -149,7 +159,7 @@ class DirectImporterTest {
   }
 
   @Test
-  void createsWithPayeeCategoryAndBankTextThenTags() {
+  void createsWithPayeeCategoryAndBankText() {
     Transaction shop = plan(CARD, tx(20, "-12.34", "SHOP  1\nSINGAPORE"), "shop", "Groceries");
 
     DirectImporter.Result result = run();
@@ -163,8 +173,18 @@ class DirectImporterTest {
                 List.of(
                     new NewTransaction.Line(
                         CARD, new BigDecimal("-12.34"), "SHOP  1\nSINGAPORE"))));
-    assertThat(vault.tagged).containsExactly(100L);
     assertThat(result.error()).isNull();
+  }
+
+  @Test
+  void importsEverythingAtOnce() throws Exception {
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+    plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
+
+    assertThat(run().created()).isEqualTo(2);
+
+    assertThat(vault.calls).containsExactly(2);
+    assertThat(Files.readAllLines(onlyRun().resolve("created.jsonl"))).hasSize(2);
   }
 
   @Test
@@ -273,7 +293,7 @@ class DirectImporterTest {
     plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
     plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
     plan(CARD, tx(22, "-3", "C"), "c", "Groceries");
-    vault.refusals.put("b", "[validation_failed] no");
+    vault.refusals.put("b", "[invalid_input] Nothing was imported, because of b");
 
     DirectImporter.Result result = run();
 
@@ -282,38 +302,41 @@ class DirectImporterTest {
         .singleElement()
         .asString()
         .contains("-2 b")
-        .contains("[validation_failed] no");
+        .contains("[invalid_input] Nothing was imported, because of b");
     assertThat(result.error()).isNull();
-    assertThat(vault.tagged).containsExactly(100L, 101L);
   }
 
   @Test
-  void stopsAtOnceWhenBanktivityWasOpened() throws Exception {
+  void stopsAtOnceWhenItIsUnclearWhetherSomethingWasCreated() {
     plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
     plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
-    plan(CARD, tx(22, "-3", "C"), "c", "Groceries");
-    vault.refusals.put("b", "[write_blocked] Banktivity is currently open");
+    // trying again could create everything twice
+    vault.refusals.put("b", "timed out");
 
     DirectImporter.Result result = run();
 
-    assertThat(vault.attempts).isEqualTo(2);
-    assertThat(result.created()).isEqualTo(1);
-    assertThat(result.error()).contains("currently open");
-    assertThat(vault.tagged).containsExactly(100L);
-    assertThat(onlyRun().resolve("created.jsonl")).exists();
+    assertThat(vault.calls).containsExactly(2);
+    assertThat(result.created()).isZero();
+    assertThat(result.error()).contains("timed out");
   }
 
   @Test
-  void givesUpAfterThreeFailuresInARowAndDropsTheUselessCopy() {
-    for (int day = 20; day < 26; day++) {
-      plan(CARD, tx(day, "-1", "A"), "a", "Groceries");
-    }
+  void keepsTheCopyWhenItIsUnclearWhetherSomethingWasCreated() throws Exception {
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
     vault.refusals.put("a", "timed out");
 
-    DirectImporter.Result result = run();
+    run();
 
-    assertThat(vault.attempts).isEqualTo(3);
-    assertThat(result.error()).contains("timed out");
+    assertThat(onlyRun().resolve("Test.bank8/StoreContent/core.sql")).hasContent("original");
+  }
+
+  @Test
+  void dropsTheUselessCopyWhenNothingWasCreated() {
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+    vault.refusals.put("a", "[invalid_input] Nothing was imported");
+
+    assertThat(run().failed()).hasSize(1);
+
     assertThat(imports).isEmptyDirectory();
   }
 
@@ -329,6 +352,13 @@ class DirectImporterTest {
     Files.delete(temp.resolve("Test.bank8/StoreContent"));
     Files.delete(temp.resolve("Test.bank8"));
     assertThat(importer.whyNotReady()).get().asString().contains("Test.bank8");
+  }
+
+  @Test
+  void notReadyWithoutTheImportCommand() {
+    vault.canImport = false;
+
+    assertThat(importer.whyNotReady()).get().asString().contains("banktivity-cli");
   }
 
   @Test

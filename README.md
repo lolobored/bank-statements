@@ -25,7 +25,7 @@ This became a necessity when Banktivity and its provider (Yodlee) decided to **n
 - **Google Chrome** — default browser for scraping (Firefox and Safari also supported)
 - **[Bitwarden CLI](https://bitwarden.com/help/cli/)** (`bw`) — optional, required only if managing credentials via Bitwarden
 - **[GitHub CLI](https://cli.github.com)** (`gh`) — optional, required only for `download-ofx --update`
-- **[banktivity-cli](https://github.com/david00769/banktivity-swift-mcp)** — reads and writes Banktivity's vault. Install it from its [releases](https://github.com/david00769/banktivity-swift-mcp/releases) into `~/.local/bin`, where this app looks first
+- **[banktivity-cli](https://github.com/lolobored/banktivity-swift-mcp)** — reads and writes Banktivity's vault. It has to be this fork, as the original can't import transactions. Clone it and run `make install-fast` (needs Xcode), which installs it into `~/.local/bin`, where this app looks first
 
 ## Configuration
 
@@ -324,16 +324,15 @@ The exit code is 1 when something wasn't imported. The log says what and why.
 Each run that isn't a dry run:
 
 1. Copies the vault to `banktivity-imports/<date and time>/`, next to `banks.json`. The last 10 imports are kept. Without a copy, nothing is written.
-2. Creates each new transaction with its payee and category, tagged `to-review`. The bank's description goes in the memo of the account's line, where duplicate detection finds it on the next run.
-3. Creates a transfer between two downloaded accounts as one transaction. One from the last 3 days whose other side isn't there yet is left for a later run. After that it's created on its own, without a category.
+2. Creates each new transaction with its payee and category, marked as cleared, and with the import record Banktivity keeps for its own imports. That record holds the bank's description, where duplicate detection finds it on the next run, and gives the line Banktivity's *NEW* badge.
+3. Creates a transfer between two downloaded accounts as one transaction, *NEW* on the first account and *MATCHED* on the second. One from the last 3 days whose other side isn't there yet is left for a later run. After that it's created on its own, without a category.
 
 **Nothing is lost when something fails.** What wasn't created is still missing in Banktivity, so the next run finds it again, as long as the bank still shows it. A transaction Banktivity refuses doesn't stop the others. An account whose existing transactions can't be read isn't imported, as that could double them.
 
 Good to know:
 
-- Each transaction takes about 1.5 seconds to create, so a month can take a few minutes.
+- All transactions are created together. If Banktivity refuses one, they're created one by one instead, which is slower.
 - When a rule's template is a split, such as a salary with several categories, the transaction gets no category: split it in Banktivity.
-- Created lines aren't marked as cleared, unlike those Banktivity imports.
 - Two categories with the same name are told apart by income or expense. If that isn't enough, the transaction gets no category.
 - Scheduled transactions aren't changed: skip the occurrence in Banktivity.
 - An undo keeps a transaction whose amount, account or memo you changed since. What it deletes is downloaded again next time.
@@ -344,7 +343,7 @@ Good to know:
 
 Every downloaded transaction is compared with the ones already in its Banktivity account, and dropped when it's there. Each Banktivity line can match only one transaction.
 
-The bank's original description is compared, not the payee Banktivity shows: it's read from the line's import record, or from its memo for a transaction this app created. An entry you made by hand has neither, so its title is used. The transaction's note is never read, since it holds your own notes.
+The bank's original description is compared, not the payee Banktivity shows: it's read from the line's import record, or from its memo for a transaction created by version 2027.1.4. An entry you made by hand has neither, so its title is used. The transaction's note is never read, since it holds your own notes.
 
 Matching runs in two passes, always on the exact amount:
 

@@ -36,6 +36,8 @@ public class DirectImporter {
   /** One refusal may be about one transaction, but several in a row are about something else. */
   private static final int MAX_FAILURES_IN_A_ROW = 3;
 
+  private static final String CLI_SOURCE = "https://github.com/lolobored/banktivity-swift-mcp";
+
   /** How banktivity-cli says that Banktivity has been opened. */
   private static final String BLOCKED = "[write_blocked]";
 
@@ -96,6 +98,10 @@ public class DirectImporter {
       try (Stream<Path> files = Files.list(vault)) {
         files.findFirst();
       }
+      if (!writer.canImport()) {
+        return Optional.of(
+            "banktivity-cli can't import transactions: install the version from " + CLI_SOURCE);
+      }
       return Optional.empty();
     } catch (BanktivityException e) {
       return Optional.of(e.getMessage());
@@ -129,13 +135,18 @@ public class DirectImporter {
     } catch (BanktivityException | IOException | UncheckedIOException e) {
       result.error = e.getMessage() != null ? e.getMessage() : e.toString();
     }
-    if (result.created == 0) discard(folder);
+    boolean nothingWritten =
+        result.error == null
+            || result.error.contains(BanktivityWriter.NOTHING_IMPORTED)
+            || result.error.contains(BLOCKED);
+    if (result.created == 0 && nothingWritten) discard(folder);
     else prune(directory);
     return result;
   }
 
   /**
-   * Deletes what the last import created, except transactions whose amount or bank text changed.
+   * Deletes what the last import created, except transactions whose amount, account or memo
+   * changed.
    *
    * @return what was done, for the user
    */
@@ -225,40 +236,43 @@ public class DirectImporter {
     return jobs;
   }
 
+  /** All at once, which is fast. If one is refused, one by one, to create the others. */
   private void createAll(List<Job> jobs, ImportFolder folder, Result result) throws IOException {
-    List<Long> ids = new ArrayList<>();
-    int failuresInARow = 0;
     try {
-      for (Job job : jobs) {
-        long id;
-        try {
-          id = writer.create(job.tx());
-        } catch (BanktivityException e) {
-          result.failed.add(describe(job.tx()) + ": " + e.getMessage());
-          failuresInARow++;
-          if (failuresInARow == MAX_FAILURES_IN_A_ROW || e.getMessage().contains(BLOCKED)) throw e;
-          continue;
-        }
+      create(jobs, folder, result);
+      return;
+    } catch (BanktivityException e) {
+      if (!nothingImported(e)) throw e;
+      logger.info("Creating the transactions one by one, as one was refused");
+    }
+    int failuresInARow = 0;
+    for (Job job : jobs) {
+      try {
+        create(List.of(job), folder, result);
         failuresInARow = 0;
-        result.created++;
-        ids.add(id);
-        folder.record(id, job.tx());
-        if (!job.reasons().isEmpty()) {
-          result.toCheck.add(describe(job.tx()) + ": " + String.join("; ", job.reasons()));
-        }
+      } catch (BanktivityException e) {
+        if (!nothingImported(e)) throw e;
+        result.failed.add(describe(job.tx()) + ": " + e.getMessage());
+        if (++failuresInARow == MAX_FAILURES_IN_A_ROW) throw e;
       }
-    } finally {
-      tag(ids);
     }
   }
 
-  private void tag(List<Long> ids) {
-    if (ids.isEmpty()) return;
-    try {
-      writer.tag(ids, ImportPlan.REVIEW_TAG);
-    } catch (BanktivityException e) {
-      logger.warn("Could not tag the new transactions: {}", e.getMessage());
+  private void create(List<Job> jobs, ImportFolder folder, Result result) throws IOException {
+    List<Long> ids = writer.importAll(jobs.stream().map(Job::tx).toList());
+    for (int i = 0; i < jobs.size(); i++) {
+      Job job = jobs.get(i);
+      result.created++;
+      folder.record(ids.get(i), job.tx());
+      if (!job.reasons().isEmpty()) {
+        result.toCheck.add(describe(job.tx()) + ": " + String.join("; ", job.reasons()));
+      }
     }
+  }
+
+  /** After any other failure, such as a timeout, trying again could create everything twice. */
+  private static boolean nothingImported(BanktivityException e) {
+    return e.getMessage().contains(BanktivityWriter.NOTHING_IMPORTED);
   }
 
   /** A recent transfer between downloaded accounts: the other bank may only show it tomorrow. */
@@ -320,7 +334,7 @@ public class DirectImporter {
                 .anyMatch(l ->
                     c.account().equals(l.account())
                         && c.amount().compareTo(l.amount()) == 0
-                        && c.memo().equals(l.memo() != null ? l.memo() : "")));
+                        && (l.memo() == null || l.memo().isBlank() || l.memo().equals(c.memo()))));
   }
 
   private static String describe(NewTransaction tx) {
