@@ -35,6 +35,7 @@ public class BanktivityCliServiceImpl implements BanktivityService {
 
   static final String DEFAULT_CLI_NAME = "banktivity-cli";
   private static final long TIMEOUT_SECONDS = 60;
+  private static final int PARALLEL_READS = 8;
 
   /** Runs a command and returns its standard output. */
   @FunctionalInterface
@@ -99,14 +100,13 @@ public class BanktivityCliServiceImpl implements BanktivityService {
     for (JsonNode transaction : transactions) {
       LocalDate date = LocalDate.parse(transaction.path("date").asText());
       String title = transaction.path("title").asText(null);
-      String note = noteOf(transaction);
       for (JsonNode line : transaction.path("lineItems")) {
         if (!accountName.equals(line.path("accountName").asText())) continue;
         BigDecimal amount = normalizeAmount(line.path("accountAmount").decimalValue());
-        // a transaction this app created keeps the bank's description in its note
+        String memo = memoOf(line);
         String rawDetails =
-            note != null
-                ? note
+            memo != null
+                ? memo
                 : wanted.contains(amount) ? rawDetails(line.path("id").asText()) : null;
         entries.add(new BanktivityEntry(date, amount, title, rawDetails));
       }
@@ -125,7 +125,7 @@ public class BanktivityCliServiceImpl implements BanktivityService {
     JsonNode transactions =
         call(
             "transactions", "list", "--account-name", accountName, "--start-date", from.toString());
-    List<BanktivityLine> lines = new ArrayList<>();
+    List<java.util.concurrent.Callable<BanktivityLine>> reads = new ArrayList<>();
     for (JsonNode transaction : transactions) {
       LocalDate date = LocalDate.parse(transaction.path("date").asText());
       String title = transaction.path("title").asText("");
@@ -136,19 +136,36 @@ public class BanktivityCliServiceImpl implements BanktivityService {
         else others.add(line.path("accountName").asText());
       }
       for (JsonNode line : mine) {
-        lines.add(
+        BigDecimal amount = normalizeAmount(line.path("accountAmount").decimalValue());
+        String lineId = line.path("id").asText();
+        String memo = memoOf(line);
+        reads.add(() ->
             new BanktivityLine(
                 date,
-                normalizeAmount(line.path("accountAmount").decimalValue()),
+                amount,
                 title,
                 List.copyOf(others),
-                noteOf(transaction) != null
-                    ? noteOf(transaction)
-                    : rawDetails(line.path("id").asText())));
+                memo != null ? memo : rawDetails(lineId)));
       }
     }
-    logger.info("Banktivity account [{}]: {} lines since {}", accountName, lines.size(), from);
-    return lines;
+    // one read-only CLI call per line: run several at once
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(PARALLEL_READS);
+    try {
+      List<BanktivityLine> lines = new ArrayList<>();
+      for (var future : pool.invokeAll(reads)) lines.add(future.get());
+      logger.info("Banktivity account [{}]: {} lines since {}", accountName, lines.size(), from);
+      return lines;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new BanktivityException("interrupted while reading " + accountName, e);
+    } catch (java.util.concurrent.ExecutionException e) {
+      throw e.getCause() instanceof BanktivityException be
+          ? be
+          : new BanktivityException("reading " + accountName + " failed", e.getCause());
+    } finally {
+      pool.shutdownNow();
+    }
   }
 
   @Override
@@ -191,9 +208,13 @@ public class BanktivityCliServiceImpl implements BanktivityService {
     return categories;
   }
 
-  private static String noteOf(JsonNode transaction) {
-    String note = transaction.path("note").asText(null);
-    return note != null && !note.isBlank() ? note : null;
+  /**
+   * A transaction this app creates keeps the bank's description in the memo of the account's line,
+   * as it has no import record. The transaction's note is never read: it holds your own notes.
+   */
+  private static String memoOf(JsonNode line) {
+    String memo = line.path("memo").asText(null);
+    return memo != null && !memo.isBlank() ? memo : null;
   }
 
   /** The bank's original description for a line item, or null for a manual entry. */

@@ -18,6 +18,7 @@ import org.apache.commons.io.FileUtils;
 import org.lolobored.bankstatements.model.Statement;
 import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.model.config.Bank;
+import org.lolobored.bankstatements.service.banktivity.BanktivityException;
 import org.lolobored.bankstatements.service.banktivity.BanktivityService;
 import org.lolobored.bankstatements.service.bitwarden.BitwardenService;
 import org.lolobored.bankstatements.service.config.ConfigValidationService;
@@ -25,6 +26,9 @@ import org.lolobored.bankstatements.service.dedup.DedupReport;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
 import org.lolobored.bankstatements.service.ofx.OfxConversionService;
+import org.lolobored.bankstatements.service.rules.CategorizationService;
+import org.lolobored.bankstatements.service.rules.Categorizer;
+import org.lolobored.bankstatements.service.rules.ImportPlan;
 import org.lolobored.bankstatements.service.rules.RulesReportService;
 import org.lolobored.bankstatements.service.scrapers.*;
 import org.lolobored.bankstatements.utils.ChromeUserAgent;
@@ -53,6 +57,7 @@ public class BankStatementsApplication implements ApplicationRunner {
   @Autowired private BanktivityService banktivityService;
   @Autowired private ConfigValidationService configValidationService;
   @Autowired private RulesReportService rulesReportService;
+  @Autowired private CategorizationService categorizationService;
   @Autowired private MetroService metroService;
   @Autowired private AmexService amexService;
   @Autowired private CreditMutService creditMutService;
@@ -352,6 +357,10 @@ public class BankStatementsApplication implements ApplicationRunner {
         logger.info("Dedup report written to [{}]", reportFile.getAbsolutePath());
       }
 
+      if (args.containsOption("import-plan")) {
+        writeImportPlan(args, statements, accountSettings);
+      }
+
       String ofxResult = ofxConversionService.convertStatementsToOfx(statements);
 
       outputDirectory.mkdirs();
@@ -362,6 +371,56 @@ public class BankStatementsApplication implements ApplicationRunner {
     } finally {
       FileUtils.deleteDirectory(downloads.toFile());
     }
+  }
+
+  /**
+   * Dry run of a direct import: for every account checked against Banktivity, the transactions left
+   * after duplicate detection with the payee and category they would get. Nothing is written to
+   * Banktivity; a failure only skips the plan.
+   */
+  private void writeImportPlan(
+      ApplicationArguments args, List<Statement> statements, Map<String, Account> accountSettings)
+      throws IOException {
+    Map<Statement, String> banktivityAccountOf = new LinkedHashMap<>();
+    for (Statement statement : statements) {
+      Account account = accountSettings.get(statement.getAccountNumber());
+      if (account != null
+          && Boolean.TRUE.equals(account.getDedup())
+          && account.getBanktivityAccount() != null
+          && !account.getBanktivityAccount().isBlank()) {
+        banktivityAccountOf.put(statement, account.getBanktivityAccount());
+      }
+    }
+    ImportPlan plan = new ImportPlan();
+    if (banktivityAccountOf.isEmpty()) {
+      logger.warn("--import-plan: no account sets banktivityAccount with dedup, nothing to plan");
+    } else {
+      LocalDate since = rulesSince(args);
+      try {
+        Categorizer categorizer =
+            categorizationService.load(
+                banktivityAccountOf.values().stream().distinct().toList(), since);
+        banktivityAccountOf.forEach((statement, banktivityAccount) -> {
+          plan.account(banktivityAccount);
+          statement
+              .getTransactions()
+              .forEach(tx -> plan.add(banktivityAccount, tx, categorizer.suggest(tx.getLabel())));
+        });
+      } catch (BanktivityException e) {
+        logger.error("Could not prepare the import plan: {}", e.getMessage());
+        banktivityAccountOf.values().forEach(a -> plan.error(a, e.getMessage()));
+      }
+    }
+    File planFile = new File(args.getOptionValues("import-plan").get(0));
+    if (planFile.getParentFile() != null) planFile.getParentFile().mkdirs();
+    FileUtils.writeStringToFile(planFile, plan.toMarkdown(), Charset.defaultCharset());
+    logger.info("Import plan written to [{}]", planFile.getAbsolutePath());
+  }
+
+  private static LocalDate rulesSince(ApplicationArguments args) {
+    return args.containsOption("rules-since")
+        ? LocalDate.parse(args.getOptionValues("rules-since").get(0))
+        : LocalDate.now().minusMonths(6);
   }
 
   /**
@@ -400,10 +459,7 @@ public class BankStatementsApplication implements ApplicationRunner {
         args.containsOption("banktivity-vault")
             ? args.getOptionValues("banktivity-vault").get(0)
             : null);
-    LocalDate since =
-        args.containsOption("rules-since")
-            ? LocalDate.parse(args.getOptionValues("rules-since").get(0))
-            : LocalDate.now().minusMonths(6);
+    LocalDate since = rulesSince(args);
     logger.info("Analysing import rules on {} since {}", accounts, since);
     File reportFile = new File(args.getOptionValues("rules-report").get(0));
     if (reportFile.getParentFile() != null) reportFile.getParentFile().mkdirs();

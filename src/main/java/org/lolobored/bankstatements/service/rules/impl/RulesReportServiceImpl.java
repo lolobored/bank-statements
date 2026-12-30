@@ -40,6 +40,9 @@ public class RulesReportServiceImpl implements RulesReportService {
   /** A proposed pattern must keep at least this many letters, so it is not too generic. */
   static final int MIN_PATTERN_LETTERS = 8;
 
+  /** How many of a template's latest uses are kept to spot a recent change of habit. */
+  static final int RECENT_USES = 10;
+
   static final String SPLIT = "<split>";
   static final String NONE = "<none>";
   static final String TRANSFER = "<transfer>";
@@ -69,7 +72,7 @@ public class RulesReportServiceImpl implements RulesReportService {
 
   private record Line(String account, BanktivityLine line, String category) {}
 
-  RulesReport analyse(
+  public RulesReport analyse(
       Map<String, List<BanktivityLine>> linesByAccount,
       List<ImportRule> rules,
       List<TransactionTemplate> templates,
@@ -101,6 +104,7 @@ public class RulesReportServiceImpl implements RulesReportService {
     // (rule payee, kept payee) → template ids, for renamed payees
     Map<List<String>, List<Long>> renames = new LinkedHashMap<>();
     int cleared = 0;
+    Map<Long, List<RulesReport.RecentUse>> recent = new HashMap<>();
     List<Line> noRule = new ArrayList<>();
     List<Line> allLines = new ArrayList<>();
 
@@ -126,6 +130,10 @@ public class RulesReportServiceImpl implements RulesReportService {
         } else {
           Optional<TransactionTemplate> samePayee =
               hits.stream().filter(t -> t.title().equals(bl.title())).findFirst();
+          long key = samePayee.map(TransactionTemplate::id).orElse(hits.get(0).id());
+          recent
+              .computeIfAbsent(key, k -> new ArrayList<>())
+              .add(new RulesReport.RecentUse(bl.date(), bl.title(), line.category()));
           if (samePayee.isPresent()) {
             TransactionTemplate t = samePayee.get();
             usesByTemplate.computeIfAbsent(t.id(), k -> new ArrayList<>()).add(line);
@@ -148,11 +156,27 @@ public class RulesReportServiceImpl implements RulesReportService {
       }
     }
     report.setPayeeClearedCount(cleared);
+    recent.forEach((id, outcomes) -> {
+      outcomes.sort(Comparator.comparing(RulesReport.RecentUse::date).reversed());
+      report
+          .getRecentOutcomes()
+          .put(id, List.copyOf(outcomes.subList(0, Math.min(RECENT_USES, outcomes.size()))));
+    });
 
     // 1 and 4: template categories
     for (var e : usesByTemplate.entrySet()) {
       TransactionTemplate t = templateById.get(e.getKey());
       List<Line> uses = e.getValue();
+      report.getTemplateUses().put(t.id(), uses.size());
+      uses.stream()
+          .map(Line::category)
+          .filter(c -> c.startsWith(TRANSFER + " "))
+          .collect(
+              Collectors.groupingBy(c -> c.substring(TRANSFER.length() + 1), Collectors.counting()))
+          .entrySet()
+          .stream()
+          .max(Map.Entry.comparingByValue())
+          .ifPresent(top -> report.getTransferTargets().put(t.id(), top.getKey()));
       if (uses.size() < MIN_USES) continue;
       String current = templateCategory(t, categoryByUniqueId);
       Map<String, Integer> kept = countBy(uses, Line::category);

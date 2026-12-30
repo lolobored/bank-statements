@@ -123,11 +123,12 @@ class BanktivityCliServiceImplTest {
   }
 
   @Test
-  void noteIsUsedAsBankDescriptionWithoutCallingSource() {
+  void lineMemoIsUsedAsBankDescriptionWithoutCallingSource() {
     String created =
         """
-        [{"date":"2026-12-30","id":3,"title":"7 eleven","note":"-1234 7-ELEVEN-HARBOURF SGP",
-          "lineItems":[{"accountAmount":-19.4,"accountName":"ocbc-card","id":89092},
+        [{"date":"2026-12-30","id":3,"title":"7 eleven",
+          "lineItems":[{"accountAmount":-19.4,"accountName":"ocbc-card","id":89092,
+                        "memo":"-1234 7-ELEVEN-HARBOURF SGP"},
                        {"accountAmount":19.4,"accountName":"Groceries","id":89093}]}]
         """;
     BanktivityCliServiceImpl service =
@@ -145,6 +146,34 @@ class BanktivityCliServiceImplTest {
 
     assertThat(entries.get(0).rawDetails()).isEqualTo("-1234 7-ELEVEN-HARBOURF SGP");
     assertThat(calls).hasSize(1);
+  }
+
+  @Test
+  void transactionNoteIsNeverTakenForTheBankDescription() {
+    String imported =
+        """
+        [{"date":"2026-09-12","id":4,"title":"amazon","note":"vinyls",
+          "lineItems":[{"accountAmount":-32.76,"accountName":"ocbc-card","id":88000},
+                       {"accountAmount":32.76,"accountName":"Music","id":88001}]}]
+        """;
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(command ->
+            command.contains("transactions")
+                ? imported
+                : "[{\"details\":\"AMAZON MKTPLC SG SINGAPORE SGP\"}]");
+
+    assertThat(
+            service
+                .findEntries(
+                    "ocbc-card",
+                    LocalDate.of(2026, 9, 1),
+                    LocalDate.of(2026, 9, 30),
+                    Set.of(new BigDecimal("-32.76")))
+                .get(0)
+                .rawDetails())
+        .isEqualTo("AMAZON MKTPLC SG SINGAPORE SGP");
+    assertThat(service.lines("ocbc-card", LocalDate.of(2026, 9, 1)).get(0).rawDetails())
+        .isEqualTo("AMAZON MKTPLC SG SINGAPORE SGP");
   }
 
   @Test

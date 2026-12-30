@@ -167,6 +167,11 @@ bw login
 
 `download-ofx` is a wrapper script that handles everything in one command: it unlocks Bitwarden if needed, picks the right Java, and runs the jar. It is the recommended way to run the application.
 
+Besides `downloaded.ofx`, each run writes two reports to the same folder (`~/Downloads`):
+
+- `dedup-report.md`: per account, what goes into the OFX and what was skipped as a duplicate (see [Dedup report](#dedup-report)).
+- `import-plan.md`: what a direct import would create in Banktivity, with the payee and category chosen for each transaction. It's a dry run, and nothing is written to Banktivity (see [Import plan](#import-plan-dry-run)).
+
 ### First-time setup
 
 Download the latest `bank-statements-<version>.jar` and `download-ofx` from the [Releases page](https://github.com/lolobored/bank-statements/releases) into the same directory, then:
@@ -219,6 +224,8 @@ The matching driver (chromedriver / geckodriver) is resolved automatically by Se
 ### Keeping up to date
 
 The script updates itself automatically on every run. If the [GitHub CLI](https://cli.github.com) (`gh`) is installed and authenticated, it checks for a newer jar on GitHub Releases, downloads it, removes the old one, and then proceeds with the run as normal. If `gh` is not available or there is no network, it silently skips the check and runs with whatever jar is already present.
+
+**Development builds:** to try a version that isn't released yet, copy its `bank-statements-<version>-SNAPSHOT.jar` (from `./gradlew bootJar`) next to the script. It is used instead of the newest release as long as its version is later. Once a release with that version or later is downloaded, the script uses the release and deletes the development build.
 
 ### Automation
 
@@ -300,7 +307,8 @@ java -jar bank-statements-<VERSION>.jar --json=<path/to/config.json> --output=<o
 | `--history=<dir>` | Directory for the fuzzy-dedup history files. Defaults to `<output>/tx-history` |
 | `--banktivity-cli=<path>` | Path to `banktivity-cli`. Defaults to `~/.local/bin/banktivity-cli` if it exists, otherwise `banktivity-cli` on the `PATH` |
 | `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. See [Import rules report](#import-rules-report) |
-| `--rules-since=<yyyy-MM-dd>` | With `--rules-report`: analyse transactions from this date. Defaults to 6 months ago |
+| `--rules-since=<yyyy-MM-dd>` | With `--rules-report` or `--import-plan`: learn from transactions since this date. Defaults to 6 months ago |
+| `--import-plan=<file>` | Dry run of a direct import: write what would be created in Banktivity, with payee and category, to this file. Nothing is written to Banktivity. See [Import plan](#import-plan-dry-run) |
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
 | `--banktivity-vault=<path>` | Banktivity `.bank8` vault to read. Defaults to the CLI's own choice (`BANKTIVITY_FILE_PATH`, or the single Banktivity 10 vault) |
 
@@ -352,7 +360,7 @@ Instead of a history file, an account can be checked against what is already in 
 For that account, each run:
 
 1. Reads the Banktivity account's transactions from the earliest to the latest downloaded date, widened by `dateTolerance`, with [banktivity-cli](https://github.com/david00769/banktivity-swift-mcp).
-2. For each line whose amount equals a downloaded amount, reads the bank's original description from its import record (`line-items source`). The description is compared with that text, not with the payee Banktivity renamed it to. Manual entries have no import record, so their title is used.
+2. For each line whose amount equals a downloaded amount, reads the bank's original description from its import record (`line-items source`). The description is compared with that text, not with the payee Banktivity renamed it to. Manual entries have no import record, so their title is used, unless the account's line has a memo: that's where a transaction created by this app keeps the bank's description. The transaction's note is never read, since it holds your own notes.
 3. Runs the same two-pass matching as above, and **drops** every downloaded transaction already in Banktivity. Only new transactions go into `downloaded.ofx`, so Banktivity's import rules still assign payees and categories.
 
 Notes:
@@ -399,7 +407,33 @@ For each imported line since `--rules-since` (default: 6 months ago), it compare
 - **4. Payees whose category varies:** no category reaches 60%, so a rule can't fix it (e.g. a taxi app used for work and personal trips).
 - **5. Other lines with no rule.**
 
-Reading the bank's description costs one banktivity-cli call per line, so six months of three accounts take about a minute.
+Reading the bank's description costs one banktivity-cli call per line. They run 8 at a time, so six months of three accounts take about 15 seconds.
+
+### Import plan (dry run)
+
+The next step is for this app to create the new transactions in Banktivity itself, with payee and category, instead of writing an OFX to import. Until that exists, `--import-plan=<file>` shows what it **would** create. The OFX is still written as usual, and **nothing is written to Banktivity**.
+
+```bash
+./download-ofx --monthly            # download-ofx already passes --import-plan
+java -jar bank-statements-<VERSION>.jar --json=~/banks.json --output=~/Downloads --monthly \
+  --import-plan=~/Downloads/import-plan.md
+```
+
+It covers accounts with `banktivityAccount` and `"dedup": true`, and lists the transactions left after duplicate detection. For each one, payee and category are chosen this way:
+
+1. **Your import rules**, the way Banktivity applies them: the rule's template gives payee and category. If several rules with different payees match, the template used most often is chosen.
+2. **Corrected by what you did since `--rules-since`** (default: 6 months), the same analysis as the [Import rules report](#import-rules-report): a category you usually change the rule's to, a payee you always rename it to, the account a transfer rule's lines went to.
+3. **With no rule:** a pattern learned from lines that were always given the same payee and category. Otherwise the bank's text becomes the payee, with no category ("Unknown").
+
+A transaction is marked ⚠ to review, with the reason, when the choice is uncertain:
+
+- the learned category was kept less than 80% of the time, or the category varies
+- the rule's last 10 uses mostly went another way (a change of habit)
+- several rules match, or the template is a split
+- no rule matches, or the pattern was learned from fewer than 3 lines
+- it's a transfer: an OFX import pairs it with the other account's side, a direct import doesn't yet
+
+Once the app creates transactions itself, these will be tagged `to-review` in Banktivity. A back-test on real data (learning from July–October, predicting November–December, 430 lines) gave the final payee and category for 88% of transactions. About 78% weren't flagged, and 96% of those were right. Most remaining misses were a habit change that no history can predict.
 
 ### Examples
 

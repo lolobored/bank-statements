@@ -28,6 +28,9 @@ public class RulesReport {
     }
   }
 
+  /** What a transaction ended up with, for a template it matched. */
+  public record RecentUse(LocalDate date, String payee, String category) {}
+
   /** A rule's template whose default category is not the one usually kept. */
   public record CategoryUpdate(
       long templateId,
@@ -68,6 +71,10 @@ public class RulesReport {
   private final List<NewRule> newRules = new ArrayList<>();
   private final List<Unmatched> unmatched = new ArrayList<>();
   private int rulesSkipped;
+  // not rendered: used to choose payee and category for new transactions
+  private final Map<Long, Integer> templateUses = new java.util.HashMap<>();
+  private final Map<Long, String> transferTargets = new java.util.HashMap<>();
+  private final Map<Long, List<RecentUse>> recentOutcomes = new java.util.HashMap<>();
 
   public RulesReport(LocalDate since) {
     this.since = since;
@@ -107,6 +114,21 @@ public class RulesReport {
 
   public List<Unmatched> getUnmatched() {
     return unmatched;
+  }
+
+  /** How many analysed lines kept each template's payee. */
+  public Map<Long, Integer> getTemplateUses() {
+    return templateUses;
+  }
+
+  /** For templates that make a transfer: the account most often on the other side. */
+  public Map<Long, String> getTransferTargets() {
+    return transferTargets;
+  }
+
+  /** For each template, the latest outcomes of lines it matched, newest first. */
+  public Map<Long, List<RecentUse>> getRecentOutcomes() {
+    return recentOutcomes;
   }
 
   public int getRulesSkipped() {
