@@ -99,10 +99,15 @@ public class BanktivityCliServiceImpl implements BanktivityService {
     for (JsonNode transaction : transactions) {
       LocalDate date = LocalDate.parse(transaction.path("date").asText());
       String title = transaction.path("title").asText(null);
+      String note = noteOf(transaction);
       for (JsonNode line : transaction.path("lineItems")) {
         if (!accountName.equals(line.path("accountName").asText())) continue;
         BigDecimal amount = normalizeAmount(line.path("accountAmount").decimalValue());
-        String rawDetails = wanted.contains(amount) ? rawDetails(line.path("id").asText()) : null;
+        // a transaction this app created keeps the bank's description in its note
+        String rawDetails =
+            note != null
+                ? note
+                : wanted.contains(amount) ? rawDetails(line.path("id").asText()) : null;
         entries.add(new BanktivityEntry(date, amount, title, rawDetails));
       }
     }
@@ -137,7 +142,9 @@ public class BanktivityCliServiceImpl implements BanktivityService {
                 normalizeAmount(line.path("accountAmount").decimalValue()),
                 title,
                 List.copyOf(others),
-                rawDetails(line.path("id").asText())));
+                noteOf(transaction) != null
+                    ? noteOf(transaction)
+                    : rawDetails(line.path("id").asText())));
       }
     }
     logger.info("Banktivity account [{}]: {} lines since {}", accountName, lines.size(), from);
@@ -182,6 +189,11 @@ public class BanktivityCliServiceImpl implements BanktivityService {
               c.path("uniqueId").asText()));
     }
     return categories;
+  }
+
+  private static String noteOf(JsonNode transaction) {
+    String note = transaction.path("note").asText(null);
+    return note != null && !note.isBlank() ? note : null;
   }
 
   /** The bank's original description for a line item, or null for a manual entry. */

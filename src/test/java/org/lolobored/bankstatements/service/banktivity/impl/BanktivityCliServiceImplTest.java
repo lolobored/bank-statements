@@ -123,6 +123,31 @@ class BanktivityCliServiceImplTest {
   }
 
   @Test
+  void noteIsUsedAsBankDescriptionWithoutCallingSource() {
+    String created =
+        """
+        [{"date":"2026-12-30","id":3,"title":"7 eleven","note":"-1234 7-ELEVEN-HARBOURF SGP",
+          "lineItems":[{"accountAmount":-19.4,"accountName":"ocbc-card","id":89092},
+                       {"accountAmount":19.4,"accountName":"Groceries","id":89093}]}]
+        """;
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(command -> {
+          calls.add(command);
+          return created;
+        });
+
+    List<BanktivityEntry> entries =
+        service.findEntries(
+            "ocbc-card",
+            LocalDate.of(2026, 12, 25),
+            LocalDate.of(2026, 12, 31),
+            Set.of(new BigDecimal("-19.40")));
+
+    assertThat(entries.get(0).rawDetails()).isEqualTo("-1234 7-ELEVEN-HARBOURF SGP");
+    assertThat(calls).hasSize(1);
+  }
+
+  @Test
   void cliFailureBecomesBanktivityException() {
     BanktivityCliServiceImpl service =
         new BanktivityCliServiceImpl(command -> {
