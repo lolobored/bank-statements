@@ -340,10 +340,59 @@ class TransactionDeduplicationServiceImplTest {
   // --- normalisation ---
 
   @Test
-  void emptyLabelIsNotDuplicate() {
-    Transaction tx = tx(LocalDate.of(2026, 1, 1), "-50.00", "UBER EATS");
-    var historical = historical("2026-01-01", "-50.00", "");
-    assertThat(service.isNearDuplicate(tx, historical, 5, 0.85)).isFalse();
+  void emptyLabelMatchesOnAmountAndDate() {
+    Transaction tx = tx(LocalDate.of(2026, 1, 1), "50.70", "");
+    assertThat(
+            service.isNearDuplicate(tx, historical("2026-01-01", "50.70", "cash rebate"), 5, 0.85))
+        .isTrue();
+    assertThat(
+            service.isNearDuplicate(tx, historical("2026-01-01", "50.71", "cash rebate"), 5, 0.85))
+        .isFalse();
+    assertThat(
+            service.isNearDuplicate(tx, historical("2026-01-09", "50.70", "cash rebate"), 5, 0.85))
+        .isFalse();
+  }
+
+  @Test
+  void reorderedWordsAreNearDuplicate() {
+    // OCBC moved the reference number between two downloads
+    Transaction tx =
+        tx(LocalDate.of(2026, 12, 21), "-500.00", "to John Doe OTHR-Other 9876543210");
+    var historical =
+        historical("2026-12-21", "-500.00", "othr other 9876543210 to john doe");
+    assertThat(service.isNearDuplicate(tx, historical, 5, 0.85)).isTrue();
+  }
+
+  @Test
+  void banktivityModeMatchesLineWithoutDescription() {
+    // OCBC card cash rebates come without a description; Banktivity shows the renamed title
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 11, 30), new BigDecimal("50.70"), "cash rebate", null));
+    Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 11, 30), "50.7", ""));
+
+    List<Statement> result =
+        service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"));
+
+    assertThat(result.get(0).getTransactions()).isEmpty();
+  }
+
+  @Test
+  void labelledEntryIsPreferredOverEmptyOne() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "", null),
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"));
+    Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"));
+    DedupReport report = new DedupReport();
+
+    service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"), report);
+
+    assertThat(report.getSections().get(0).getMatched())
+        .singleElement()
+        .satisfies(r -> assertThat(r.matchLabel()).isEqualTo("KOPI KING"));
   }
 
   // --- Banktivity mode ---

@@ -290,24 +290,51 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
       double similarityThreshold) {
     HistoricalTransaction[] matchResults = new HistoricalTransaction[transactions.size()];
 
-    // Pass 1: exact date + fuzzy description across all transactions first, so that a
-    // transaction whose date exactly matches history is never stolen by an earlier-in-CSV
-    // newer transaction via the fuzzy pass.
-    for (int i = 0; i < transactions.size(); i++) {
-      matchResults[i] = findAndConsume(candidates, transactions.get(i), 0, similarityThreshold);
-    }
+    // Pass 1: exact date + fuzzy description, for all transactions before any fuzzy-date match,
+    // so a transaction whose date exactly matches is never taken by a date-shifted neighbour.
+    assignBestPairs(transactions, candidates, matchResults, 0, similarityThreshold);
 
-    // Pass 2: fuzzy date + fuzzy description only for those with no exact match.
-    // Iterate oldest-first (reverse of the newest-first CSV order) so that an older
-    // unmatched transaction gets first pick of nearby history entries over a newer one.
-    for (int i = transactions.size() - 1; i >= 0; i--) {
-      if (matchResults[i] == null) {
-        matchResults[i] =
-            findAndConsumeClosest(
-                candidates, transactions.get(i), dateTolerance, similarityThreshold);
+    // Pass 2: fuzzy date + fuzzy description for those still unmatched.
+    assignBestPairs(transactions, candidates, matchResults, dateTolerance, similarityThreshold);
+    return matchResults;
+  }
+
+  /**
+   * Assigns pairs globally, best first: closest date, then most similar label, then oldest
+   * transaction. Going transaction by transaction instead lets an early transaction take an entry
+   * that is only "similar enough" (e.g. "360 SALARY BONUS" taking "360 INSURE BONUS") from the
+   * transaction that matches it exactly. Matched candidates are removed from {@code candidates}.
+   */
+  private void assignBestPairs(
+      List<Transaction> transactions,
+      List<HistoricalTransaction> candidates,
+      HistoricalTransaction[] matchResults,
+      int dateTolerance,
+      double similarityThreshold) {
+    record Pair(int tx, HistoricalTransaction candidate, long dateDiff, double score) {}
+    List<Pair> pairs = new ArrayList<>();
+    for (int i = 0; i < transactions.size(); i++) {
+      if (matchResults[i] != null) continue;
+      Transaction tx = transactions.get(i);
+      for (HistoricalTransaction h : candidates) {
+        if (isNearDuplicate(tx, h, dateTolerance, similarityThreshold)) {
+          long diff = Math.abs(ChronoUnit.DAYS.between(tx.getDate(), LocalDate.parse(h.getDate())));
+          pairs.add(new Pair(i, h, diff, labelScore(tx, h)));
+        }
       }
     }
-    return matchResults;
+    pairs.sort(
+        java.util.Comparator.comparingLong(Pair::dateDiff)
+            .thenComparing(Pair::score, java.util.Comparator.reverseOrder())
+            .thenComparing(p -> transactions.get(p.tx()).getDate()));
+    java.util.Set<HistoricalTransaction> taken =
+        java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    for (Pair p : pairs) {
+      if (matchResults[p.tx()] != null || taken.contains(p.candidate())) continue;
+      matchResults[p.tx()] = p.candidate();
+      taken.add(p.candidate());
+    }
+    candidates.removeIf(taken::contains);
   }
 
   private Statement emptyCopy(Statement statement) {
@@ -318,61 +345,18 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
     return copy;
   }
 
-  private HistoricalTransaction findAndConsumeClosest(
-      List<HistoricalTransaction> history,
-      Transaction tx,
-      int dateTolerance,
-      double similarityThreshold) {
-    HistoricalTransaction best = null;
-    long bestDiff = Long.MAX_VALUE;
-    double bestScore = -1;
-    for (HistoricalTransaction h : history) {
-      if (isNearDuplicate(tx, h, dateTolerance, similarityThreshold)) {
-        long diff = Math.abs(ChronoUnit.DAYS.between(tx.getDate(), LocalDate.parse(h.getDate())));
-        double score = labelScore(tx, h);
-        // closest date first; on a tie, the most similar label
-        if (diff < bestDiff || (diff == bestDiff && score > bestScore)) {
-          bestDiff = diff;
-          bestScore = score;
-          best = h;
-        }
-      }
-    }
-    if (best != null) history.remove(best);
-    return best;
-  }
-
-  private HistoricalTransaction findAndConsume(
-      List<HistoricalTransaction> history,
-      Transaction tx,
-      int dateTolerance,
-      double similarityThreshold) {
-    // Take the most similar label, not the first acceptable one: two same-amount, same-day
-    // entries with similar labels (e.g. "360 SALARY BONUS" / "360 INVEST BONUS") must each
-    // keep their own twin.
-    HistoricalTransaction best = null;
-    double bestScore = -1;
-    for (HistoricalTransaction h : history) {
-      if (isNearDuplicate(tx, h, dateTolerance, similarityThreshold)) {
-        double score = labelScore(tx, h);
-        if (score > bestScore) {
-          bestScore = score;
-          best = h;
-        }
-      }
-    }
-    if (best != null) history.remove(best);
-    return best;
-  }
-
-  /** Higher is more similar: identical labels, then substring, then Jaro-Winkler (0..1). */
+  /**
+   * Higher is more similar: identical labels, then substring, then Jaro-Winkler (0..1); a match on
+   * an empty label scores 0.
+   */
   double labelScore(Transaction tx, HistoricalTransaction historical) {
     String normalizedNew = normalize(tx.getLabel());
     String normalizedHist =
         historical.getNormalizedLabel() != null ? historical.getNormalizedLabel() : "";
     if (normalizedNew.equals(normalizedHist)) return 3;
+    if (normalizedNew.isEmpty() || normalizedHist.isEmpty()) return 0;
     if (normalizedNew.contains(normalizedHist) || normalizedHist.contains(normalizedNew)) return 2;
-    return jaroWinkler.apply(normalizedNew, normalizedHist);
+    return similarity(normalizedNew, normalizedHist);
   }
 
   boolean isNearDuplicate(
@@ -388,14 +372,31 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
     if (Math.abs(ChronoUnit.DAYS.between(txDate, histDate)) > dateTolerance) return false;
 
     String normalizedNew = normalize(tx.getLabel());
-    String normalizedHist = historical.getNormalizedLabel();
-    // an empty label would be a substring of everything
-    if (normalizedNew.isEmpty() || normalizedHist == null || normalizedHist.isEmpty()) return false;
+    String normalizedHist =
+        historical.getNormalizedLabel() != null ? historical.getNormalizedLabel() : "";
+    // Some lines come without a description (e.g. OCBC card cash rebates): amount and date alone
+    // decide, and labelScore ranks such a match last.
+    if (normalizedNew.isEmpty() || normalizedHist.isEmpty()) return true;
 
     if (normalizedNew.contains(normalizedHist) || normalizedHist.contains(normalizedNew))
       return true;
 
-    return jaroWinkler.apply(normalizedNew, normalizedHist) >= similarityThreshold;
+    return similarity(normalizedNew, normalizedHist) >= similarityThreshold;
+  }
+
+  /**
+   * Jaro-Winkler on the labels as they are, or with their words sorted, whichever is higher: banks
+   * sometimes change the order of the parts of a description (OCBC: "OTHR-Other 9876543210 to X"
+   * became "OTHR-Other to X-9876543210").
+   */
+  private double similarity(String normalizedNew, String normalizedHist) {
+    return Math.max(
+        jaroWinkler.apply(normalizedNew, normalizedHist),
+        jaroWinkler.apply(sortedWords(normalizedNew), sortedWords(normalizedHist)));
+  }
+
+  private static String sortedWords(String normalized) {
+    return java.util.Arrays.stream(normalized.split(" ")).sorted().collect(Collectors.joining(" "));
   }
 
   String normalize(String label) {

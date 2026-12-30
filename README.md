@@ -310,9 +310,13 @@ Duplicate detection is **opt-in per account** — set `"dedup": true` on any acc
 
 When enabled, each run checks new transactions against a persisted history (one JSON file per account under `tx-history/`). Matching runs in two passes:
 
-1. **Pass 1 — exact date:** every transaction in the download is first matched against history on exact date + fuzzy description (substring or Jaro-Winkler ≥ 0.85). When several entries qualify, the most similar label wins (identical, then substring, then highest Jaro-Winkler). All exact matches are claimed before any fuzzy-date matching starts, so a re-downloaded transaction can never steal the history entry that belongs to a same-day neighbour.
+1. **Pass 1 — exact date:** every transaction in the download is first matched against history on exact date + fuzzy description: substring, or Jaro-Winkler ≥ 0.85 on the labels as they are or with their words sorted (banks sometimes reorder the parts of a description). All exact-date matches are claimed before any fuzzy-date matching starts, so a re-downloaded transaction can never steal the history entry that belongs to a same-day neighbour.
 
-2. **Pass 2 — fuzzy date:** transactions that found no exact match are then matched against remaining history entries within ±5 days (configurable per account with `dateTolerance`), using the same description check. The closest date wins, then the most similar label. This pass runs oldest-first so that a slightly date-shifted older transaction gets priority over a newer one.
+2. **Pass 2 — fuzzy date:** transactions that found no exact match are then matched against remaining history entries within ±5 days (configurable per account with `dateTolerance`), using the same description check.
+
+In each pass, pairs are assigned globally, best first: closest date, then most similar label (identical, then substring, then highest similarity), then oldest transaction. So two same-amount, same-day lines with similar labels (OCBC's "360 SALARY BONUS" and "360 INSURE BONUS") each keep their own match. A line without any description (e.g. an OCBC card cash rebate) matches on amount and date alone, and only when nothing better is available.
+
+**Choosing `dateTolerance`:** a wide tolerance catches a bank that moves a transaction's date between downloads, but it can also pair a new purchase with an older identical one (the same coffee every other day). If an account's dates never move, as with OCBC card statements, set `"dateTolerance": 0`.
 
 A matched transaction is suppressed from the output and replaced by its original (first-seen) version, preserving the stable date and label. This prevents Banktivity duplicates when a bank initially posts a transaction with a pending description or an approximate date that later settles to a slightly different value.
 
