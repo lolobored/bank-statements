@@ -312,6 +312,9 @@ java -jar bank-statements-<VERSION>.jar --json=<path/to/config.json> --output=<o
 | `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. See [Import rules report](#import-rules-report) |
 | `--rules-since=<yyyy-MM-dd>` | With `--rules-report` or `--import-plan`: learn from transactions since this date. Defaults to 6 months ago |
 | `--import-plan=<file>` | Dry run of a direct import: write what would be created in Banktivity, with payee and category, to this file. Nothing is written to Banktivity. See [Import plan](#import-plan-dry-run) |
+| `--direct-import` | **Writes to Banktivity**: create the new transactions there instead of putting them in the OFX. See [Direct import](#direct-import) |
+| `--undo-import` | **Writes to Banktivity**: delete what the last direct import created. Nothing is downloaded |
+| `--import-backups=<dir>` | Where a direct import copies the vault first. Defaults to `banktivity-imports` next to the JSON file |
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
 | `--banktivity-vault=<path>` | Banktivity `.bank8` vault to read. Defaults to the CLI's own choice (`BANKTIVITY_FILE_PATH`, or the single Banktivity 10 vault) |
 
@@ -446,7 +449,36 @@ Transfers between accounts in different currencies aren't paired.
 
 **Scheduled transactions** are recognised when a download has the same amount and payee as a schedule's latest revision in Banktivity (for transfers, the same amount is enough). The schedule's payee and category are used, without review. A scheduled transfer still goes through the pairing above. Matches are listed under *Scheduled transactions*. The date and account aren't checked, because banktivity-cli doesn't report when a schedule is next due or which account it belongs to by name, so an ended schedule can match too. The schedule itself isn't changed: its occurrence stays due in Banktivity.
 
-Once the app creates transactions itself, these will be tagged `to-review` in Banktivity. A back-test on real data (learning from July–October, predicting November–December, 430 lines) gave the final payee and category for 88% of transactions. About 78% weren't flagged, and 96% of those were right. Most remaining misses were a habit change that no history can predict.
+A [direct import](#direct-import) tags every transaction it creates `to-review`, and logs the ones marked ⚠ with the reason. A back-test on real data (learning from July–October, predicting November–December, 430 lines) gave the final payee and category for 88% of transactions. About 78% weren't flagged, and 96% of those were right. Most remaining misses were a habit change that no history can predict.
+
+### Direct import
+
+With `--direct-import`, new transactions are created in Banktivity, so there's no OFX to import:
+
+```bash
+./download-ofx --direct-import
+./download-ofx --undo-import     # changed your mind: delete what the last import created
+```
+
+**Close Banktivity first.** banktivity-cli refuses to change a vault that's open.
+
+It covers accounts with `banktivityAccount` and `"dedup": true`, and creates what the [import plan](#import-plan-dry-run) describes:
+
+1. The vault is copied to `banktivity-imports/<date and time>/`, next to `banks.json`. The last 10 imports are kept. Without a copy, nothing is written.
+2. Each new transaction is created with its payee and category and tagged `to-review`. The bank's description goes in the memo of the account's line, where duplicate detection finds it on the next run.
+3. A transfer between two downloaded accounts becomes one transaction. One from the last 3 days whose other side isn't there yet is left for a later run. After that it's created on its own, without a category.
+
+**`downloaded.ofx` gets whatever wasn't created:** other accounts, accounts whose duplicates couldn't be checked, and the rest of the import if it stops on an error, such as Banktivity being open. If nothing is left, no OFX is written and the previous one is deleted.
+
+Good to know:
+
+- Each transaction takes about 1.5 seconds to create, so a month can take a few minutes.
+- When a rule's template is a split, such as a salary with several categories, the transaction gets no category: split it in Banktivity.
+- Created lines aren't marked as cleared, unlike those Banktivity imports.
+- Two categories with the same name are told apart by income or expense. If that isn't enough, the transaction gets no category.
+- Scheduled transactions aren't changed: skip the occurrence in Banktivity.
+- An undo keeps a transaction whose amount, account or memo you changed since. What it deletes is downloaded again next time.
+- The copy holds your financial data. Prefer `--undo-import` to putting a copy back: if you sync with iCloud, restoring an old vault can conflict with it.
 
 ### Examples
 

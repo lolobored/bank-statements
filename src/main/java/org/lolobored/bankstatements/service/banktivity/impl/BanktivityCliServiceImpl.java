@@ -3,40 +3,58 @@ package org.lolobored.bankstatements.service.banktivity.impl;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.lolobored.bankstatements.model.BanktivityEntry;
 import org.lolobored.bankstatements.model.banktivity.BanktivityLine;
 import org.lolobored.bankstatements.model.banktivity.Category;
 import org.lolobored.bankstatements.model.banktivity.ImportRule;
+import org.lolobored.bankstatements.model.banktivity.NewTransaction;
 import org.lolobored.bankstatements.model.banktivity.ScheduledTransaction;
+import org.lolobored.bankstatements.model.banktivity.StoredTransaction;
 import org.lolobored.bankstatements.model.banktivity.TransactionTemplate;
 import org.lolobored.bankstatements.service.banktivity.BanktivityException;
 import org.lolobored.bankstatements.service.banktivity.BanktivityService;
+import org.lolobored.bankstatements.service.banktivity.BanktivityWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Reads Banktivity through banktivity-cli (github.com/david00769/banktivity-swift-mcp). Every call
- * runs with BANKTIVITY_STORE_READ_ONLY=1, so this service can never change the vault.
+ * Uses Banktivity through banktivity-cli (github.com/david00769/banktivity-swift-mcp). Every call
+ * runs with BANKTIVITY_STORE_READ_ONLY=1, except those that a direct import or its undo needs.
  */
 @Service
-public class BanktivityCliServiceImpl implements BanktivityService {
+public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWriter {
 
   static final String DEFAULT_CLI_NAME = "banktivity-cli";
   private static final long TIMEOUT_SECONDS = 60;
   private static final int PARALLEL_READS = 8;
+  private static final Set<String> WRITES =
+      Set.of("transactions create", "transactions delete", "tags bulk-tag");
+
+  /** Where Banktivity 10 keeps its vaults, each in a folder of its own. */
+  private static final Path DEFAULT_VAULTS =
+      Path.of(
+          System.getProperty("user.home"),
+          "Library/Group Containers/group.com.iggsoftware.banktivity.library",
+          "IGGFinance/production/Documents");
 
   /** Runs a command and returns its standard output. */
   @FunctionalInterface
@@ -204,7 +222,8 @@ public class BanktivityCliServiceImpl implements BanktivityService {
               c.path("id").asLong(),
               c.path("name").asText(),
               c.path("fullName").asText(),
-              c.path("uniqueId").asText()));
+              c.path("uniqueId").asText(),
+              c.path("type").asText(null)));
     }
     return categories;
   }
@@ -222,6 +241,99 @@ public class BanktivityCliServiceImpl implements BanktivityService {
               s.path("templateTitle").asText("")));
     }
     return schedules;
+  }
+
+  @Override
+  public Path vault() {
+    if (vaultPath != null) return Path.of(vaultPath);
+    String fromEnvironment = System.getenv("BANKTIVITY_FILE_PATH");
+    if (fromEnvironment != null && !fromEnvironment.isBlank()) return Path.of(fromEnvironment);
+    try (Stream<Path> files = Files.walk(DEFAULT_VAULTS, 2)) {
+      List<Path> vaults = files.filter(p -> p.toString().endsWith(".bank8")).toList();
+      if (vaults.size() == 1) return vaults.get(0);
+      throw new BanktivityException(
+          vaults.size() + " vaults in " + DEFAULT_VAULTS + ", set --banktivity-vault", null);
+    } catch (IOException | UncheckedIOException e) {
+      throw new BanktivityException(
+          "cannot look for the vault (" + e.getMessage() + "), set --banktivity-vault", e);
+    }
+  }
+
+  @Override
+  public long create(NewTransaction transaction) {
+    ArrayNode lines = objectMapper.createArrayNode();
+    BigDecimal total = BigDecimal.ZERO;
+    for (NewTransaction.Line line : transaction.lines()) {
+      lines
+          .addObject()
+          .put("account_name", line.account())
+          .put("amount", line.amount())
+          .put("memo", line.memo());
+      total = total.add(line.amount());
+    }
+    if (transaction.categoryId() != null) {
+      lines.addObject().put("account_id", transaction.categoryId()).put("amount", total.negate());
+    }
+    String type =
+        transaction.lines().size() > 1 ? "transfer" : total.signum() < 0 ? "withdrawal" : "deposit";
+    JsonNode created =
+        write(
+            "transactions",
+            "create",
+            "--date=" + transaction.date(),
+            "--title=" + transaction.title(),
+            "--transaction-type=" + type,
+            "--line-items=" + lines);
+    if (!created.path("id").canConvertToLong()) {
+      throw new BanktivityException("banktivity-cli gave no id for the new transaction", null);
+    }
+    return created.path("id").asLong();
+  }
+
+  @Override
+  public void tag(List<Long> transactionIds, String tag) {
+    String ids = transactionIds.stream().map(String::valueOf).collect(Collectors.joining(","));
+    write("tags", "bulk-tag", "--transaction-ids=" + ids, "--tag-name=" + tag);
+  }
+
+  @Override
+  public Optional<StoredTransaction> find(long transactionId) {
+    JsonNode found;
+    try {
+      found = callVault(vaultPath, "transactions", "get", String.valueOf(transactionId));
+    } catch (BanktivityException e) {
+      if (e.getMessage().contains("[not_found]")) return Optional.empty();
+      throw e;
+    }
+    List<NewTransaction.Line> lines = new ArrayList<>();
+    for (JsonNode line : found.path("lineItems")) {
+      lines.add(
+          new NewTransaction.Line(
+              line.path("accountName").asText(),
+              normalizeAmount(line.path("accountAmount").decimalValue()),
+              line.path("memo").asText(null)));
+    }
+    return Optional.of(
+        new StoredTransaction(
+            found.path("id").asLong(),
+            LocalDate.parse(found.path("date").asText()),
+            found.path("title").asText(""),
+            lines));
+  }
+
+  @Override
+  public void delete(long transactionId) {
+    write("transactions", "delete", String.valueOf(transactionId));
+  }
+
+  /** The only commands allowed to write; every other one runs with the read-only guard. */
+  static boolean isWrite(List<String> command) {
+    return command.size() > 2 && WRITES.contains(command.get(1) + " " + command.get(2));
+  }
+
+  /** Names the vault, so that what is changed is what was copied. */
+  private JsonNode write(String... arguments) {
+    return callVault(vault().toString(), arguments);
   }
 
   /**
@@ -244,12 +356,16 @@ public class BanktivityCliServiceImpl implements BanktivityService {
   }
 
   private JsonNode call(String... arguments) {
+    return callVault(vaultPath, arguments);
+  }
+
+  private JsonNode callVault(String vault, String... arguments) {
     List<String> command = new ArrayList<>();
     command.add(cliPath);
     command.addAll(List.of(arguments));
-    if (vaultPath != null) {
+    if (vault != null) {
       command.add("--vault");
-      command.add(vaultPath);
+      command.add(vault);
     }
     command.add("--format");
     command.add("compact");
@@ -257,8 +373,13 @@ public class BanktivityCliServiceImpl implements BanktivityService {
       return objectMapper.readTree(runner.run(command));
     } catch (IOException e) {
       throw new BanktivityException(
-          "banktivity-cli failed (" + String.join(" ", arguments) + "): " + e.getMessage(), e);
+          "banktivity-cli failed (" + shown(command, arguments) + "): " + e.getMessage(), e);
     }
+  }
+
+  /** A write's arguments hold the whole transaction, which would bury the reason. */
+  private static String shown(List<String> command, String... arguments) {
+    return isWrite(command) ? arguments[0] + " " + arguments[1] : String.join(" ", arguments);
   }
 
   static BigDecimal normalizeAmount(BigDecimal amount) {
@@ -273,7 +394,8 @@ public class BanktivityCliServiceImpl implements BanktivityService {
 
   private static String runProcess(List<String> command) throws IOException {
     ProcessBuilder builder = new ProcessBuilder(command);
-    builder.environment().put("BANKTIVITY_STORE_READ_ONLY", "1");
+    if (isWrite(command)) builder.environment().remove("BANKTIVITY_STORE_READ_ONLY");
+    else builder.environment().put("BANKTIVITY_STORE_READ_ONLY", "1");
     File stderrFile = File.createTempFile("banktivity-cli", ".err");
     builder.redirectError(stderrFile);
     try {
