@@ -12,6 +12,9 @@ import org.lolobored.bankstatements.model.banktivity.StoredTransaction;
  */
 public interface BanktivityWriter {
 
+  /** How banktivity-cli says that a transaction was refused, and that it created none. */
+  String NOTHING_IMPORTED = "Nothing was imported";
+
   /** Whether Banktivity is running: nothing can be changed until it is closed. */
   boolean isOpen();
 
@@ -22,11 +25,17 @@ public interface BanktivityWriter {
    */
   Path vault();
 
-  /** Creates the transaction and returns its id. */
-  long create(NewTransaction transaction);
+  /** Whether the installed banktivity-cli has the import command. */
+  boolean canImport();
 
-  /** Adds a tag, which is created if needed. */
-  void tag(List<Long> transactionIds, String tag);
+  /**
+   * Creates the transactions as Banktivity's own import does: cleared, and shown as new, or as
+   * matched for the second side of a transfer. When this fails with {@link #NOTHING_IMPORTED} in
+   * the message, none was created.
+   *
+   * @return the ids of the new transactions, in the same order
+   */
+  List<Long> importAll(List<NewTransaction> transactions);
 
   /** The transaction with this id, or empty when there is none any more. */
   Optional<StoredTransaction> find(long transactionId);

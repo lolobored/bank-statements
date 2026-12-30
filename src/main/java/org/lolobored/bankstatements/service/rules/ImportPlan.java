@@ -17,8 +17,6 @@ import org.lolobored.bankstatements.model.Transaction;
  */
 public class ImportPlan {
 
-  public static final String REVIEW_TAG = "to-review";
-
   public record Item(Transaction transaction, ImportSuggestion suggestion) {}
 
   /** Both sides of one transfer, created as a single transaction with two lines. */
@@ -101,9 +99,8 @@ public class ImportPlan {
         .append(
             ". What an import would create in Banktivity after duplicate detection."
                 + " **Nothing was written.**\n\n");
-    md.append("| Banktivity account | Would create | Confident | Tagged ")
-        .append(REVIEW_TAG)
-        .append(" |\n|---|---:|---:|---:|\n");
+    md.append(
+        "| Banktivity account | Would create | Confident | To check |\n|---|---:|---:|---:|\n");
     for (var e : itemsByAccount.entrySet()) {
       long review = e.getValue().stream().filter(i -> i.suggestion().needsReview()).count();
       md.append("| ")

@@ -13,7 +13,7 @@ import java.util.List;
 public record NewTransaction(LocalDate date, String title, Long categoryId, List<Line> lines) {
 
   /**
-   * @param memo the bank's description, which duplicate detection reads back
+   * @param memo the bank's description, which goes in the line's import record
    */
   public record Line(String account, BigDecimal amount, String memo) {}
 }

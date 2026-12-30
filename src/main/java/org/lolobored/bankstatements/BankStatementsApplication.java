@@ -466,7 +466,7 @@ public class BankStatementsApplication implements ApplicationRunner {
 
     DirectImporter.Result result =
         directImporter.run(plan, dateTolerance, warnings, directory, LocalDate.now());
-    logger.info("Created in Banktivity, tagged {}: {}", ImportPlan.REVIEW_TAG, result.created());
+    logger.info("Created in Banktivity: {}", result.created());
     if (result.alreadyThere() > 0) {
       logger.info("Transfers already there from the other account: {}", result.alreadyThere());
     }

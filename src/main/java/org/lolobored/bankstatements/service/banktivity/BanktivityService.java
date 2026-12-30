@@ -31,8 +31,8 @@ public interface BanktivityService {
 
   /**
    * Returns the lines of a Banktivity account dated between {@code from} and {@code to}
-   * (inclusive). The raw import description is fetched only for lines whose amount is in {@code
-   * amountsOfInterest}, since that costs one CLI call per line.
+   * (inclusive). The raw import description is given only for lines whose amount is in {@code
+   * amountsOfInterest}, since reading it can cost one CLI call per line.
    *
    * @throws BanktivityException if the CLI cannot be run or reports an error
    */
@@ -41,7 +41,7 @@ public interface BanktivityService {
 
   /**
    * Returns every line of a Banktivity account dated on or after {@code from}, each with the bank's
-   * original description (one CLI call per line).
+   * original description.
    */
   List<BanktivityLine> lines(String accountName, LocalDate from);
 

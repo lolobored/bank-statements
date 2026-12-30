@@ -14,7 +14,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -38,16 +40,24 @@ import org.springframework.stereotype.Service;
 
 /**
  * Uses Banktivity through banktivity-cli (github.com/david00769/banktivity-swift-mcp). Every call
- * runs with BANKTIVITY_STORE_READ_ONLY=1, except those that a direct import or its undo needs.
+ * runs with BANKTIVITY_STORE_READ_ONLY=1, except those that an import or its undo needs. Only the
+ * banks' descriptions are read from the vault directly, all at once.
  */
 @Service
 public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWriter {
 
   static final String DEFAULT_CLI_NAME = "banktivity-cli";
   private static final long TIMEOUT_SECONDS = 60;
+  private static final long WRITE_TIMEOUT_SECONDS = 600;
   private static final int PARALLEL_READS = 8;
-  private static final Set<String> WRITES =
-      Set.of("transactions create", "transactions delete", "tags bulk-tag");
+  private static final Set<String> WRITES = Set.of("transactions import", "transactions delete");
+
+  /** Part of macOS. */
+  private static final String SQLITE = "/usr/bin/sqlite3";
+
+  private static final String ALL_DETAILS =
+      "select ZPLINEITEM as line, ZPDETAILS as details from ZLINEITEMSOURCE"
+          + " where ZPLINEITEM is not null and trim(coalesce(ZPDETAILS, '')) <> '' order by Z_PK";
 
   /** Where Banktivity 10 keeps its vaults, each in a folder of its own. */
   private static final Path DEFAULT_VAULTS =
@@ -70,6 +80,9 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   private String cliPath;
   private String vaultPath;
 
+  /** The bank's description by line id, read once. Empty when it has to be asked line by line. */
+  private Optional<Map<String, String>> allDetails;
+
   public BanktivityCliServiceImpl() {
     this.runner = BanktivityCliServiceImpl::runProcess;
     this.cliPath = defaultCliPath();
@@ -84,6 +97,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   public void configure(String cliPath, String vaultPath) {
     this.cliPath = cliPath != null && !cliPath.isBlank() ? cliPath : defaultCliPath();
     this.vaultPath = vaultPath != null && !vaultPath.isBlank() ? vaultPath : null;
+    this.allDetails = null;
   }
 
   @Override
@@ -167,7 +181,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
                 memo != null ? memo : rawDetails(lineId)));
       }
     }
-    // one read-only CLI call per line: run several at once
+    // one read-only CLI call per line if they can't be read at once: run several together
     java.util.concurrent.ExecutorService pool =
         java.util.concurrent.Executors.newFixedThreadPool(PARALLEL_READS);
     try {
@@ -271,40 +285,66 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   }
 
   @Override
-  public long create(NewTransaction transaction) {
-    ArrayNode lines = objectMapper.createArrayNode();
-    BigDecimal total = BigDecimal.ZERO;
+  public boolean canImport() {
+    try {
+      return runner.run(List.of(cliPath, "transactions", "import", "--help")).contains("--file");
+    } catch (IOException e) {
+      return false;
+    }
+  }
+
+  @Override
+  public List<Long> importAll(List<NewTransaction> transactions) {
+    ArrayNode input = objectMapper.createArrayNode();
+    transactions.forEach(t -> addTo(input, t));
+    JsonNode created;
+    try {
+      Path file = Files.createTempFile("bank-statements-import", ".json");
+      try {
+        Files.writeString(file, objectMapper.writeValueAsString(input));
+        created = write("transactions", "import", "--file=" + file);
+      } finally {
+        Files.deleteIfExists(file);
+      }
+    } catch (IOException e) {
+      throw new BanktivityException("cannot write the file to import: " + e.getMessage(), e);
+    }
+    List<Long> ids = new ArrayList<>();
+    for (JsonNode t : created) ids.add(t.path("id").asLong());
+    if (ids.size() != transactions.size() || ids.contains(0L)) {
+      throw new BanktivityException("banktivity-cli didn't say what it created", null);
+    }
+    return ids;
+  }
+
+  private static void addTo(ArrayNode input, NewTransaction transaction) {
+    BigDecimal total =
+        transaction.lines().stream()
+            .map(NewTransaction.Line::amount)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+    String type =
+        transaction.lines().size() > 1 ? "transfer" : total.signum() < 0 ? "withdrawal" : "deposit";
+    ArrayNode lines =
+        input
+            .addObject()
+            .put("date", transaction.date().toString())
+            .put("title", transaction.title())
+            .put("transaction_type", type)
+            .putArray("line_items");
     for (NewTransaction.Line line : transaction.lines()) {
+      // like Banktivity, which matches the second download to the transfer the first one created
+      String match = lines.isEmpty() ? "new" : "matched";
       lines
           .addObject()
           .put("account_name", line.account())
           .put("amount", line.amount())
-          .put("memo", line.memo());
-      total = total.add(line.amount());
+          .put("cleared", true)
+          .put("details", line.memo())
+          .put("match", match);
     }
     if (transaction.categoryId() != null) {
       lines.addObject().put("account_id", transaction.categoryId()).put("amount", total.negate());
     }
-    String type =
-        transaction.lines().size() > 1 ? "transfer" : total.signum() < 0 ? "withdrawal" : "deposit";
-    JsonNode created =
-        write(
-            "transactions",
-            "create",
-            "--date=" + transaction.date(),
-            "--title=" + transaction.title(),
-            "--transaction-type=" + type,
-            "--line-items=" + lines);
-    if (!created.path("id").canConvertToLong()) {
-      throw new BanktivityException("banktivity-cli gave no id for the new transaction", null);
-    }
-    return created.path("id").asLong();
-  }
-
-  @Override
-  public void tag(List<Long> transactionIds, String tag) {
-    String ids = transactionIds.stream().map(String::valueOf).collect(Collectors.joining(","));
-    write("tags", "bulk-tag", "--transaction-ids=" + ids, "--tag-name=" + tag);
   }
 
   @Override
@@ -348,8 +388,8 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   }
 
   /**
-   * A transaction this app creates keeps the bank's description in the memo of the account's line,
-   * as it has no import record. The transaction's note is never read: it holds your own notes.
+   * Version 2027.1.4 kept the bank's description in the memo of the account's line, as it couldn't
+   * write an import record. The transaction's note is never read: it holds your own notes.
    */
   private static String memoOf(JsonNode line) {
     String memo = line.path("memo").asText(null);
@@ -358,12 +398,38 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
 
   /** The bank's original description for a line item, or null for a manual entry. */
   private String rawDetails(String lineItemId) {
+    Optional<Map<String, String>> all = allDetails();
+    if (all.isPresent()) return all.get().get(lineItemId);
     JsonNode sources = call("line-items", "source", lineItemId);
     for (JsonNode source : sources) {
       String details = source.path("details").asText(null);
       if (details != null && !details.isBlank()) return details;
     }
     return null;
+  }
+
+  /**
+   * One read-only query on the vault's database, as the CLI only gives the description of one line
+   * per call, and there are more than a thousand to read.
+   */
+  private synchronized Optional<Map<String, String>> allDetails() {
+    if (allDetails != null) return allDetails;
+    try {
+      String database = vault().resolve("StoreContent/core.sql").toString();
+      String json = runner.run(List.of(SQLITE, "-readonly", "-json", database, ALL_DETAILS));
+      Map<String, String> details = new HashMap<>();
+      // sqlite3 prints nothing at all when there are no rows
+      if (!json.isBlank()) {
+        for (JsonNode row : objectMapper.readTree(json)) {
+          details.putIfAbsent(row.path("line").asText(), row.path("details").asText());
+        }
+      }
+      allDetails = Optional.of(details);
+    } catch (IOException | BanktivityException e) {
+      logger.info("Reading the bank descriptions one by one, which is slower: {}", e.getMessage());
+      allDetails = Optional.empty();
+    }
+    return allDetails;
   }
 
   private JsonNode call(String... arguments) {
@@ -388,7 +454,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     }
   }
 
-  /** A write's arguments hold the whole transaction, which would bury the reason. */
+  /** The rest of a write is the name of a temporary file. */
   private static String shown(List<String> command, String... arguments) {
     return isWrite(command) ? arguments[0] + " " + arguments[1] : String.join(" ", arguments);
   }
@@ -412,9 +478,10 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     try {
       Process process = builder.start();
       String stdout = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-      if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+      long timeout = isWrite(command) ? WRITE_TIMEOUT_SECONDS : TIMEOUT_SECONDS;
+      if (!process.waitFor(timeout, TimeUnit.SECONDS)) {
         process.destroyForcibly();
-        throw new IOException("timed out after " + TIMEOUT_SECONDS + "s");
+        throw new IOException("timed out after " + timeout + "s");
       }
       if (process.exitValue() != 0) {
         String stderr =
