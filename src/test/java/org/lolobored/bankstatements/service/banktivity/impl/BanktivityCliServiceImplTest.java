@@ -337,4 +337,15 @@ class BanktivityCliServiceImplTest {
         .hasMessageContaining("Banktivity is currently open")
         .hasMessageNotContaining("SECRET");
   }
+
+  @Test
+  void recognisesTheRunningApp() {
+    assertThat(
+            BanktivityCliServiceImpl.isBanktivity(
+                "/Applications/Banktivity.app/Contents/MacOS/Banktivity"))
+        .isTrue();
+    assertThat(BanktivityCliServiceImpl.isBanktivity("/Users/x/.local/bin/banktivity-cli"))
+        .isFalse();
+    assertThat(BanktivityCliServiceImpl.isBanktivity("")).isFalse();
+  }
 }

@@ -3,16 +3,15 @@ package org.lolobored.bankstatements.service.directimport;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
+import java.util.stream.Stream;
 import org.lolobored.bankstatements.model.Transaction;
 import org.lolobored.bankstatements.model.banktivity.Category;
 import org.lolobored.bankstatements.model.banktivity.NewTransaction;
@@ -28,12 +27,17 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Creates the transactions of an {@link ImportPlan} in Banktivity, after copying the vault. It
- * stops at the first failure: whatever isn't {@linkplain Result#isHandled handled} belongs in the
- * OFX, so a download is never lost.
+ * Creates the transactions of an {@link ImportPlan} in Banktivity, after copying the vault.
+ * Whatever isn't created is still missing in Banktivity, so the next run finds it again.
  */
 @Service
 public class DirectImporter {
+
+  /** One refusal may be about one transaction, but several in a row are about something else. */
+  private static final int MAX_FAILURES_IN_A_ROW = 3;
+
+  /** How banktivity-cli says that Banktivity has been opened. */
+  private static final String BLOCKED = "[write_blocked]";
 
   private final Logger logger = LoggerFactory.getLogger(DirectImporter.class);
   private final BanktivityService reader;
@@ -45,17 +49,12 @@ public class DirectImporter {
   }
 
   public static final class Result {
-    private final Set<Transaction> handled = Collections.newSetFromMap(new IdentityHashMap<>());
     private final List<String> toCheck = new ArrayList<>();
+    private final List<String> failed = new ArrayList<>();
     private int created;
     private int waiting;
     private int alreadyThere;
     private String error;
-
-    /** Whether the transaction is in Banktivity, or waits for the next run: not for the OFX. */
-    public boolean isHandled(Transaction tx) {
-      return handled.contains(tx);
-    }
 
     public int created() {
       return created;
@@ -75,14 +74,35 @@ public class DirectImporter {
       return toCheck;
     }
 
-    /** Why the import stopped, or null when it finished. */
+    /** The transactions Banktivity refused, each with the reason. */
+    public List<String> failed() {
+      return failed;
+    }
+
+    /** Why the import stopped before the end, or null when it didn't. */
     public String error() {
       return error;
     }
   }
 
-  /** A transaction to create, and the downloaded ones it stands for. */
-  private record Job(NewTransaction tx, List<Transaction> sources, List<String> reasons) {}
+  /** A transaction to create, and why it should be checked. */
+  private record Job(NewTransaction tx, List<String> reasons) {}
+
+  /** What would keep an import from writing, to find out before the banks are contacted. */
+  public Optional<String> whyNotReady() {
+    if (writer.isOpen()) return Optional.of("Close Banktivity first, then run again");
+    try {
+      Path vault = writer.vault();
+      try (Stream<Path> files = Files.list(vault)) {
+        files.findFirst();
+      }
+      return Optional.empty();
+    } catch (BanktivityException e) {
+      return Optional.of(e.getMessage());
+    } catch (IOException e) {
+      return Optional.of("Banktivity's vault can't be read, so it can't be copied: " + e);
+    }
+  }
 
   /**
    * @param dateTolerance by Banktivity account, the days duplicate detection accepts
@@ -96,10 +116,10 @@ public class DirectImporter {
       Path directory,
       LocalDate today) {
     Result result = new Result();
-    List<Transaction> waiting = new ArrayList<>();
+    result.alreadyThere = plan.getAlreadyThere().size();
     ImportFolder folder = null;
     try {
-      List<Job> jobs = jobs(plan, dateTolerance, warnings, today, waiting);
+      List<Job> jobs = jobs(plan, dateTolerance, warnings, today, result);
       if (!jobs.isEmpty()) {
         Path vault = writer.vault();
         folder = ImportFolder.create(directory, vault);
@@ -109,16 +129,8 @@ public class DirectImporter {
     } catch (BanktivityException | IOException | UncheckedIOException e) {
       result.error = e.getMessage() != null ? e.getMessage() : e.toString();
     }
-    if (result.error != null && result.created == 0) {
-      // nothing written: the OFX takes everything, as without a direct import
-      discard(folder);
-      return result;
-    }
-    waiting.forEach(result.handled::add);
-    result.waiting = waiting.size();
-    plan.getAlreadyThere().forEach(a -> result.handled.add(a.transaction()));
-    result.alreadyThere = plan.getAlreadyThere().size();
-    if (folder != null) prune(directory);
+    if (result.created == 0) discard(folder);
+    else prune(directory);
     return result;
   }
 
@@ -165,7 +177,7 @@ public class DirectImporter {
       Map<String, Integer> dateTolerance,
       Map<Transaction, String> warnings,
       LocalDate today,
-      List<Transaction> waiting) {
+      Result result) {
     List<Job> jobs = new ArrayList<>();
     List<Category> categories = null;
     for (var account : plan.getItemsByAccount().entrySet()) {
@@ -173,7 +185,7 @@ public class DirectImporter {
         Transaction tx = item.transaction();
         ImportSuggestion s = item.suggestion();
         if (mayStillBePaired(plan, item, today)) {
-          waiting.add(tx);
+          result.waiting++;
           continue;
         }
         List<String> reasons = new ArrayList<>(s.reviewReasons());
@@ -208,7 +220,6 @@ public class DirectImporter {
                   title(t.payee(), t.from()),
                   null,
                   List.of(line(t.fromAccount(), t.from()), line(t.toAccount(), t.to()))),
-              List.of(t.from(), t.to()),
               reasons));
     }
     return jobs;
@@ -216,52 +227,28 @@ public class DirectImporter {
 
   private void createAll(List<Job> jobs, ImportFolder folder, Result result) throws IOException {
     List<Long> ids = new ArrayList<>();
-    List<NewTransaction> done = new ArrayList<>();
+    int failuresInARow = 0;
     try {
       for (Job job : jobs) {
+        long id;
         try {
-          long id = writer.create(job.tx());
-          result.created++;
-          done.add(job.tx());
-          result.handled.addAll(job.sources());
-          ids.add(id);
-          folder.record(id, job.tx());
+          id = writer.create(job.tx());
         } catch (BanktivityException e) {
-          if (wasWritten(job.tx(), done)) {
-            result.created++;
-            result.handled.addAll(job.sources());
-            result.toCheck.add(describe(job.tx()) + ": created, but an undo won't remove it");
-          }
-          throw e;
+          result.failed.add(describe(job.tx()) + ": " + e.getMessage());
+          failuresInARow++;
+          if (failuresInARow == MAX_FAILURES_IN_A_ROW || e.getMessage().contains(BLOCKED)) throw e;
+          continue;
         }
+        failuresInARow = 0;
+        result.created++;
+        ids.add(id);
+        folder.record(id, job.tx());
         if (!job.reasons().isEmpty()) {
           result.toCheck.add(describe(job.tx()) + ": " + String.join("; ", job.reasons()));
         }
       }
     } finally {
       tag(ids);
-    }
-  }
-
-  /**
-   * After an error such as a timeout, whether the transaction is there all the same. If an equal
-   * one was there before, this can be wrong, and the next run then finds the transaction missing.
-   */
-  private boolean wasWritten(NewTransaction tx, List<NewTransaction> done) {
-    NewTransaction.Line line = tx.lines().get(0);
-    try {
-      long there =
-          reader.lines(line.account(), tx.date()).stream()
-              .filter(l -> l.date().equals(tx.date()))
-              .filter(l -> l.amount().compareTo(line.amount()) == 0)
-              .filter(l -> line.memo().equals(l.rawDetails()))
-              .count();
-      return there
-          > done.stream()
-              .filter(d -> d.date().equals(tx.date()) && d.lines().contains(line))
-              .count();
-    } catch (BanktivityException e) {
-      return false;
     }
   }
 
@@ -309,7 +296,6 @@ public class DirectImporter {
       String account, Transaction tx, String payee, Long categoryId, List<String> reasons) {
     return new Job(
         new NewTransaction(tx.getDate(), title(payee, tx), categoryId, List.of(line(account, tx))),
-        List.of(tx),
         reasons);
   }
 

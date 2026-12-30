@@ -30,7 +30,6 @@ class ConfigValidationServiceImplTest {
                 "{\"accountId\":\"501-234567-001\",\"accountName\":\"360 Account\"}",
                 Account.class);
     acc.setType("DEBIT");
-    acc.setDedup(true);
     acc.setBanktivityAccount("ocbc-savings");
     acc.setCurrency("SGD");
 
@@ -105,20 +104,30 @@ class ConfigValidationServiceImplTest {
   }
 
   @Test
-  void banktivityAccountWithoutDedup() {
+  void banktivityAccountIsRequired() {
     Account acc = account("1");
-    acc.setBanktivityAccount("ocbc-savings");
+    acc.setBanktivityAccount(null);
 
     assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
         .singleElement()
         .asString()
-        .contains("\"dedup\" is not true");
+        .contains("Bank [uob], account [1]: \"banktivityAccount\" is required");
+  }
+
+  @Test
+  void olderDedupSettingIsStillAccepted() throws Exception {
+    Account acc =
+        new ObjectMapper()
+            .readValue(
+                "{\"accountId\":\"1\",\"dedup\":true,\"banktivityAccount\":\"uob-checking\"}",
+                Account.class);
+
+    assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED)).isEmpty();
   }
 
   @Test
   void banktivityAccountMissingFromBanktivity() {
     Account acc = account("1");
-    acc.setDedup(true);
     acc.setBanktivityAccount("uob-typo");
 
     assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
@@ -132,7 +141,6 @@ class ConfigValidationServiceImplTest {
   void banktivityUnreadable() {
     banktivity.failure = new BanktivityException("banktivity-cli failed: No such file");
     Account acc = account("1");
-    acc.setDedup(true);
     acc.setBanktivityAccount("uob-checking");
 
     assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
@@ -143,8 +151,11 @@ class ConfigValidationServiceImplTest {
   }
 
   @Test
-  void banktivityIsNotReadWhenNoAccountNeedsIt() {
-    service.validate(List.of(bank("uob", account("1"))), SUPPORTED);
+  void banktivityIsNotReadWhenNoBankIsEnabled() {
+    Bank bank = bank("uob", account("1"));
+    bank.setEnabled(false);
+
+    service.validate(List.of(bank), SUPPORTED);
 
     assertThat(banktivity.calls).isZero();
   }
@@ -159,6 +170,7 @@ class ConfigValidationServiceImplTest {
   private static Account account(String id) {
     Account account = new Account();
     account.setAccountId(id);
+    account.setBanktivityAccount("uob-checking");
     return account;
   }
 

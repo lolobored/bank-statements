@@ -18,7 +18,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.bankstatements.model.Transaction;
-import org.lolobored.bankstatements.model.banktivity.BanktivityLine;
 import org.lolobored.bankstatements.model.banktivity.Category;
 import org.lolobored.bankstatements.model.banktivity.NewTransaction;
 import org.lolobored.bankstatements.model.banktivity.StoredTransaction;
@@ -40,12 +39,18 @@ class DirectImporterTest {
     private final Map<Long, StoredTransaction> stored = new LinkedHashMap<>();
     private final Map<Long, NewTransaction> created = new LinkedHashMap<>();
     private final List<Long> tagged = new ArrayList<>();
-    private int failAt = -1;
-    private boolean failAfterWriting;
+    private final Map<String, String> refusals = new LinkedHashMap<>();
+    private boolean open;
     private long nextId = 100;
+    private int attempts;
 
     private FakeVault(Path path) {
       this.path = path;
+    }
+
+    @Override
+    public boolean isOpen() {
+      return open;
     }
 
     @Override
@@ -55,12 +60,12 @@ class DirectImporterTest {
 
     @Override
     public long create(NewTransaction tx) {
-      boolean fails = created.size() == failAt;
-      if (fails && !failAfterWriting) throw new BanktivityException("Banktivity is open", null);
+      attempts++;
+      String refusal = refusals.get(tx.title());
+      if (refusal != null) throw new BanktivityException(refusal, null);
       long id = nextId++;
       created.put(id, tx);
       stored.put(id, new StoredTransaction(id, tx.date(), tx.title(), tx.lines()));
-      if (fails) throw new BanktivityException("timed out", null);
       return id;
     }
 
@@ -108,19 +113,6 @@ class DirectImporterTest {
                               new Category(3, "Rent", "Income:Rent", "R2", "income"),
                               new Category(4, "Car", "Car", "C1", "expense"),
                               new Category(5, "Car", "Insurance:Car", "C2", "expense"));
-                      case "lines" ->
-                          vault.stored.values().stream()
-                              .flatMap(t ->
-                                  t.lines().stream()
-                                      .filter(l -> l.account().equals(args[0]))
-                                      .map(l ->
-                                          new BanktivityLine(
-                                              t.date(),
-                                              l.amount(),
-                                              t.title(),
-                                              List.of(),
-                                              l.memo())))
-                              .toList();
                       default -> throw new UnsupportedOperationException(method.getName());
                     });
     importer = new DirectImporter(reader, vault);
@@ -172,7 +164,6 @@ class DirectImporterTest {
                     new NewTransaction.Line(
                         CARD, new BigDecimal("-12.34"), "SHOP  1\nSINGAPORE"))));
     assertThat(vault.tagged).containsExactly(100L);
-    assertThat(result.isHandled(shop)).isTrue();
     assertThat(result.error()).isNull();
   }
 
@@ -193,7 +184,6 @@ class DirectImporterTest {
     DirectImporter.Result result = run();
 
     assertThat(vault.created).isEmpty();
-    assertThat(result.isHandled(shop)).isFalse();
     assertThat(result.error()).isNotNull();
   }
 
@@ -240,8 +230,6 @@ class DirectImporterTest {
                 List.of(
                     new NewTransaction.Line(OCBC, new BigDecimal("-300"), "CARD PAYMENT"),
                     new NewTransaction.Line(CARD, new BigDecimal("300"), "PAYMENT RECEIVED"))));
-    assertThat(result.isHandled(out)).isTrue();
-    assertThat(result.isHandled(in)).isTrue();
   }
 
   @Test
@@ -266,60 +254,81 @@ class DirectImporterTest {
     assertThat(vault.created.values())
         .extracting(t -> t.lines().get(0).memo())
         .containsExactly("OLD", "ELSEWHERE");
-    assertThat(result.isHandled(recent)).isTrue();
-    assertThat(result.isHandled(old)).isTrue();
-    assertThat(result.isHandled(elsewhere)).isTrue();
     assertThat(result.waiting()).isEqualTo(1);
   }
 
   @Test
-  void sideAlreadyInBanktivityIsHandledWithoutCreatingIt() {
+  void sideAlreadyInBanktivityIsNotCreated() {
     Transaction late = tx(20, "500", "LATE");
     plan.addAlreadyThere(new ImportPlan.AlreadyThere(CARD, late, OCBC, TODAY));
 
-    DirectImporter.Result result = run();
+    assertThat(run().alreadyThere()).isEqualTo(1);
 
     assertThat(vault.created).isEmpty();
-    assertThat(result.isHandled(late)).isTrue();
     assertThat(imports).doesNotExist();
   }
 
   @Test
-  void whenNothingCanBeWrittenEverythingIsLeftForTheOfx() {
-    Transaction shop = plan(CARD, tx(20, "-1", "SHOP"), "shop", "Groceries");
-    Transaction waiting = transfer(OCBC, tx(29, "-500", "RECENT"), CARD);
-    vault.failAt = 0;
+  void refusedTransactionDoesNotStopTheOthers() {
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+    plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
+    plan(CARD, tx(22, "-3", "C"), "c", "Groceries");
+    vault.refusals.put("b", "[validation_failed] no");
 
     DirectImporter.Result result = run();
 
-    assertThat(result.isHandled(shop)).isFalse();
-    assertThat(result.isHandled(waiting)).isFalse();
-    assertThat(result.error()).contains("Banktivity is open");
+    assertThat(result.created()).isEqualTo(2);
+    assertThat(result.failed())
+        .singleElement()
+        .asString()
+        .contains("-2 b")
+        .contains("[validation_failed] no");
+    assertThat(result.error()).isNull();
+    assertThat(vault.tagged).containsExactly(100L, 101L);
+  }
+
+  @Test
+  void stopsAtOnceWhenBanktivityWasOpened() throws Exception {
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+    plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
+    plan(CARD, tx(22, "-3", "C"), "c", "Groceries");
+    vault.refusals.put("b", "[write_blocked] Banktivity is currently open");
+
+    DirectImporter.Result result = run();
+
+    assertThat(vault.attempts).isEqualTo(2);
+    assertThat(result.created()).isEqualTo(1);
+    assertThat(result.error()).contains("currently open");
+    assertThat(vault.tagged).containsExactly(100L);
+    assertThat(onlyRun().resolve("created.jsonl")).exists();
+  }
+
+  @Test
+  void givesUpAfterThreeFailuresInARowAndDropsTheUselessCopy() {
+    for (int day = 20; day < 26; day++) {
+      plan(CARD, tx(day, "-1", "A"), "a", "Groceries");
+    }
+    vault.refusals.put("a", "timed out");
+
+    DirectImporter.Result result = run();
+
+    assertThat(vault.attempts).isEqualTo(3);
+    assertThat(result.error()).contains("timed out");
     assertThat(imports).isEmptyDirectory();
   }
 
   @Test
-  void failureHalfwayLeavesOnlyTheRestForTheOfx() {
-    Transaction first = plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
-    Transaction second = plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
-    Transaction third = plan(CARD, tx(22, "-3", "C"), "c", "Groceries");
-    vault.failAt = 1;
+  void readyOnlyWhenBanktivityIsClosedAndTheVaultIsThere() throws Exception {
+    assertThat(importer.whyNotReady()).isEmpty();
 
-    DirectImporter.Result result = run();
+    vault.open = true;
+    assertThat(importer.whyNotReady()).get().asString().contains("Close Banktivity");
 
-    assertThat(result.isHandled(first)).isTrue();
-    assertThat(result.isHandled(second)).isFalse();
-    assertThat(result.isHandled(third)).isFalse();
-    assertThat(vault.tagged).containsExactly(100L);
-  }
-
-  @Test
-  void transactionWrittenDespiteAnErrorIsNotLeftForTheOfx() {
-    Transaction shop = plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
-    vault.failAt = 0;
-    vault.failAfterWriting = true;
-
-    assertThat(run().isHandled(shop)).isTrue();
+    vault.open = false;
+    Files.delete(temp.resolve("Test.bank8/StoreContent/core.sql"));
+    Files.delete(temp.resolve("Test.bank8/StoreContent"));
+    Files.delete(temp.resolve("Test.bank8"));
+    assertThat(importer.whyNotReady()).get().asString().contains("Test.bank8");
   }
 
   @Test

@@ -1,6 +1,5 @@
 package org.lolobored.bankstatements.service.dedup;
 
-import java.io.File;
 import java.util.List;
 import java.util.Map;
 import org.lolobored.bankstatements.model.Statement;
@@ -12,26 +11,12 @@ public interface TransactionDeduplicationService {
   int DEFAULT_DATE_TOLERANCE = 5;
 
   /**
-   * Compares each statement's transactions against a persisted history, drops near-duplicates, and
-   * updates the history with newly-seen transactions.
+   * Drops the transactions that are already in Banktivity, and records every decision in {@code
+   * report}. An account Banktivity can't be read for keeps all its transactions and is reported as
+   * {@link DedupReport.Mode#BANKTIVITY_UNREADABLE}: they must not be imported.
    *
-   * @param statements filtered statements from this run
-   * @param historyDir directory where per-account history JSON files are stored
-   * @param accountSettings map of post-filter account number → Account config (for per-account
-   *     tolerances)
+   * @param accountSettings the account's settings by statement account number, for every statement
    */
-  default List<Statement> deduplicateAndUpdate(
-      List<Statement> statements, File historyDir, Map<String, Account> accountSettings) {
-    return deduplicateAndUpdate(statements, historyDir, accountSettings, null);
-  }
-
-  /**
-   * Same as {@link #deduplicateAndUpdate(List, File, Map)}, also recording every decision in {@code
-   * report} when it is not null.
-   */
-  List<Statement> deduplicateAndUpdate(
-      List<Statement> statements,
-      File historyDir,
-      Map<String, Account> accountSettings,
-      DedupReport report);
+  List<Statement> dropKnown(
+      List<Statement> statements, Map<String, Account> accountSettings, DedupReport report);
 }

@@ -1,9 +1,12 @@
 package org.lolobored.bankstatements.model.config;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import lombok.Data;
 import org.lolobored.bankstatements.utils.AccountUtils;
 
 @Data
+// an older switch: duplicates are always checked now
+@JsonIgnoreProperties("dedup")
 public class Account {
   public static String DEBIT = "DEBIT";
   public static String CREDIT = "CREDIT";
@@ -14,13 +17,11 @@ public class Account {
   private String banktivitySuffix;
   // ISO 4217 currency code — overrides the hardcoded default in the conversion service
   private String currency;
-  // set to true to enable fuzzy duplicate detection; disabled by default
-  private Boolean dedup;
-  // fuzzy dedup: max days a re-downloaded transaction's date may differ (default: 5)
+  // duplicate detection: max days a re-downloaded transaction's date may differ (default: 5)
   private Integer dateTolerance;
-  // fuzzy dedup: minimum Jaro-Winkler similarity for label match (default: 0.85)
+  // duplicate detection: minimum Jaro-Winkler similarity for label match (default: 0.85)
   private Double descriptionSimilarity;
-  // dedup against this Banktivity account (read through banktivity-cli) instead of tx-history
+  // the account's name in Banktivity, where its transactions are created
   private String banktivityAccount;
 
   private void setAccountName(String accountName) {
