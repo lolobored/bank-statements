@@ -18,7 +18,8 @@ public interface BanktivityService {
    * Sets where banktivity-cli and the vault are.
    *
    * @param cliPath path to the banktivity-cli binary, or null to auto-detect
-   * @param vaultPath path to the .bank8 vault, or null for the CLI's default vault
+   * @param vaultPath path to the .bank8 vault, or null for the one in BANKTIVITY_FILE_PATH, else
+   *     the single Banktivity 10 vault
    */
   void configure(String cliPath, String vaultPath);
 

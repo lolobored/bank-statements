@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.bankstatements.model.BanktivityEntry;
 import org.lolobored.bankstatements.model.banktivity.NewTransaction;
 import org.lolobored.bankstatements.service.banktivity.BanktivityException;
@@ -37,9 +38,65 @@ class BanktivityCliServiceImplTest {
 
   private final List<List<String>> calls = new ArrayList<>();
 
+  @TempDir private Path library;
+
+  /** Never looks at the environment or the real vault of whoever runs the tests. */
+  private BanktivityCliServiceImpl configured(BanktivityCliServiceImpl.CommandRunner runner) {
+    BanktivityCliServiceImpl service = new BanktivityCliServiceImpl(runner, null, library);
+    service.configure("cli", "/tmp/Test.bank8");
+    return service;
+  }
+
+  private BanktivityCliServiceImpl withoutVaultOption(String environmentVault) {
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(
+            command -> {
+              calls.add(command);
+              return command.contains("get") ? "{\"id\":7,\"date\":\"2026-12-20\"}" : "[]";
+            },
+            environmentVault,
+            library);
+    service.configure("cli", null);
+    return service;
+  }
+
+  @Test
+  void readsNameTheOnlyVaultWhenNoneIsSet() throws IOException {
+    // the CLI doesn't look for the vault itself
+    Path vault = Files.createDirectories(library.resolve("SOME-ID/1.bank8"));
+    BanktivityCliServiceImpl service = withoutVaultOption(null);
+
+    service.accountNames();
+    service.find(7);
+
+    assertThat(calls).hasSize(2);
+    assertThat(calls).allSatisfy(c -> assertThat(c).containsSequence("--vault", vault.toString()));
+  }
+
+  @Test
+  void theEnvironmentsVaultComesBeforeTheLibrary() throws IOException {
+    Files.createDirectories(library.resolve("SOME-ID/1.bank8"));
+
+    withoutVaultOption("/vaults/Env.bank8").accountNames();
+
+    assertThat(calls.get(0)).containsSequence("--vault", "/vaults/Env.bank8");
+  }
+
+  @Test
+  void severalVaultsAreNotGuessedBetween() throws IOException {
+    Files.createDirectories(library.resolve("SOME-ID/1.bank8"));
+    Files.createDirectories(library.resolve("OTHER-ID/1.bank8"));
+    BanktivityCliServiceImpl service = withoutVaultOption(null);
+
+    assertThatThrownBy(service::accountNames)
+        .isInstanceOf(BanktivityException.class)
+        .hasMessageContaining("--banktivity-vault");
+    assertThat(calls).isEmpty();
+  }
+
   private BanktivityCliServiceImpl service(String details) {
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command -> {
+        configured(command -> {
           calls.add(command);
           return command.contains("transactions") ? TRANSACTIONS : details;
         });
@@ -122,7 +179,7 @@ class BanktivityCliServiceImplTest {
   @Test
   void listsAccountNames() {
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command ->
+        configured(command ->
             "[{\"id\":93,\"name\":\"ocbc-savings\"},{\"id\":56,\"name\":\"ocbc-card\"}]");
 
     assertThat(service.accountNames()).containsExactly("ocbc-card", "ocbc-savings");
@@ -138,7 +195,7 @@ class BanktivityCliServiceImplTest {
                        {"accountAmount":19.4,"accountName":"Groceries","id":89093}]}]
         """;
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command -> {
+        configured(command -> {
           calls.add(command);
           return created;
         });
@@ -163,7 +220,7 @@ class BanktivityCliServiceImplTest {
                        {"accountAmount":32.76,"accountName":"Music","id":88001}]}]
         """;
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command -> {
+        configured(command -> {
           return command.contains("transactions")
               ? imported
               : "[{\"line\":88000,\"details\":\"AMAZON MKTPLC SG SINGAPORE SGP\"}]";
@@ -187,7 +244,7 @@ class BanktivityCliServiceImplTest {
   @Test
   void cliFailureBecomesBanktivityException() {
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command -> {
+        configured(command -> {
           throw new IOException("exit code 66: Account not found: nope");
         });
 
@@ -200,7 +257,7 @@ class BanktivityCliServiceImplTest {
   @Test
   void readsScheduledTransactionsWithAmountsRoundedToCents() {
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command ->
+        configured(command ->
             """
             [{"accountId":"A-UUID","amount":-12.339999999999998,"id":70,
               "recurringTransactionId":11,"startDate":"2020-01-01","templateId":160,
@@ -215,7 +272,7 @@ class BanktivityCliServiceImplTest {
 
   private BanktivityCliServiceImpl recording(String output) {
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command -> {
+        configured(command -> {
           calls.add(command);
           return output;
         });
@@ -236,7 +293,7 @@ class BanktivityCliServiceImplTest {
       throws IOException {
     List<String> content = new ArrayList<>();
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command -> {
+        configured(command -> {
           calls.add(command);
           content.add(Files.readString(fileOf(command)));
           return answer;
@@ -321,7 +378,7 @@ class BanktivityCliServiceImplTest {
   @Test
   void deletedTransactionIsNotFound() {
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command -> {
+        configured(command -> {
           throw new IOException("exit code 66: Error: [not_found] Transaction not found: 7");
         });
 
@@ -354,7 +411,7 @@ class BanktivityCliServiceImplTest {
   @Test
   void readsEveryBankDescriptionAtOnce() {
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command -> {
+        configured(command -> {
           calls.add(command);
           if (command.contains("transactions")) return TRANSACTIONS;
           return "[{\"line\":88617,\"details\":\"FIRST\"},{\"line\":88617,\"details\":\"SECOND\"},"
@@ -377,7 +434,7 @@ class BanktivityCliServiceImplTest {
   void unreadableDescriptionsAreAFailure() {
     // without them, everything already in Banktivity would look new
     BanktivityCliServiceImpl service =
-        new BanktivityCliServiceImpl(command -> {
+        configured(command -> {
           if (command.get(0).endsWith("sqlite3")) throw new IOException("no such table");
           return TRANSACTIONS;
         });
