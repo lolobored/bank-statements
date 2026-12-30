@@ -12,8 +12,8 @@ import java.util.stream.Collectors;
 import org.lolobored.bankstatements.model.Transaction;
 
 /**
- * Dry run of a direct import: the transactions that would be created in Banktivity, with the payee
- * and category chosen for each and whether it would be tagged for review. Nothing is written.
+ * The transactions to create in Banktivity, with the payee and category chosen for each and whether
+ * it would be tagged for review. Nothing is written.
  */
 public class ImportPlan {
 
@@ -95,23 +95,12 @@ public class ImportPlan {
   }
 
   public String toMarkdown() {
-    return toMarkdown(true);
-  }
-
-  /**
-   * @param dryRun false when the plan is about to be carried out
-   */
-  public String toMarkdown(boolean dryRun) {
-    StringBuilder md =
-        new StringBuilder(dryRun ? "# Import plan (dry run)\n\n" : "# Import plan\n\n");
+    StringBuilder md = new StringBuilder("# Import plan (dry run)\n\n");
     md.append("Generated ")
         .append(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")))
         .append(
-            dryRun
-                ? ". What a direct import would create in Banktivity after duplicate detection."
-                    + " **Nothing was written.**\n\n"
-                : ". Written just before importing into Banktivity: the log says what was"
-                    + " created.\n\n");
+            ". What an import would create in Banktivity after duplicate detection."
+                + " **Nothing was written.**\n\n");
     md.append("| Banktivity account | Would create | Confident | Tagged ")
         .append(REVIEW_TAG)
         .append(" |\n|---|---:|---:|---:|\n");

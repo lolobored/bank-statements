@@ -244,6 +244,17 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   }
 
   @Override
+  public boolean isOpen() {
+    return ProcessHandle.allProcesses()
+        .map(p -> p.info().command().orElse(""))
+        .anyMatch(BanktivityCliServiceImpl::isBanktivity);
+  }
+
+  static boolean isBanktivity(String command) {
+    return command.endsWith("/MacOS/Banktivity");
+  }
+
+  @Override
   public Path vault() {
     if (vaultPath != null) return Path.of(vaultPath);
     String fromEnvironment = System.getenv("BANKTIVITY_FILE_PATH");

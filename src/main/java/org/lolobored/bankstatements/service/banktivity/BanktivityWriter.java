@@ -12,6 +12,9 @@ import org.lolobored.bankstatements.model.banktivity.StoredTransaction;
  */
 public interface BanktivityWriter {
 
+  /** Whether Banktivity is running: nothing can be changed until it is closed. */
+  boolean isOpen();
+
   /**
    * The vault that would be changed.
    *

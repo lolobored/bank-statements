@@ -10,17 +10,18 @@ import org.lolobored.bankstatements.model.Transaction;
 
 /**
  * What duplicate detection decided for each account in one run, written as Markdown by {@code
- * --dedup-report} so the decisions can be reviewed before importing.
+ * --dedup-report} so the decisions can be reviewed.
  */
 public class DedupReport {
 
   /** Days either side of a new transaction searched for a same-amount Banktivity entry. */
   public static final int SUSPECT_WINDOW_DAYS = 10;
 
+  /** Ends a warning whose Banktivity line is already accounted for by another download. */
+  public static final String MATCHED_ELSEWHERE = " (matched to another downloaded transaction)";
+
   public enum Mode {
     BANKTIVITY,
-    HISTORY,
-    OFF,
     BANKTIVITY_UNREADABLE
   }
 
@@ -103,7 +104,7 @@ public class DedupReport {
         .append(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")))
         .append("\n\n");
 
-    md.append("| Account | Mode | Downloaded | In OFX | Matched | Warnings |\n");
+    md.append("| Account | Mode | Downloaded | New | Matched | Warnings |\n");
     md.append("|---|---|---:|---:|---:|---:|\n");
     for (AccountSection s : sections) {
       long warnings = s.created.stream().filter(r -> r.warning() != null).count();
@@ -114,7 +115,7 @@ public class DedupReport {
           .append(" | ")
           .append(s.created.size() + s.matched.size())
           .append(" | ")
-          .append(s.mode == Mode.HISTORY ? s.created.size() + s.matched.size() : s.created.size())
+          .append(s.created.size())
           .append(" | ")
           .append(s.matched.size())
           .append(" | ")
@@ -125,26 +126,16 @@ public class DedupReport {
     for (AccountSection s : sections) {
       md.append("\n## ").append(s.accountNumber).append(" — ").append(modeLabel(s)).append("\n\n");
       switch (s.mode) {
-        case OFF -> md.append("Duplicate detection is off: every transaction goes into the OFX.\n");
         case BANKTIVITY_UNREADABLE ->
-            md.append("Banktivity could not be read, so every transaction goes into the OFX: ")
+            md.append("Banktivity could not be read, so none of these is imported: ")
                 .append(escape(s.error))
                 .append("\n");
-        case HISTORY ->
-            md.append(
-                "Matched transactions are replaced by their first-seen version and still go into"
-                    + " the OFX.\n");
         case BANKTIVITY ->
-            md.append(
-                "Matched transactions are already in Banktivity and are left out of the OFX.\n");
+            md.append("Matched transactions are already in Banktivity and aren't imported.\n");
       }
 
       if (!s.created.isEmpty()) {
-        md.append("\n### ")
-            .append(s.mode == Mode.HISTORY ? "New (not in history)" : "Would be created")
-            .append(" (")
-            .append(s.created.size())
-            .append(")\n\n");
+        md.append("\n### ").append("New").append(" (").append(s.created.size()).append(")\n\n");
         md.append("| Date | Amount | Label | Warning |\n|---|---:|---|---|\n");
         for (Row r : s.created) {
           md.append("| ")
@@ -161,8 +152,7 @@ public class DedupReport {
 
       if (!s.matched.isEmpty()) {
         md.append("\n### ")
-            .append(
-                s.mode == Mode.HISTORY ? "Matched in history" : "Skipped: already in Banktivity")
+            .append("Skipped: already in Banktivity")
             .append(" (")
             .append(s.matched.size())
             .append(")\n\n");
@@ -190,7 +180,7 @@ public class DedupReport {
         md.append(
             "Not an error by itself (transfers entered from the other account, manual entries,"
                 + " lines outside the download), but a line here that is the same as one under"
-                + " *Would be created* means a missed match.\n\n");
+                + " *New* means a missed match.\n\n");
         md.append("| Date | Amount | Title | Bank description |\n|---|---:|---|---|\n");
         for (BanktivityEntry e : s.unmatchedInBanktivity) {
           md.append("| ")
@@ -212,8 +202,6 @@ public class DedupReport {
     return switch (s.mode) {
       case BANKTIVITY -> "Banktivity (" + s.banktivityAccount + ")";
       case BANKTIVITY_UNREADABLE -> "Banktivity (" + s.banktivityAccount + ") — UNREADABLE";
-      case HISTORY -> "tx-history";
-      case OFF -> "off";
     };
   }
 

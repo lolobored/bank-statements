@@ -7,8 +7,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.lolobored.bankstatements.model.Transaction;
 import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.model.config.Bank;
+import org.lolobored.bankstatements.service.dedup.DedupReport;
 import org.openqa.selenium.chrome.ChromeOptions;
 
 class BankStatementsApplicationTest {
@@ -139,5 +141,21 @@ class BankStatementsApplicationTest {
   @SuppressWarnings("unchecked")
   private static List<String> args(Map<String, Object> chrome) {
     return (List<String>) chrome.get("args");
+  }
+
+  @Test
+  void onlyALineNothingElseMatchedIsAPossibleDuplicate() {
+    Transaction weekly = new Transaction();
+    Transaction suspect = new Transaction();
+    DedupReport report = new DedupReport();
+    DedupReport.AccountSection section =
+        report.section("1", DedupReport.Mode.BANKTIVITY, "ocbc-savings");
+    section.created(weekly, "same amount last week" + DedupReport.MATCHED_ELSEWHERE);
+    section.created(suspect, "same amount last week");
+
+    Map<Transaction, String> found = BankStatementsApplication.possibleDuplicates(report);
+
+    assertThat(found).hasSize(1);
+    assertThat(found.keySet().iterator().next()).isSameAs(suspect);
   }
 }

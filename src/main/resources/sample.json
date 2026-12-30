@@ -6,11 +6,13 @@
     "accounts": [
       {
         "accountId": "32432432",
-        "banktivitySuffix": "metr"
+        "banktivitySuffix": "metr",
+        "banktivityAccount": "my metr account"
       },
       {
         "accountId": "23453532",
-        "banktivitySuffix": "metr"
+        "banktivitySuffix": "metr",
+        "banktivityAccount": "my metr account"
       }
     ]
   },
@@ -23,7 +25,8 @@
     "accounts": [
       {
         "accountId": "XXX-16241",
-        "banktivitySuffix": "amex"
+        "banktivitySuffix": "amex",
+        "banktivityAccount": "my amex account"
       }
     ]
   },
@@ -35,17 +38,20 @@
     "accounts": [
       {
         "accountId": "4352432423",
-        "banktivitySuffix": "cmeu"
+        "banktivitySuffix": "cmeu",
+        "banktivityAccount": "my cmeu account"
       },
       {
         "accountId": "3534643234",
         "currency": "CHF",
-        "banktivitySuffix": "cmch"
+        "banktivitySuffix": "cmch",
+        "banktivityAccount": "my cmch account"
       },
       {
         "accountId": "325346573",
         "currency": "GBP",
-        "banktivitySuffix": "ccel"
+        "banktivitySuffix": "ccel",
+        "banktivityAccount": "my ccel account"
       }
     ]
   },
@@ -55,15 +61,18 @@
     "accounts": [
       {
         "accountId": "revolut-gbp",
-        "banktivitySuffix": "rgbp"
+        "banktivitySuffix": "rgbp",
+        "banktivityAccount": "my rgbp account"
       },
       {
         "accountId": "revolut-eur",
-        "banktivitySuffix": "reur"
+        "banktivitySuffix": "reur",
+        "banktivityAccount": "my reur account"
       },
       {
         "accountId": "revolut-chf",
-        "banktivitySuffix": "rchf"
+        "banktivitySuffix": "rchf",
+        "banktivityAccount": "my rchf account"
       }
     ]
   }

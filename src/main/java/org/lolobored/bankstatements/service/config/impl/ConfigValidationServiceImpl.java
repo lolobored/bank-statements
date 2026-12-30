@@ -110,13 +110,12 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
           problems.add(acc + ": \"descriptionSimilarity\" must be above 0 and at most 1.");
         }
 
-        if (!isBlank(account.getBanktivityAccount())) {
-          if (!Boolean.TRUE.equals(account.getDedup())) {
-            problems.add(
-                acc
-                    + ": \"banktivityAccount\" is set but \"dedup\" is not true, so it would be"
-                    + " ignored. Add \"dedup\": true or remove \"banktivityAccount\".");
-          }
+        if (isBlank(account.getBanktivityAccount())) {
+          problems.add(
+              acc
+                  + ": \"banktivityAccount\" is required (the account's name in Banktivity, where"
+                  + " its transactions are created).");
+        } else {
           banktivityAccounts.add(new String[] {account.getBanktivityAccount(), acc});
         }
       }
@@ -134,7 +133,7 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
       existing = banktivityService.accountNames();
     } catch (BanktivityException e) {
       problems.add(
-          "Banktivity could not be read, and it is needed for \"banktivityAccount\": "
+          "Banktivity could not be read: "
               + e.getMessage()
               + ". Check that banktivity-cli is installed (or pass --banktivity-cli) and that"
               + " macOS lets this process read Banktivity's vault.");
