@@ -17,6 +17,18 @@ public interface TransactionDeduplicationService {
    * @param accountSettings map of post-filter account number → Account config (for per-account
    *     tolerances)
    */
+  default List<Statement> deduplicateAndUpdate(
+      List<Statement> statements, File historyDir, Map<String, Account> accountSettings) {
+    return deduplicateAndUpdate(statements, historyDir, accountSettings, null);
+  }
+
+  /**
+   * Same as {@link #deduplicateAndUpdate(List, File, Map)}, also recording every decision in {@code
+   * report} when it is not null.
+   */
   List<Statement> deduplicateAndUpdate(
-      List<Statement> statements, File historyDir, Map<String, Account> accountSettings);
+      List<Statement> statements,
+      File historyDir,
+      Map<String, Account> accountSettings,
+      DedupReport report);
 }

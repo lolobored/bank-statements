@@ -19,6 +19,7 @@ import org.lolobored.bankstatements.model.Transaction;
 import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.service.banktivity.BanktivityException;
 import org.lolobored.bankstatements.service.banktivity.BanktivityService;
+import org.lolobored.bankstatements.service.dedup.DedupReport;
 
 class TransactionDeduplicationServiceImplTest {
 
@@ -461,6 +462,136 @@ class TransactionDeduplicationServiceImplTest {
 
     assertThat(result.get(0).getTransactions()).hasSize(1);
     assertThat(banktivity.accountName).isNull();
+  }
+
+  // --- dedup report ---
+
+  @Test
+  void reportRecordsBanktivityDecisions() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"),
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 12), new BigDecimal("-12.00"), "Grab", "GRAB RIDES"),
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 4), new BigDecimal("-99.00"), "transfer", null));
+    Statement stmt =
+        statement(
+            "ACC1",
+            tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"),
+            tx(LocalDate.of(2026, 1, 4), "-12.00", "STARBUCKS"));
+    DedupReport report = new DedupReport();
+
+    service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"), report);
+
+    DedupReport.AccountSection section = report.getSections().get(0);
+    assertThat(section.getMode()).isEqualTo(DedupReport.Mode.BANKTIVITY);
+    assertThat(section.getMatched())
+        .singleElement()
+        .satisfies(r -> {
+          assertThat(r.tx().getLabel()).isEqualTo("KOPI KING");
+          assertThat(r.matchDate()).isEqualTo(LocalDate.of(2026, 1, 3));
+          assertThat(r.matchLabel()).isEqualTo("KOPI KING");
+        });
+    assertThat(section.getCreated())
+        .singleElement()
+        .satisfies(r -> {
+          assertThat(r.tx().getLabel()).isEqualTo("STARBUCKS");
+          assertThat(r.warning()).contains("2026-01-12").contains("GRAB RIDES");
+        });
+    // -12.00 Grab on the 12th is outside the ±5 day match window of the download (3rd–4th)
+    assertThat(section.getUnmatchedInBanktivity())
+        .extracting(BanktivityEntry::title)
+        .containsExactly("transfer");
+  }
+
+  @Test
+  void reportWidensBanktivityWindowForSuspectCheck() {
+    Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 1, 20), "-5.00", "KOPI KING"));
+
+    service.deduplicateAndUpdate(
+        List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"), new DedupReport());
+
+    assertThat(banktivity.from).isEqualTo(LocalDate.of(2026, 1, 10));
+    assertThat(banktivity.to).isEqualTo(LocalDate.of(2026, 1, 30));
+  }
+
+  @Test
+  void reportFlagsSuspectAlreadyMatchedToAnotherTransaction() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"));
+    Statement stmt =
+        statement(
+            "ACC1",
+            tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"),
+            tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"));
+    DedupReport report = new DedupReport();
+
+    service.deduplicateAndUpdate(List.of(stmt), tempDir, withBanktivity("ACC1", "ocbc"), report);
+
+    assertThat(report.getSections().get(0).getCreated())
+        .singleElement()
+        .satisfies(r -> assertThat(r.warning()).contains("matched to another"));
+  }
+
+  @Test
+  void reportRecordsHistoryOffAndUnreadableAccounts() {
+    service.deduplicateAndUpdate(
+        List.of(statement("HIST", tx(LocalDate.of(2026, 1, 1), "-50.00", "UBER EATS"))),
+        tempDir,
+        withDedup("HIST"));
+    banktivity.failure = new BanktivityException("Account not found: ocbc");
+    Map<String, Account> settings = withBanktivity("BKT", "ocbc");
+    settings.putAll(withDedup("HIST"));
+    DedupReport report = new DedupReport();
+
+    service.deduplicateAndUpdate(
+        List.of(
+            statement("HIST", tx(LocalDate.of(2026, 1, 1), "-50.00", "UBER EATS")),
+            statement("OFF", tx(LocalDate.of(2026, 1, 1), "-7.00", "BUS")),
+            statement("BKT", tx(LocalDate.of(2026, 1, 1), "-9.00", "KOPI"))),
+        tempDir,
+        settings,
+        report);
+
+    assertThat(report.getSections())
+        .extracting(DedupReport.AccountSection::getMode)
+        .containsExactly(
+            DedupReport.Mode.HISTORY, DedupReport.Mode.OFF, DedupReport.Mode.BANKTIVITY_UNREADABLE);
+    assertThat(report.getSections().get(0).getMatched()).hasSize(1);
+    assertThat(report.getSections().get(1).getCreated()).hasSize(1);
+    assertThat(report.getSections().get(2).getError()).contains("Account not found");
+    assertThat(report.getSections().get(2).getCreated()).hasSize(1);
+  }
+
+  @Test
+  void reportRendersMarkdown() {
+    banktivity.entries =
+        List.of(
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI | KING"));
+    DedupReport report = new DedupReport();
+    service.deduplicateAndUpdate(
+        List.of(
+            statement(
+                "ACC1",
+                tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI | KING"),
+                tx(LocalDate.of(2026, 1, 3), "-8.00", "NEW SHOP"))),
+        tempDir,
+        withBanktivity("ACC1", "ocbc"),
+        report);
+
+    String md = report.toMarkdown();
+
+    assertThat(md)
+        .contains("| ACC1 | Banktivity (ocbc) | 2 | 1 | 1 | 0 |")
+        .contains("### Would be created (1)")
+        .contains("| 2026-01-03 | -8.00 | NEW SHOP |")
+        .contains("### Skipped: already in Banktivity (1)")
+        .contains("KOPI \\| KING");
   }
 
   @Test

@@ -8,6 +8,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +21,7 @@ import org.lolobored.bankstatements.model.Transaction;
 import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.service.banktivity.BanktivityException;
 import org.lolobored.bankstatements.service.banktivity.BanktivityService;
+import org.lolobored.bankstatements.service.dedup.DedupReport;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,7 +44,10 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
 
   @Override
   public List<Statement> deduplicateAndUpdate(
-      List<Statement> statements, File historyDir, Map<String, Account> accountSettings) {
+      List<Statement> statements,
+      File historyDir,
+      Map<String, Account> accountSettings,
+      DedupReport report) {
 
     historyDir.mkdirs();
     List<Statement> result = new ArrayList<>();
@@ -55,6 +60,11 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
       if (!dedupEnabled) {
         Statement passthrough = emptyCopy(statement);
         statement.getTransactions().forEach(passthrough::addTransaction);
+        if (report != null) {
+          DedupReport.AccountSection section =
+              report.section(accountNumber, DedupReport.Mode.OFF, null);
+          statement.getTransactions().forEach(tx -> section.created(tx, null));
+        }
         result.add(passthrough);
         continue;
       }
@@ -75,7 +85,8 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
                 statement,
                 accountConfig.getBanktivityAccount(),
                 dateTolerance,
-                similarityThreshold));
+                similarityThreshold,
+                report));
         continue;
       }
 
@@ -89,6 +100,8 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
       HistoricalTransaction[] matchResults =
           match(transactions, previousHistory, dateTolerance, similarityThreshold);
 
+      DedupReport.AccountSection section =
+          report != null ? report.section(accountNumber, DedupReport.Mode.HISTORY, null) : null;
       List<HistoricalTransaction> currentHistory = new ArrayList<>();
       for (int i = 0; i < transactions.size(); i++) {
         Transaction tx = transactions.get(i);
@@ -102,9 +115,12 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
               tx.getLabel());
           currentHistory.add(match);
           deduped.addTransaction(toTransaction(match));
+          if (section != null)
+            section.matched(tx, LocalDate.parse(match.getDate()), match.getOriginalLabel());
         } else {
           currentHistory.add(toHistorical(tx));
           deduped.addTransaction(tx);
+          if (section != null) section.created(tx, null);
         }
       }
 
@@ -124,7 +140,8 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
       Statement statement,
       String banktivityAccount,
       int dateTolerance,
-      double similarityThreshold) {
+      double similarityThreshold,
+      DedupReport report) {
 
     Statement deduped = emptyCopy(statement);
     List<Transaction> transactions = statement.getTransactions();
@@ -137,15 +154,28 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
     Set<BigDecimal> amounts =
         transactions.stream().map(Transaction::getAmount).collect(Collectors.toSet());
 
+    // with a report, look further out so new transactions can be checked for a same-amount
+    // entry nearby that the matching did not accept
+    int window =
+        report != null ? Math.max(dateTolerance, DedupReport.SUSPECT_WINDOW_DAYS) : dateTolerance;
+    LocalDate matchFrom = from.minusDays(dateTolerance);
+    LocalDate matchTo = to.plusDays(dateTolerance);
+
     List<BanktivityEntry> entries;
     try {
       entries =
           banktivityService.findEntries(
-              banktivityAccount,
-              from.minusDays(dateTolerance),
-              to.plusDays(dateTolerance),
-              amounts);
+              banktivityAccount, from.minusDays(window), to.plusDays(window), amounts);
     } catch (BanktivityException e) {
+      if (report != null) {
+        DedupReport.AccountSection section =
+            report.section(
+                statement.getAccountNumber(),
+                DedupReport.Mode.BANKTIVITY_UNREADABLE,
+                banktivityAccount);
+        section.error(e.getMessage());
+        transactions.forEach(tx -> section.created(tx, null));
+      }
       logger.error(
           "Could not read Banktivity account [{}], keeping all {} transactions of [{}]: {}",
           banktivityAccount,
@@ -157,8 +187,9 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
     }
 
     List<HistoricalTransaction> candidates = new ArrayList<>();
+    Map<HistoricalTransaction, BanktivityEntry> entryOf = new IdentityHashMap<>();
     for (BanktivityEntry entry : entries) {
-      candidates.add(
+      HistoricalTransaction candidate =
           new HistoricalTransaction(
               entry.date().toString(),
               entry.amount().toPlainString(),
@@ -167,12 +198,19 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
               entry.matchLabel(),
               null,
               null,
-              null));
+              null);
+      candidates.add(candidate);
+      entryOf.put(candidate, entry);
     }
 
     HistoricalTransaction[] matchResults =
         match(transactions, candidates, dateTolerance, similarityThreshold);
 
+    DedupReport.AccountSection section =
+        report != null
+            ? report.section(
+                statement.getAccountNumber(), DedupReport.Mode.BANKTIVITY, banktivityAccount)
+            : null;
     int skipped = 0;
     for (int i = 0; i < transactions.size(); i++) {
       Transaction tx = transactions.get(i);
@@ -187,8 +225,19 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
             tx.getLabel(),
             match.getDate(),
             match.getOriginalLabel());
+        if (section != null)
+          section.matched(tx, LocalDate.parse(match.getDate()), match.getOriginalLabel());
       } else {
         deduped.addTransaction(tx);
+        if (section != null) section.created(tx, suspectWarning(tx, entries, candidates, entryOf));
+      }
+    }
+    if (section != null) {
+      // candidates still in the list matched nothing
+      for (HistoricalTransaction left : candidates) {
+        BanktivityEntry entry = entryOf.get(left);
+        if (!entry.date().isBefore(matchFrom) && !entry.date().isAfter(matchTo))
+          section.unmatchedInBanktivity(entry);
       }
     }
     logger.info(
@@ -198,6 +247,36 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
         skipped,
         transactions.size() - skipped);
     return deduped;
+  }
+
+  /**
+   * For a transaction about to be created, describes the nearest Banktivity entry with the same
+   * amount within {@link DedupReport#SUSPECT_WINDOW_DAYS}, or returns null if there is none.
+   */
+  private String suspectWarning(
+      Transaction tx,
+      List<BanktivityEntry> entries,
+      List<HistoricalTransaction> unmatched,
+      Map<HistoricalTransaction, BanktivityEntry> entryOf) {
+    BanktivityEntry nearest = null;
+    long nearestDiff = Long.MAX_VALUE;
+    for (BanktivityEntry entry : entries) {
+      if (entry.amount().compareTo(tx.getAmount()) != 0) continue;
+      long diff = Math.abs(ChronoUnit.DAYS.between(tx.getDate(), entry.date()));
+      if (diff <= DedupReport.SUSPECT_WINDOW_DAYS && diff < nearestDiff) {
+        nearest = entry;
+        nearestDiff = diff;
+      }
+    }
+    if (nearest == null) return null;
+    BanktivityEntry found = nearest;
+    boolean free = unmatched.stream().anyMatch(h -> entryOf.get(h) == found);
+    return "same amount in Banktivity on "
+        + nearest.date()
+        + ": \""
+        + nearest.matchLabel()
+        + "\""
+        + (free ? "" : " (matched to another downloaded transaction)");
   }
 
   /**

@@ -272,6 +272,7 @@ java -jar bank-statements-<VERSION>.jar --json=<path/to/config.json> --output=<o
 | `--screenshots=<dir>` | Directory where error screenshots are saved on scraping failure. Defaults to `~/Downloads` |
 | `--history=<dir>` | Directory for the fuzzy-dedup history files. Defaults to `<output>/tx-history` |
 | `--banktivity-cli=<path>` | Path to `banktivity-cli`. Defaults to `~/.local/bin/banktivity-cli` if it exists, otherwise `banktivity-cli` on the `PATH` |
+| `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
 | `--banktivity-vault=<path>` | Banktivity `.bank8` vault to read. Defaults to the CLI's own choice (`BANKTIVITY_FILE_PATH`, or the single Banktivity 10 vault) |
 
 If none of the date options are provided, all available transactions are downloaded.
@@ -327,7 +328,26 @@ Notes:
 - **No history file** is read or written for these accounts.
 - **If Banktivity can't be read** (CLI missing, account name wrong, no access to the vault), the error is logged and every transaction of that account is kept.
 - **macOS asks for permission** the first time a process reads Banktivity's vault folder. If the run comes from launchd, grant access when prompted (see banktivity-cli's *Granting access on macOS*).
+- **Check before trusting it:** do a dry run with `--dedup-report` (see below) and review the decisions before importing.
 - **Install banktivity-cli** from its [releases](https://github.com/david00769/banktivity-swift-mcp/releases) into `~/.local/bin`. That's where this app looks first, since launchd jobs don't have it on their `PATH`.
+
+### Dedup report
+
+`--dedup-report=<file>` writes a Markdown file showing what duplicate detection decided for every account, so you can review it before importing `downloaded.ofx`:
+
+- **Summary table:** for each account, the mode (Banktivity, tx-history or off), with how many transactions were downloaded, how many go into the OFX, and how many matched.
+- **Would be created:** the transactions that go into the OFX. In Banktivity mode, a transaction gets a ⚠ warning when Banktivity has a line with the same amount within 10 days that the matching didn't accept. That's the place to look for an **extra** (duplicate) transaction.
+- **Skipped: already in Banktivity** (or *Matched in history*): each downloaded transaction next to the entry it matched. A pair that isn't really the same transaction means a **missed** one.
+- **In Banktivity but not in this download:** Banktivity lines in the matching window that matched nothing. Usually transfers entered from the other account, manual entries, or lines outside the download. One that's the same as a *Would be created* line means a missed match.
+
+For a dry run that leaves your real files alone, point `--output` (and `--history`, if you use tx-history) at a scratch folder and don't import the resulting OFX:
+
+```bash
+java -jar bank-statements-<VERSION>.jar --json=~/banks-test.json --output=/tmp/dry-run \
+  --history=/tmp/dry-run/tx-history --monthly --dedup-report=/tmp/dry-run/dedup-report.md
+```
+
+Banktivity is only ever read, so a dry run never changes the vault.
 
 ### Examples
 

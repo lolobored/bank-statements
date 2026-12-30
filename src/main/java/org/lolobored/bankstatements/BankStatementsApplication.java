@@ -17,6 +17,7 @@ import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.model.config.Bank;
 import org.lolobored.bankstatements.service.banktivity.BanktivityService;
 import org.lolobored.bankstatements.service.bitwarden.BitwardenService;
+import org.lolobored.bankstatements.service.dedup.DedupReport;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
 import org.lolobored.bankstatements.service.ofx.OfxConversionService;
@@ -316,9 +317,16 @@ public class BankStatementsApplication implements ApplicationRunner {
           args.containsOption("banktivity-vault")
               ? args.getOptionValues("banktivity-vault").get(0)
               : null);
+      DedupReport dedupReport = args.containsOption("dedup-report") ? new DedupReport() : null;
       statements =
           transactionDeduplicationService.deduplicateAndUpdate(
-              statements, historyDir, accountSettings);
+              statements, historyDir, accountSettings, dedupReport);
+      if (dedupReport != null) {
+        File reportFile = new File(args.getOptionValues("dedup-report").get(0));
+        if (reportFile.getParentFile() != null) reportFile.getParentFile().mkdirs();
+        FileUtils.writeStringToFile(reportFile, dedupReport.toMarkdown(), Charset.defaultCharset());
+        logger.info("Dedup report written to [{}]", reportFile.getAbsolutePath());
+      }
 
       String ofxResult = ofxConversionService.convertStatementsToOfx(statements);
 
