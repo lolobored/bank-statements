@@ -20,6 +20,8 @@ public class Account {
   private Integer dateTolerance;
   // fuzzy dedup: minimum Jaro-Winkler similarity for label match (default: 0.85)
   private Double descriptionSimilarity;
+  // dedup against this Banktivity account (read through banktivity-cli) instead of tx-history
+  private String banktivityAccount;
 
   private void setAccountName(String accountName) {
     this.accountName = AccountUtils.getCleanedAccount(accountName);

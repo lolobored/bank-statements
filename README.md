@@ -25,6 +25,7 @@ This became a necessity when Banktivity and its provider (Yodlee) decided to **n
 - **Google Chrome** — default browser for scraping (Firefox and Safari also supported)
 - **[Bitwarden CLI](https://bitwarden.com/help/cli/)** (`bw`) — optional, required only if managing credentials via Bitwarden
 - **[GitHub CLI](https://cli.github.com)** (`gh`) — optional, required only for `download-ofx --update`
+- **[banktivity-cli](https://github.com/david00769/banktivity-swift-mcp)** — optional, required only for accounts that set `banktivityAccount` (see [Duplicate detection against Banktivity](#duplicate-detection-against-banktivity))
 
 ## Configuration
 
@@ -55,6 +56,7 @@ The application is driven by a JSON file defining the banks and accounts to proc
 | `banktivitySuffix` | no | 4-character suffix appended to the account number in the OFX. Banktivity shows only the last 4 characters of an account number, so this makes it easy to identify accounts at a glance |
 | `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency. Set this when a bank holds accounts in multiple currencies |
 | `dedup` | no | Set to `true` to enable fuzzy duplicate detection for this account. Disabled by default |
+| `banktivityAccount` | no | Name of the matching account in Banktivity. With `dedup: true`, duplicates are checked against the transactions already in Banktivity instead of the `tx-history` file. See [Duplicate detection against Banktivity](#duplicate-detection-against-banktivity) |
 
 ### Sample configuration
 
@@ -75,8 +77,8 @@ The application is driven by a JSON file defining the banks and accounts to proc
     "connectionUrl": "https://internet.ocbc.com/internet-banking/digital/web/sg/cfo/login/login",
     "bitwardenItemName": "OCBC",
     "accounts": [
-      { "accountId": "602-124109-001", "accountName": "360 Account",             "type": "DEBIT",  "banktivitySuffix": "ocbc" },
-      { "accountId": "5413-8301-0026-1510", "accountName": "OCBC Cashback Card", "type": "CREDIT", "banktivitySuffix": "cash" }
+      { "accountId": "501-234567-001", "accountName": "360 Account",             "type": "DEBIT",  "banktivitySuffix": "ocbc" },
+      { "accountId": "5500-0000-0000-1234", "accountName": "OCBC Cashback Card", "type": "CREDIT", "banktivitySuffix": "cash" }
     ]
   },
   {
@@ -269,6 +271,8 @@ java -jar bank-statements-<VERSION>.jar --json=<path/to/config.json> --output=<o
 | `--headed` | Show the Chrome/Firefox browser windows instead of running headless |
 | `--screenshots=<dir>` | Directory where error screenshots are saved on scraping failure. Defaults to `~/Downloads` |
 | `--history=<dir>` | Directory for the fuzzy-dedup history files. Defaults to `<output>/tx-history` |
+| `--banktivity-cli=<path>` | Path to `banktivity-cli`. Defaults to `~/.local/bin/banktivity-cli` if it exists, otherwise `banktivity-cli` on the `PATH` |
+| `--banktivity-vault=<path>` | Banktivity `.bank8` vault to read. Defaults to the CLI's own choice (`BANKTIVITY_FILE_PATH`, or the single Banktivity 10 vault) |
 
 If none of the date options are provided, all available transactions are downloaded.
 
@@ -278,9 +282,9 @@ Duplicate detection is **opt-in per account** — set `"dedup": true` on any acc
 
 When enabled, each run checks new transactions against a persisted history (one JSON file per account under `tx-history/`). Matching runs in two passes:
 
-1. **Pass 1 — exact date:** every transaction in the download is first matched against history on exact date + fuzzy description (substring or Jaro-Winkler ≥ 0.85). All exact matches are claimed before any fuzzy-date matching starts, so a re-downloaded transaction can never steal the history entry that belongs to a same-day neighbour.
+1. **Pass 1 — exact date:** every transaction in the download is first matched against history on exact date + fuzzy description (substring or Jaro-Winkler ≥ 0.85). When several entries qualify, the most similar label wins (identical, then substring, then highest Jaro-Winkler). All exact matches are claimed before any fuzzy-date matching starts, so a re-downloaded transaction can never steal the history entry that belongs to a same-day neighbour.
 
-2. **Pass 2 — fuzzy date:** transactions that found no exact match are then matched against remaining history entries within ±5 days (configurable per account with `dateTolerance`), using the same description check. This pass runs oldest-first so that a slightly date-shifted older transaction gets priority over a newer one.
+2. **Pass 2 — fuzzy date:** transactions that found no exact match are then matched against remaining history entries within ±5 days (configurable per account with `dateTolerance`), using the same description check. The closest date wins, then the most similar label. This pass runs oldest-first so that a slightly date-shifted older transaction gets priority over a newer one.
 
 A matched transaction is suppressed from the output and replaced by its original (first-seen) version, preserving the stable date and label. This prevents Banktivity duplicates when a bank initially posts a transaction with a pending description or an approximate date that later settles to a slightly different value.
 
@@ -297,6 +301,33 @@ Per-account tuning in your JSON config:
 ```
 
 To reset the history for an account (e.g. after a fresh Banktivity import), delete the corresponding `<accountNumber>.json` file inside the `tx-history/` directory.
+
+### Duplicate detection against Banktivity
+
+Instead of a history file, an account can be checked against what is already in Banktivity. Add `banktivityAccount` (the account's name in Banktivity) next to `"dedup": true`:
+
+```json
+{
+  "accountId": "501-234567-001",
+  "banktivitySuffix": "ocbc",
+  "dedup": true,
+  "banktivityAccount": "ocbc-savings"
+}
+```
+
+For that account, each run:
+
+1. Reads the Banktivity account's transactions from the earliest to the latest downloaded date, widened by `dateTolerance`, with [banktivity-cli](https://github.com/david00769/banktivity-swift-mcp).
+2. For each line whose amount equals a downloaded amount, reads the bank's original description from its import record (`line-items source`). The description is compared with that text, not with the payee Banktivity renamed it to. Manual entries have no import record, so their title is used.
+3. Runs the same two-pass matching as above, and **drops** every downloaded transaction already in Banktivity. Only new transactions go into `downloaded.ofx`, so Banktivity's import rules still assign payees and categories.
+
+Notes:
+
+- **Read-only.** Every CLI call runs with `BANKTIVITY_STORE_READ_ONLY=1`, and Banktivity may stay open.
+- **No history file** is read or written for these accounts.
+- **If Banktivity can't be read** (CLI missing, account name wrong, no access to the vault), the error is logged and every transaction of that account is kept.
+- **macOS asks for permission** the first time a process reads Banktivity's vault folder. If the run comes from launchd, grant access when prompted (see banktivity-cli's *Granting access on macOS*).
+- **Install banktivity-cli** from its [releases](https://github.com/david00769/banktivity-swift-mcp/releases) into `~/.local/bin`. That's where this app looks first, since launchd jobs don't have it on their `PATH`.
 
 ### Examples
 

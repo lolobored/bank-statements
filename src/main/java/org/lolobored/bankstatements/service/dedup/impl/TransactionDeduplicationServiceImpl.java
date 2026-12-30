@@ -10,11 +10,16 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.commons.text.similarity.JaroWinklerSimilarity;
+import org.lolobored.bankstatements.model.BanktivityEntry;
 import org.lolobored.bankstatements.model.HistoricalTransaction;
 import org.lolobored.bankstatements.model.Statement;
 import org.lolobored.bankstatements.model.Transaction;
 import org.lolobored.bankstatements.model.config.Account;
+import org.lolobored.bankstatements.service.banktivity.BanktivityException;
+import org.lolobored.bankstatements.service.banktivity.BanktivityService;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +34,11 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
   private final Logger logger = LoggerFactory.getLogger(TransactionDeduplicationServiceImpl.class);
   private final ObjectMapper objectMapper = new ObjectMapper();
   private final JaroWinklerSimilarity jaroWinkler = new JaroWinklerSimilarity();
+  private final BanktivityService banktivityService;
+
+  public TransactionDeduplicationServiceImpl(BanktivityService banktivityService) {
+    this.banktivityService = banktivityService;
+  }
 
   @Override
   public List<Statement> deduplicateAndUpdate(
@@ -43,10 +53,7 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
 
       boolean dedupEnabled = accountConfig != null && Boolean.TRUE.equals(accountConfig.getDedup());
       if (!dedupEnabled) {
-        Statement passthrough = new Statement();
-        passthrough.setCurrency(statement.getCurrency());
-        passthrough.setAccountType(statement.getAccountType());
-        passthrough.setAccountNumber(accountNumber);
+        Statement passthrough = emptyCopy(statement);
         statement.getTransactions().forEach(passthrough::addTransaction);
         result.add(passthrough);
         continue;
@@ -61,36 +68,26 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
               ? accountConfig.getDescriptionSimilarity()
               : DEFAULT_SIMILARITY_THRESHOLD;
 
+      if (accountConfig.getBanktivityAccount() != null
+          && !accountConfig.getBanktivityAccount().isBlank()) {
+        result.add(
+            deduplicateAgainstBanktivity(
+                statement,
+                accountConfig.getBanktivityAccount(),
+                dateTolerance,
+                similarityThreshold));
+        continue;
+      }
+
       // Mutable so matched entries are consumed and cannot match a second transaction
       List<HistoricalTransaction> previousHistory =
           new ArrayList<>(loadHistory(historyDir, accountNumber));
 
-      Statement deduped = new Statement();
-      deduped.setCurrency(statement.getCurrency());
-      deduped.setAccountType(statement.getAccountType());
-      deduped.setAccountNumber(accountNumber);
+      Statement deduped = emptyCopy(statement);
 
       List<Transaction> transactions = statement.getTransactions();
-      HistoricalTransaction[] matchResults = new HistoricalTransaction[transactions.size()];
-
-      // Pass 1: exact date + fuzzy description across all transactions first, so that a
-      // transaction whose date exactly matches history is never stolen by an earlier-in-CSV
-      // newer transaction via the fuzzy pass.
-      for (int i = 0; i < transactions.size(); i++) {
-        matchResults[i] =
-            findAndConsume(previousHistory, transactions.get(i), 0, similarityThreshold);
-      }
-
-      // Pass 2: fuzzy date + fuzzy description only for those with no exact match.
-      // Iterate oldest-first (reverse of the newest-first CSV order) so that an older
-      // unmatched transaction gets first pick of nearby history entries over a newer one.
-      for (int i = transactions.size() - 1; i >= 0; i--) {
-        if (matchResults[i] == null) {
-          matchResults[i] =
-              findAndConsumeClosest(
-                  previousHistory, transactions.get(i), dateTolerance, similarityThreshold);
-        }
-      }
+      HistoricalTransaction[] matchResults =
+          match(transactions, previousHistory, dateTolerance, similarityThreshold);
 
       List<HistoricalTransaction> currentHistory = new ArrayList<>();
       for (int i = 0; i < transactions.size(); i++) {
@@ -118,6 +115,130 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
     return result;
   }
 
+  /**
+   * Drops every downloaded transaction that is already in the Banktivity account. Nothing is
+   * written: Banktivity itself is the history. If Banktivity cannot be read, every transaction is
+   * kept (Banktivity's own import check still catches exact repeats).
+   */
+  private Statement deduplicateAgainstBanktivity(
+      Statement statement,
+      String banktivityAccount,
+      int dateTolerance,
+      double similarityThreshold) {
+
+    Statement deduped = emptyCopy(statement);
+    List<Transaction> transactions = statement.getTransactions();
+    if (transactions.isEmpty()) return deduped;
+
+    LocalDate from =
+        transactions.stream().map(Transaction::getDate).min(LocalDate::compareTo).orElseThrow();
+    LocalDate to =
+        transactions.stream().map(Transaction::getDate).max(LocalDate::compareTo).orElseThrow();
+    Set<BigDecimal> amounts =
+        transactions.stream().map(Transaction::getAmount).collect(Collectors.toSet());
+
+    List<BanktivityEntry> entries;
+    try {
+      entries =
+          banktivityService.findEntries(
+              banktivityAccount,
+              from.minusDays(dateTolerance),
+              to.plusDays(dateTolerance),
+              amounts);
+    } catch (BanktivityException e) {
+      logger.error(
+          "Could not read Banktivity account [{}], keeping all {} transactions of [{}]: {}",
+          banktivityAccount,
+          transactions.size(),
+          statement.getAccountNumber(),
+          e.getMessage());
+      transactions.forEach(deduped::addTransaction);
+      return deduped;
+    }
+
+    List<HistoricalTransaction> candidates = new ArrayList<>();
+    for (BanktivityEntry entry : entries) {
+      candidates.add(
+          new HistoricalTransaction(
+              entry.date().toString(),
+              entry.amount().toPlainString(),
+              normalize(entry.matchLabel()),
+              null,
+              entry.matchLabel(),
+              null,
+              null,
+              null));
+    }
+
+    HistoricalTransaction[] matchResults =
+        match(transactions, candidates, dateTolerance, similarityThreshold);
+
+    int skipped = 0;
+    for (int i = 0; i < transactions.size(); i++) {
+      Transaction tx = transactions.get(i);
+      HistoricalTransaction match = matchResults[i];
+      if (match != null) {
+        skipped++;
+        logger.info(
+            "Already in Banktivity [{}]: {} {} \"{}\" (matches {} \"{}\") — skipped",
+            banktivityAccount,
+            tx.getDate(),
+            tx.getAmount(),
+            tx.getLabel(),
+            match.getDate(),
+            match.getOriginalLabel());
+      } else {
+        deduped.addTransaction(tx);
+      }
+    }
+    logger.info(
+        "Banktivity dedup for [{}]: {} downloaded, {} already in Banktivity, {} new",
+        statement.getAccountNumber(),
+        transactions.size(),
+        skipped,
+        transactions.size() - skipped);
+    return deduped;
+  }
+
+  /**
+   * Matches each transaction to at most one candidate; matched candidates are removed from {@code
+   * candidates}. Returns the match for each transaction index, or null.
+   */
+  private HistoricalTransaction[] match(
+      List<Transaction> transactions,
+      List<HistoricalTransaction> candidates,
+      int dateTolerance,
+      double similarityThreshold) {
+    HistoricalTransaction[] matchResults = new HistoricalTransaction[transactions.size()];
+
+    // Pass 1: exact date + fuzzy description across all transactions first, so that a
+    // transaction whose date exactly matches history is never stolen by an earlier-in-CSV
+    // newer transaction via the fuzzy pass.
+    for (int i = 0; i < transactions.size(); i++) {
+      matchResults[i] = findAndConsume(candidates, transactions.get(i), 0, similarityThreshold);
+    }
+
+    // Pass 2: fuzzy date + fuzzy description only for those with no exact match.
+    // Iterate oldest-first (reverse of the newest-first CSV order) so that an older
+    // unmatched transaction gets first pick of nearby history entries over a newer one.
+    for (int i = transactions.size() - 1; i >= 0; i--) {
+      if (matchResults[i] == null) {
+        matchResults[i] =
+            findAndConsumeClosest(
+                candidates, transactions.get(i), dateTolerance, similarityThreshold);
+      }
+    }
+    return matchResults;
+  }
+
+  private Statement emptyCopy(Statement statement) {
+    Statement copy = new Statement();
+    copy.setCurrency(statement.getCurrency());
+    copy.setAccountType(statement.getAccountType());
+    copy.setAccountNumber(statement.getAccountNumber());
+    return copy;
+  }
+
   private HistoricalTransaction findAndConsumeClosest(
       List<HistoricalTransaction> history,
       Transaction tx,
@@ -125,11 +246,15 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
       double similarityThreshold) {
     HistoricalTransaction best = null;
     long bestDiff = Long.MAX_VALUE;
+    double bestScore = -1;
     for (HistoricalTransaction h : history) {
       if (isNearDuplicate(tx, h, dateTolerance, similarityThreshold)) {
         long diff = Math.abs(ChronoUnit.DAYS.between(tx.getDate(), LocalDate.parse(h.getDate())));
-        if (diff < bestDiff) {
+        double score = labelScore(tx, h);
+        // closest date first; on a tie, the most similar label
+        if (diff < bestDiff || (diff == bestDiff && score > bestScore)) {
           bestDiff = diff;
+          bestScore = score;
           best = h;
         }
       }
@@ -143,14 +268,32 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
       Transaction tx,
       int dateTolerance,
       double similarityThreshold) {
-    for (java.util.Iterator<HistoricalTransaction> it = history.iterator(); it.hasNext(); ) {
-      HistoricalTransaction h = it.next();
+    // Take the most similar label, not the first acceptable one: two same-amount, same-day
+    // entries with similar labels (e.g. "360 SALARY BONUS" / "360 INVEST BONUS") must each
+    // keep their own twin.
+    HistoricalTransaction best = null;
+    double bestScore = -1;
+    for (HistoricalTransaction h : history) {
       if (isNearDuplicate(tx, h, dateTolerance, similarityThreshold)) {
-        it.remove();
-        return h;
+        double score = labelScore(tx, h);
+        if (score > bestScore) {
+          bestScore = score;
+          best = h;
+        }
       }
     }
-    return null;
+    if (best != null) history.remove(best);
+    return best;
+  }
+
+  /** Higher is more similar: identical labels, then substring, then Jaro-Winkler (0..1). */
+  double labelScore(Transaction tx, HistoricalTransaction historical) {
+    String normalizedNew = normalize(tx.getLabel());
+    String normalizedHist =
+        historical.getNormalizedLabel() != null ? historical.getNormalizedLabel() : "";
+    if (normalizedNew.equals(normalizedHist)) return 3;
+    if (normalizedNew.contains(normalizedHist) || normalizedHist.contains(normalizedNew)) return 2;
+    return jaroWinkler.apply(normalizedNew, normalizedHist);
   }
 
   boolean isNearDuplicate(
@@ -167,6 +310,8 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
 
     String normalizedNew = normalize(tx.getLabel());
     String normalizedHist = historical.getNormalizedLabel();
+    // an empty label would be a substring of everything
+    if (normalizedNew.isEmpty() || normalizedHist == null || normalizedHist.isEmpty()) return false;
 
     if (normalizedNew.contains(normalizedHist) || normalizedHist.contains(normalizedNew))
       return true;

@@ -15,6 +15,7 @@ import org.apache.commons.io.FileUtils;
 import org.lolobored.bankstatements.model.Statement;
 import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.model.config.Bank;
+import org.lolobored.bankstatements.service.banktivity.BanktivityService;
 import org.lolobored.bankstatements.service.bitwarden.BitwardenService;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
@@ -43,6 +44,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class BankStatementsApplication implements ApplicationRunner {
 
   @Autowired private TransactionDeduplicationService transactionDeduplicationService;
+  @Autowired private BanktivityService banktivityService;
   @Autowired private MetroService metroService;
   @Autowired private AmexService amexService;
   @Autowired private CreditMutService creditMutService;
@@ -307,6 +309,13 @@ public class BankStatementsApplication implements ApplicationRunner {
           args.containsOption("history")
               ? new File(args.getOptionValues("history").get(0))
               : new File(outputDirectory.getAbsolutePath(), "tx-history");
+      banktivityService.configure(
+          args.containsOption("banktivity-cli")
+              ? args.getOptionValues("banktivity-cli").get(0)
+              : null,
+          args.containsOption("banktivity-vault")
+              ? args.getOptionValues("banktivity-vault").get(0)
+              : null);
       statements =
           transactionDeduplicationService.deduplicateAndUpdate(
               statements, historyDir, accountSettings);
