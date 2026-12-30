@@ -12,8 +12,8 @@ import org.lolobored.bankstatements.model.banktivity.TransactionTemplate;
 
 /**
  * Recognises the downloaded transactions of an {@link ImportPlan} that are occurrences of a
- * schedule in Banktivity: same amount and same payee. banktivity-cli gives neither the account's
- * name nor the date the schedule is next due, so those can't be checked.
+ * schedule in Banktivity: same amount, and same payee or both transfers. banktivity-cli gives
+ * neither the account's name nor the date the schedule is next due, so those can't be checked.
  */
 public final class ScheduleMatcher {
 
@@ -43,7 +43,11 @@ public final class ScheduleMatcher {
             List<ScheduledTransaction> matches =
                 latest.stream()
                     .filter(x -> x.amount().compareTo(item.transaction().getAmount()) == 0)
-                    .filter(x -> s.payee() != null && x.title().equalsIgnoreCase(s.payee().trim()))
+                    .filter(x ->
+                        (s.payee() != null && x.title().equalsIgnoreCase(s.payee().trim()))
+                            || (s.transfer()
+                                && isTransfer(
+                                    templateById.get(x.templateId()), categoryByUniqueId)))
                     .toList();
             if (matches.isEmpty()) {
               updated.add(item);
@@ -81,6 +85,12 @@ public final class ScheduleMatcher {
         .map(r -> r.stream().max(Comparator.comparingLong(ScheduledTransaction::id)).orElseThrow())
         .sorted(Comparator.comparingLong(ScheduledTransaction::id))
         .toList();
+  }
+
+  private static boolean isTransfer(TransactionTemplate template, Map<String, String> names) {
+    return template != null
+        && template.lineAccountIds().size() == 1
+        && !names.containsKey(template.lineAccountIds().get(0));
   }
 
   /** The template's category, or null for a split, a transfer or no category. */

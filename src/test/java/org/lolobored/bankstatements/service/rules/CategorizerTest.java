@@ -203,4 +203,38 @@ class CategorizerTest {
     assertThat(s.category()).isNull();
     assertThat(s.reviewReasons()).contains("no rule matches");
   }
+
+  @Test
+  void lineBreaksAreDroppedLikeBanktivitysImportDoes() {
+    ImportSuggestion s = categorizer().suggest("BILL\n PAYMENT INB");
+
+    assertThat(s.payee()).isEqualTo("transfer");
+  }
+
+  @Test
+  void samePartsInAnotherOrderUseTheRuleOfThePastLine() {
+    line("BILL PAYMENT via PayNow-ABC to SHOP 123", "transfer", "ocbc-card");
+
+    ImportSuggestion s = categorizer().suggest("BILL to SHOP 987via PayNow-ABC PAYMENT");
+
+    assertThat(s.payee()).isEqualTo("transfer");
+    assertThat(s.transferAccount()).isEqualTo("ocbc-card");
+    assertThat(s.source()).contains("same words as a past line");
+  }
+
+  @Test
+  void differentWordsDoNotUseAPastLine() {
+    line("BILL PAYMENT via PayNow-ABC to SHOP 123", "transfer", "ocbc-card");
+
+    ImportSuggestion s = categorizer().suggest("BILL to STORE 987via PayNow-ABC PAYMENT");
+
+    assertThat(s.reviewReasons()).contains("no rule matches");
+  }
+
+  @Test
+  void shortTextsAreNotMatchedByTheirLetters() {
+    line("GRAB 1", "grab", "Taxi");
+
+    assertThat(categorizer().suggest("BRAG 1").reviewReasons()).contains("no rule matches");
+  }
 }

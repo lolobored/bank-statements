@@ -112,4 +112,14 @@ class ScheduleMatcherTest {
 
     assertThat(plan.getScheduled().get(0).scheduleIds()).containsExactly(30L, 31L);
   }
+
+  @Test
+  void transfersMatchEvenWhenTheirPayeesDiffer() {
+    ImportSuggestion misspelt =
+        new ImportSuggestion("tranfer", null, "broker", true, "rule", List.of());
+
+    match("-1200", misspelt, schedule(30, 6, "-1200", 3, "transfer"));
+
+    assertThat(plan.getScheduled()).hasSize(1);
+  }
 }
