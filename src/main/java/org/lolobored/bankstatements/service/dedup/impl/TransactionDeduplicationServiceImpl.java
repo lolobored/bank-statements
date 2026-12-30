@@ -30,7 +30,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class TransactionDeduplicationServiceImpl implements TransactionDeduplicationService {
 
-  static final int DEFAULT_DATE_TOLERANCE = 5;
   static final double DEFAULT_SIMILARITY_THRESHOLD = 0.85;
 
   private final Logger logger = LoggerFactory.getLogger(TransactionDeduplicationServiceImpl.class);

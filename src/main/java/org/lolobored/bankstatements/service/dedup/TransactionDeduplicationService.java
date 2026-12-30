@@ -8,6 +8,9 @@ import org.lolobored.bankstatements.model.config.Account;
 
 public interface TransactionDeduplicationService {
 
+  /** Days a transaction's date may differ when the account doesn't set {@code dateTolerance}. */
+  int DEFAULT_DATE_TOLERANCE = 5;
+
   /**
    * Compares each statement's transactions against a persisted history, drops near-duplicates, and
    * updates the history with newly-seen transactions.

@@ -13,7 +13,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.IdentityHashMap;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 import org.apache.commons.io.FileUtils;
 import org.lolobored.bankstatements.model.Statement;
 import org.lolobored.bankstatements.model.Transaction;
@@ -26,6 +28,7 @@ import org.lolobored.bankstatements.service.bitwarden.BitwardenService;
 import org.lolobored.bankstatements.service.config.ConfigValidationService;
 import org.lolobored.bankstatements.service.dedup.DedupReport;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
+import org.lolobored.bankstatements.service.directimport.DirectImporter;
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
 import org.lolobored.bankstatements.service.ofx.OfxConversionService;
 import org.lolobored.bankstatements.service.rules.CategorizationService;
@@ -62,6 +65,7 @@ public class BankStatementsApplication implements ApplicationRunner {
   @Autowired private ConfigValidationService configValidationService;
   @Autowired private RulesReportService rulesReportService;
   @Autowired private CategorizationService categorizationService;
+  @Autowired private DirectImporter directImporter;
   @Autowired private MetroService metroService;
   @Autowired private AmexService amexService;
   @Autowired private CreditMutService creditMutService;
@@ -117,6 +121,21 @@ public class BankStatementsApplication implements ApplicationRunner {
   public void run(ApplicationArguments args) throws Exception {
     if (args.containsOption("rules-report")) {
       runRulesReport(args);
+      return;
+    }
+    if (args.containsOption("undo-import")) {
+      if (!args.containsOption("json") && !args.containsOption("import-backups")) {
+        logger.error("--undo-import needs --json or --import-backups to find the last import");
+        System.exit(-1);
+      }
+      banktivityService.configure(
+          args.containsOption("banktivity-cli")
+              ? args.getOptionValues("banktivity-cli").get(0)
+              : null,
+          args.containsOption("banktivity-vault")
+              ? args.getOptionValues("banktivity-vault").get(0)
+              : null);
+      directImporter.undoLast(importDirectory(args)).forEach(logger::info);
       return;
     }
     Path downloads = Files.createTempDirectory("statements");
@@ -350,26 +369,48 @@ public class BankStatementsApplication implements ApplicationRunner {
           args.containsOption("history")
               ? new File(args.getOptionValues("history").get(0))
               : new File(outputDirectory.getAbsolutePath(), "tx-history");
-      DedupReport dedupReport = args.containsOption("dedup-report") ? new DedupReport() : null;
+      boolean directImport = args.containsOption("direct-import");
+      // a direct import needs to know which accounts could be checked for duplicates
+      DedupReport dedupReport =
+          directImport || args.containsOption("dedup-report") ? new DedupReport() : null;
       statements =
           transactionDeduplicationService.deduplicateAndUpdate(
               statements, historyDir, accountSettings, dedupReport);
-      if (dedupReport != null) {
+      if (args.containsOption("dedup-report")) {
         File reportFile = new File(args.getOptionValues("dedup-report").get(0));
         if (reportFile.getParentFile() != null) reportFile.getParentFile().mkdirs();
         FileUtils.writeStringToFile(reportFile, dedupReport.toMarkdown(), Charset.defaultCharset());
         logger.info("Dedup report written to [{}]", reportFile.getAbsolutePath());
       }
 
-      if (args.containsOption("import-plan")) {
-        writeImportPlan(args, statements, accountSettings);
+      if (directImport || args.containsOption("import-plan")) {
+        ImportPlan plan =
+            importPlan(
+                args,
+                statements,
+                accountSettings,
+                directImport ? unreadableAccounts(dedupReport) : Set.of());
+        if (args.containsOption("import-plan")) {
+          File planFile = new File(args.getOptionValues("import-plan").get(0));
+          if (planFile.getParentFile() != null) planFile.getParentFile().mkdirs();
+          FileUtils.writeStringToFile(
+              planFile, plan.toMarkdown(!directImport), Charset.defaultCharset());
+          logger.info("Import plan written to [{}]", planFile.getAbsolutePath());
+        }
+        if (directImport) {
+          statements =
+              importDirectly(plan, statements, accountSettings, dedupReport, importDirectory(args));
+        }
       }
-
-      String ofxResult = ofxConversionService.convertStatementsToOfx(statements);
 
       outputDirectory.mkdirs();
       File resultFile = new File(outputDirectory.getAbsolutePath() + "/downloaded.ofx");
       if (resultFile.exists()) resultFile.delete();
+      if (directImport && statements.stream().allMatch(st -> st.getTransactions().isEmpty())) {
+        logger.info("Nothing left to import by hand: no OFX written");
+        return;
+      }
+      String ofxResult = ofxConversionService.convertStatementsToOfx(statements);
       FileUtils.writeStringToFile(resultFile, ofxResult, Charset.defaultCharset());
 
     } finally {
@@ -377,27 +418,102 @@ public class BankStatementsApplication implements ApplicationRunner {
     }
   }
 
+  /** Accounts whose duplicates couldn't be checked: importing directly could double them. */
+  private static Set<String> unreadableAccounts(DedupReport report) {
+    return report.getSections().stream()
+        .filter(s -> s.getMode() == DedupReport.Mode.BANKTIVITY_UNREADABLE)
+        .map(DedupReport.AccountSection::getAccountNumber)
+        .collect(Collectors.toSet());
+  }
+
+  /** Where a direct import copies the vault: next to the config unless set. */
+  private static Path importDirectory(ApplicationArguments args) {
+    if (args.containsOption("import-backups")) {
+      return Path.of(args.getOptionValues("import-backups").get(0)).toAbsolutePath();
+    }
+    return Path.of(args.getOptionValues("json").get(0))
+        .toAbsolutePath()
+        .resolveSibling("banktivity-imports");
+  }
+
+  /** Creates the plan's transactions in Banktivity, and returns what is left for the OFX. */
+  private List<Statement> importDirectly(
+      ImportPlan plan,
+      List<Statement> statements,
+      Map<String, Account> accountSettings,
+      DedupReport dedupReport,
+      Path directory) {
+    if (!plan.getErrors().isEmpty()) {
+      logger.error("Nothing was imported into Banktivity: everything new is in the OFX");
+      return statements;
+    }
+    Map<String, Integer> dateTolerance = new HashMap<>();
+    accountSettings.values().stream()
+        .filter(a -> a.getBanktivityAccount() != null)
+        .forEach(a ->
+            dateTolerance.put(
+                a.getBanktivityAccount(),
+                a.getDateTolerance() != null
+                    ? a.getDateTolerance()
+                    : TransactionDeduplicationService.DEFAULT_DATE_TOLERANCE));
+    Map<Transaction, String> warnings = new IdentityHashMap<>();
+    dedupReport.getSections().stream()
+        .flatMap(s -> s.getCreated().stream())
+        .filter(r -> r.warning() != null)
+        .forEach(r -> warnings.put(r.tx(), r.warning()));
+
+    DirectImporter.Result result =
+        directImporter.run(plan, dateTolerance, warnings, directory, LocalDate.now());
+    logger.info("Created in Banktivity, tagged {}: {}", ImportPlan.REVIEW_TAG, result.created());
+    if (result.alreadyThere() > 0) {
+      logger.info("Transfers already there from the other account: {}", result.alreadyThere());
+    }
+    if (result.waiting() > 0) {
+      logger.info("Recent transfers left for a later run: {}", result.waiting());
+    }
+    result.toCheck().forEach(c -> logger.info("To check: {}", c));
+    if (result.error() != null) {
+      logger.error("The import into Banktivity stopped: {}", result.error());
+      logger.error("What was not created is in the OFX");
+    }
+    List<Statement> left = new ArrayList<>();
+    for (Statement statement : statements) {
+      Statement rest = new Statement();
+      rest.setAccountNumber(statement.getAccountNumber());
+      rest.setCurrency(statement.getCurrency());
+      rest.setAccountType(statement.getAccountType());
+      statement.getTransactions().stream()
+          .filter(tx -> !result.isHandled(tx))
+          .forEach(rest::addTransaction);
+      if (!rest.getTransactions().isEmpty()) left.add(rest);
+    }
+    return left;
+  }
+
   /**
-   * Dry run of a direct import: for every account checked against Banktivity, the transactions left
-   * after duplicate detection with the payee and category they would get. Nothing is written to
-   * Banktivity; a failure only skips the plan.
+   * What a direct import creates: for every account checked against Banktivity, the transactions
+   * left after duplicate detection with the payee and category they get. Nothing is written to
+   * Banktivity here. If it can't be read, the plan only holds errors.
    */
-  private void writeImportPlan(
-      ApplicationArguments args, List<Statement> statements, Map<String, Account> accountSettings)
-      throws IOException {
+  private ImportPlan importPlan(
+      ApplicationArguments args,
+      List<Statement> statements,
+      Map<String, Account> accountSettings,
+      Set<String> excludedAccounts) {
     Map<Statement, String> banktivityAccountOf = new LinkedHashMap<>();
     for (Statement statement : statements) {
       Account account = accountSettings.get(statement.getAccountNumber());
       if (account != null
           && Boolean.TRUE.equals(account.getDedup())
           && account.getBanktivityAccount() != null
-          && !account.getBanktivityAccount().isBlank()) {
+          && !account.getBanktivityAccount().isBlank()
+          && !excludedAccounts.contains(statement.getAccountNumber())) {
         banktivityAccountOf.put(statement, account.getBanktivityAccount());
       }
     }
     ImportPlan plan = new ImportPlan();
     if (banktivityAccountOf.isEmpty()) {
-      logger.warn("--import-plan: no account sets banktivityAccount with dedup, nothing to plan");
+      logger.warn("No account to import: each needs banktivityAccount with dedup");
     } else {
       LocalDate since = rulesSince(args);
       try {
@@ -435,10 +551,7 @@ public class BankStatementsApplication implements ApplicationRunner {
         banktivityAccountOf.values().forEach(a -> plan.error(a, e.getMessage()));
       }
     }
-    File planFile = new File(args.getOptionValues("import-plan").get(0));
-    if (planFile.getParentFile() != null) planFile.getParentFile().mkdirs();
-    FileUtils.writeStringToFile(planFile, plan.toMarkdown(), Charset.defaultCharset());
-    logger.info("Import plan written to [{}]", planFile.getAbsolutePath());
+    return plan;
   }
 
   private static LocalDate rulesSince(ApplicationArguments args) {

@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.lolobored.bankstatements.model.BanktivityEntry;
+import org.lolobored.bankstatements.model.banktivity.NewTransaction;
 import org.lolobored.bankstatements.service.banktivity.BanktivityException;
 
 class BanktivityCliServiceImplTest {
@@ -203,5 +204,137 @@ class BanktivityCliServiceImplTest {
         .containsExactly(
             new org.lolobored.bankstatements.model.banktivity.ScheduledTransaction(
                 70, 11, new BigDecimal("-12.34"), 160, "software"));
+  }
+
+  private BanktivityCliServiceImpl recording(String output) {
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(command -> {
+          calls.add(command);
+          return output;
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+    return service;
+  }
+
+  @Test
+  void createsATransactionWithItsCategoryLine() {
+    long id =
+        recording("{\"id\":7}")
+            .create(
+                new NewTransaction(
+                    LocalDate.of(2026, 12, 20),
+                    "-shop",
+                    38L,
+                    List.of(
+                        new NewTransaction.Line("card", new BigDecimal("-12.30"), "A \"B\"\nC"))));
+
+    assertThat(id).isEqualTo(7);
+    // values may start with a dash, so each is given as --option=value
+    assertThat(calls.get(0))
+        .containsExactly(
+            "cli",
+            "transactions",
+            "create",
+            "--date=2026-12-20",
+            "--title=-shop",
+            "--transaction-type=withdrawal",
+            "--line-items=[{\"account_name\":\"card\",\"amount\":-12.30,"
+                + "\"memo\":\"A \\\"B\\\"\\nC\"},{\"account_id\":38,\"amount\":12.30}]",
+            "--vault",
+            "/tmp/Test.bank8",
+            "--format",
+            "compact");
+  }
+
+  @Test
+  void createsATransferWithoutACategoryLine() {
+    recording("{\"id\":7}")
+        .create(
+            new NewTransaction(
+                LocalDate.of(2026, 12, 20),
+                "transfer",
+                null,
+                List.of(
+                    new NewTransaction.Line("a", new BigDecimal("-5"), "OUT"),
+                    new NewTransaction.Line("b", new BigDecimal("5"), "IN"))));
+
+    assertThat(calls.get(0))
+        .contains(
+            "--transaction-type=transfer",
+            "--line-items=[{\"account_name\":\"a\",\"amount\":-5,\"memo\":\"OUT\"},"
+                + "{\"account_name\":\"b\",\"amount\":5,\"memo\":\"IN\"}]");
+  }
+
+  @Test
+  void creationWithoutAnIdIsAFailure() {
+    BanktivityCliServiceImpl service = recording("{}");
+
+    assertThatThrownBy(() ->
+            service.create(
+                new NewTransaction(
+                    LocalDate.of(2026, 12, 20),
+                    "a",
+                    null,
+                    List.of(new NewTransaction.Line("a", BigDecimal.ONE, "A")))))
+        .isInstanceOf(BanktivityException.class);
+  }
+
+  @Test
+  void findsAStoredTransaction() {
+    var found =
+        recording(
+                "{\"id\":7,\"date\":\"2026-12-20\",\"title\":\"shop\",\"lineItems\":[{\"accountName\":\"card\","
+                    + "\"accountAmount\":-12.3,\"memo\":\"A\"}]}")
+            .find(7);
+
+    assertThat(found).isPresent();
+    assertThat(found.get().lines())
+        .containsExactly(new NewTransaction.Line("card", new BigDecimal("-12.30"), "A"));
+  }
+
+  @Test
+  void deletedTransactionIsNotFound() {
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(command -> {
+          throw new IOException("exit code 66: Error: [not_found] Transaction not found: 7");
+        });
+
+    assertThat(service.find(7)).isEmpty();
+  }
+
+  @Test
+  void onlyCreatingTaggingAndDeletingMayWrite() {
+    for (String[] write :
+        new String[][] {
+          {"transactions", "create"}, {"transactions", "delete"}, {"tags", "bulk-tag"}
+        }) {
+      assertThat(BanktivityCliServiceImpl.isWrite(List.of("cli", write[0], write[1]))).isTrue();
+    }
+    assertThat(BanktivityCliServiceImpl.isWrite(List.of("cli", "transactions", "list"))).isFalse();
+    assertThat(
+            BanktivityCliServiceImpl.isWrite(
+                List.of("cli", "accounts", "list", "transactions", "create")))
+        .isFalse();
+  }
+
+  @Test
+  void failedWriteDoesNotRepeatTheTransactionInTheMessage() {
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(command -> {
+          throw new IOException(
+              "exit code 77: Error: [write_blocked] Banktivity is currently open.");
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+
+    assertThatThrownBy(() ->
+            service.create(
+                new NewTransaction(
+                    LocalDate.of(2026, 12, 20),
+                    "a",
+                    null,
+                    List.of(new NewTransaction.Line("a", BigDecimal.ONE, "SECRET")))))
+        .hasMessageContaining("transactions create")
+        .hasMessageContaining("Banktivity is currently open")
+        .hasMessageNotContaining("SECRET");
   }
 }
