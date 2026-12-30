@@ -680,6 +680,27 @@ class TransactionDeduplicationServiceImplTest {
     public void configure(String cliPath, String vaultPath) {}
 
     @Override
+    public List<org.lolobored.bankstatements.model.banktivity.BanktivityLine> lines(
+        String accountName, LocalDate from) {
+      return List.of();
+    }
+
+    @Override
+    public List<org.lolobored.bankstatements.model.banktivity.ImportRule> importRules() {
+      return List.of();
+    }
+
+    @Override
+    public List<org.lolobored.bankstatements.model.banktivity.TransactionTemplate> templates() {
+      return List.of();
+    }
+
+    @Override
+    public List<org.lolobored.bankstatements.model.banktivity.Category> categories() {
+      return List.of();
+    }
+
+    @Override
     public Set<String> accountNames() {
       return Set.of();
     }

@@ -299,6 +299,8 @@ java -jar bank-statements-<VERSION>.jar --json=<path/to/config.json> --output=<o
 | `--screenshots=<dir>` | Directory where error screenshots are saved on scraping failure. Defaults to `~/Downloads` |
 | `--history=<dir>` | Directory for the fuzzy-dedup history files. Defaults to `<output>/tx-history` |
 | `--banktivity-cli=<path>` | Path to `banktivity-cli`. Defaults to `~/.local/bin/banktivity-cli` if it exists, otherwise `banktivity-cli` on the `PATH` |
+| `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. See [Import rules report](#import-rules-report) |
+| `--rules-since=<yyyy-MM-dd>` | With `--rules-report`: analyse transactions from this date. Defaults to 6 months ago |
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
 | `--banktivity-vault=<path>` | Banktivity `.bank8` vault to read. Defaults to the CLI's own choice (`BANKTIVITY_FILE_PATH`, or the single Banktivity 10 vault) |
 
@@ -379,6 +381,25 @@ java -jar bank-statements-<VERSION>.jar --json=~/banks-test.json --output=/tmp/d
 ```
 
 Banktivity is only ever read, so a dry run never changes the vault.
+
+### Import rules report
+
+Banktivity's import rules (a pattern on the bank's description that applies a payee and category) are what make imports land with the right payee and category. `--rules-report=<file>` checks how well they work on your recent imports, and what to change so you edit fewer transactions by hand. It reads the accounts that set `banktivityAccount` in your config. Nothing is scraped and **nothing is changed in Banktivity**.
+
+```bash
+java -jar bank-statements-<VERSION>.jar --json=~/banks.json --rules-report=/tmp/rules-report.md
+```
+
+For each imported line since `--rules-since` (default: 6 months ago), it compares the rules that match the bank's description with the payee and category the transaction has now. The report has:
+
+- **A summary per account:** how often a rule set the final payee and category, set the payee but the category was changed, set a payee that was changed, or matched nothing.
+- **1. Rules whose default category is out of date:** the payee is right, but at least 60% of 3+ transactions were given another category. Changing the template's category would have saved those edits.
+- **2. Lines with no rule that could get one:** lines no rule matches that were always given the same payee and category, with a proposed pattern (the start their descriptions share, cut before the first digit). There's a warning if the pattern would also match lines with another payee.
+- **3. Rules whose payee is always renamed** (3+ times).
+- **4. Payees whose category varies:** no category reaches 60%, so a rule can't fix it (e.g. a taxi app used for work and personal trips).
+- **5. Other lines with no rule.**
+
+Reading the bank's description costs one banktivity-cli call per line, so six months of three accounts take about a minute.
 
 ### Examples
 

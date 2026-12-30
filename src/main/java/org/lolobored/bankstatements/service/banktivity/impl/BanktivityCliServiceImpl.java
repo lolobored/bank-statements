@@ -16,6 +16,10 @@ import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.lolobored.bankstatements.model.BanktivityEntry;
+import org.lolobored.bankstatements.model.banktivity.BanktivityLine;
+import org.lolobored.bankstatements.model.banktivity.Category;
+import org.lolobored.bankstatements.model.banktivity.ImportRule;
+import org.lolobored.bankstatements.model.banktivity.TransactionTemplate;
 import org.lolobored.bankstatements.service.banktivity.BanktivityException;
 import org.lolobored.bankstatements.service.banktivity.BanktivityService;
 import org.slf4j.Logger;
@@ -109,6 +113,75 @@ public class BanktivityCliServiceImpl implements BanktivityService {
         from,
         to);
     return entries;
+  }
+
+  @Override
+  public List<BanktivityLine> lines(String accountName, LocalDate from) {
+    JsonNode transactions =
+        call(
+            "transactions", "list", "--account-name", accountName, "--start-date", from.toString());
+    List<BanktivityLine> lines = new ArrayList<>();
+    for (JsonNode transaction : transactions) {
+      LocalDate date = LocalDate.parse(transaction.path("date").asText());
+      String title = transaction.path("title").asText("");
+      List<String> others = new ArrayList<>();
+      List<JsonNode> mine = new ArrayList<>();
+      for (JsonNode line : transaction.path("lineItems")) {
+        if (accountName.equals(line.path("accountName").asText())) mine.add(line);
+        else others.add(line.path("accountName").asText());
+      }
+      for (JsonNode line : mine) {
+        lines.add(
+            new BanktivityLine(
+                date,
+                normalizeAmount(line.path("accountAmount").decimalValue()),
+                title,
+                List.copyOf(others),
+                rawDetails(line.path("id").asText())));
+      }
+    }
+    logger.info("Banktivity account [{}]: {} lines since {}", accountName, lines.size(), from);
+    return lines;
+  }
+
+  @Override
+  public List<ImportRule> importRules() {
+    List<ImportRule> rules = new ArrayList<>();
+    for (JsonNode r : call("import-rules", "list")) {
+      rules.add(
+          new ImportRule(
+              r.path("id").asLong(),
+              r.path("pattern").asText(),
+              r.path("templateId").asLong(),
+              r.path("templateTitle").asText("")));
+    }
+    return rules;
+  }
+
+  @Override
+  public List<TransactionTemplate> templates() {
+    List<TransactionTemplate> templates = new ArrayList<>();
+    for (JsonNode t : call("templates", "list")) {
+      List<String> accountIds = new ArrayList<>();
+      for (JsonNode line : t.path("lineItems")) accountIds.add(line.path("accountId").asText());
+      templates.add(
+          new TransactionTemplate(t.path("id").asLong(), t.path("title").asText(""), accountIds));
+    }
+    return templates;
+  }
+
+  @Override
+  public List<Category> categories() {
+    List<Category> categories = new ArrayList<>();
+    for (JsonNode c : call("categories", "list")) {
+      categories.add(
+          new Category(
+              c.path("id").asLong(),
+              c.path("name").asText(),
+              c.path("fullName").asText(),
+              c.path("uniqueId").asText()));
+    }
+    return categories;
   }
 
   /** The bank's original description for a line item, or null for a manual entry. */

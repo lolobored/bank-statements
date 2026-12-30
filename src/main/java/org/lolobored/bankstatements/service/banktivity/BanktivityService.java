@@ -5,6 +5,10 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Set;
 import org.lolobored.bankstatements.model.BanktivityEntry;
+import org.lolobored.bankstatements.model.banktivity.BanktivityLine;
+import org.lolobored.bankstatements.model.banktivity.Category;
+import org.lolobored.bankstatements.model.banktivity.ImportRule;
+import org.lolobored.bankstatements.model.banktivity.TransactionTemplate;
 
 /** Read-only access to the transactions already in Banktivity. */
 public interface BanktivityService {
@@ -33,4 +37,16 @@ public interface BanktivityService {
    */
   List<BanktivityEntry> findEntries(
       String accountName, LocalDate from, LocalDate to, Set<BigDecimal> amountsOfInterest);
+
+  /**
+   * Returns every line of a Banktivity account dated on or after {@code from}, each with the bank's
+   * original description (one CLI call per line).
+   */
+  List<BanktivityLine> lines(String accountName, LocalDate from);
+
+  List<ImportRule> importRules();
+
+  List<TransactionTemplate> templates();
+
+  List<Category> categories();
 }

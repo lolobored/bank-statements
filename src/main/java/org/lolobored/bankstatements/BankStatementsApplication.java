@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,6 +25,7 @@ import org.lolobored.bankstatements.service.dedup.DedupReport;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
 import org.lolobored.bankstatements.service.ofx.OfxConversionService;
+import org.lolobored.bankstatements.service.rules.RulesReportService;
 import org.lolobored.bankstatements.service.scrapers.*;
 import org.lolobored.bankstatements.utils.ChromeUserAgent;
 import org.openqa.selenium.OutputType;
@@ -50,6 +52,7 @@ public class BankStatementsApplication implements ApplicationRunner {
   @Autowired private TransactionDeduplicationService transactionDeduplicationService;
   @Autowired private BanktivityService banktivityService;
   @Autowired private ConfigValidationService configValidationService;
+  @Autowired private RulesReportService rulesReportService;
   @Autowired private MetroService metroService;
   @Autowired private AmexService amexService;
   @Autowired private CreditMutService creditMutService;
@@ -103,6 +106,10 @@ public class BankStatementsApplication implements ApplicationRunner {
 
   @Override
   public void run(ApplicationArguments args) throws Exception {
+    if (args.containsOption("rules-report")) {
+      runRulesReport(args);
+      return;
+    }
     Path downloads = Files.createTempDirectory("statements");
     Map<String, String> accountReplacements = new HashMap<>();
     Map<String, String> accountCurrencies = new HashMap<>();
@@ -355,6 +362,56 @@ public class BankStatementsApplication implements ApplicationRunner {
     } finally {
       FileUtils.deleteDirectory(downloads.toFile());
     }
+  }
+
+  /**
+   * Read-only: compares Banktivity's import rules with what was kept on the imported transactions
+   * of every enabled account that sets banktivityAccount, and writes the suggestions. Nothing is
+   * scraped.
+   */
+  private void runRulesReport(ApplicationArguments args) throws IOException {
+    if (!args.containsOption("json")) {
+      logger.error("Option --json is mandatory: the accounts to analyse come from it");
+      System.exit(-1);
+    }
+    String jsonFilePath = args.getOptionValues("json").get(0);
+    List<Bank> banks =
+        configObjectMapper()
+            .readValue(Files.readString(Path.of(jsonFilePath)), new TypeReference<List<Bank>>() {});
+    List<String> accounts =
+        banks.stream()
+            .filter(Bank::isEnabled)
+            .filter(b -> b.getAccounts() != null)
+            .flatMap(b -> b.getAccounts().stream())
+            .map(Account::getBanktivityAccount)
+            .filter(a -> a != null && !a.isBlank())
+            .distinct()
+            .toList();
+    if (accounts.isEmpty()) {
+      logger.error(
+          "No enabled account in [{}] sets \"banktivityAccount\": nothing to analyse",
+          jsonFilePath);
+      System.exit(-1);
+    }
+    banktivityService.configure(
+        args.containsOption("banktivity-cli")
+            ? args.getOptionValues("banktivity-cli").get(0)
+            : null,
+        args.containsOption("banktivity-vault")
+            ? args.getOptionValues("banktivity-vault").get(0)
+            : null);
+    LocalDate since =
+        args.containsOption("rules-since")
+            ? LocalDate.parse(args.getOptionValues("rules-since").get(0))
+            : LocalDate.now().minusMonths(6);
+    logger.info("Analysing import rules on {} since {}", accounts, since);
+    File reportFile = new File(args.getOptionValues("rules-report").get(0));
+    if (reportFile.getParentFile() != null) reportFile.getParentFile().mkdirs();
+    FileUtils.writeStringToFile(
+        reportFile,
+        rulesReportService.build(accounts, since).toMarkdown(),
+        Charset.defaultCharset());
+    logger.info("Rules report written to [{}]", reportFile.getAbsolutePath());
   }
 
   /**
