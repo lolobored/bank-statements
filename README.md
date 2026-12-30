@@ -24,8 +24,8 @@ This became a necessity when Banktivity and its provider (Yodlee) decided to **n
 - **Java 17+** — any distribution works. [SDKMAN](https://sdkman.io) is recommended (a `.sdkmanrc` is provided); if installed, `download-ofx` automatically picks the latest Java version in SDKMAN. Otherwise it uses whatever `java` is on your `PATH`.
 - **Google Chrome** — default browser for scraping (Firefox and Safari also supported)
 - **[Bitwarden CLI](https://bitwarden.com/help/cli/)** (`bw`) — optional, required only if managing credentials via Bitwarden
-- **[GitHub CLI](https://cli.github.com)** (`gh`) — optional, required only for `download-ofx --update`
-- **[banktivity-cli](https://github.com/lolobored/banktivity-swift-mcp)** — reads and writes Banktivity's vault. It has to be this fork, as the original can't import transactions. Clone it and run `make install-fast` (needs Xcode), which installs it into `~/.local/bin`, where this app looks first
+- **[GitHub CLI](https://cli.github.com)** (`gh`) — needed by `download-ofx` to install and update the app and `banktivity-cli`
+- **[banktivity-cli](https://github.com/lolobored/banktivity-swift-mcp)** — reads and writes Banktivity's vault. It has to be this fork, as the original can't import transactions. `download-ofx` installs the latest build into `~/.local/bin` on every run. Without the script, take it from the fork's [releases](https://github.com/lolobored/banktivity-swift-mcp/releases)
 
 ## Configuration
 
@@ -228,6 +228,8 @@ The matching driver (chromedriver / geckodriver) is resolved automatically by Se
 ### Keeping up to date
 
 The script updates itself automatically on every run. If the [GitHub CLI](https://cli.github.com) (`gh`) is installed and authenticated, it checks for a newer jar on GitHub Releases, downloads it, removes the old one, and then proceeds with the run as normal. If `gh` is not available or there is no network, it silently skips the check and runs with whatever jar is already present.
+
+It updates `banktivity-cli` the same way, from the fork's releases, which follow the original project once its tests pass. A build that fails its checksum or doesn't run isn't installed, and the current one is kept.
 
 **Development builds:** to try a version that isn't released yet, copy its `bank-statements-<version>-SNAPSHOT.jar` (from `./gradlew bootJar`) next to the script. It is used instead of the newest release as long as its version is later. Once a release with that version or later is downloaded, the script uses the release and deletes the development build.
 

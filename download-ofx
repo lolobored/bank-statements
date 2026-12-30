@@ -51,6 +51,43 @@ if command -v gh &>/dev/null; then
   fi
 fi
 
+# Installs the latest banktivity-cli, and banktivity-mcp that comes with it. Whatever goes wrong
+# here (no network, no gh), the installed version is kept and the run goes on.
+CLI_REPO="lolobored/banktivity-swift-mcp"
+CLI_DIR="$HOME/.local/bin"
+CLI_ARCHIVE="banktivity-macos-universal.tar.gz"
+CLI_VERSION_FILE="$CLI_DIR/.banktivity-cli-version"
+
+install_cli() {
+  local tag="$1" dir="$2" b
+  gh release download "$tag" --repo "$CLI_REPO" --pattern "$CLI_ARCHIVE*" --dir "$dir" || return 1
+  (cd "$dir" && shasum -a 256 -c "$CLI_ARCHIVE.sha256" >/dev/null && tar xzf "$CLI_ARCHIVE") || return 1
+  # A build that doesn't run, or can't import, must not replace one that does
+  "$dir/banktivity-cli" transactions import --help 2>/dev/null | grep -q -- --file || return 1
+  mkdir -p "$CLI_DIR" || return 1
+  # Copied next to the old one, then renamed: overwriting a program in use makes macOS kill it
+  for b in banktivity-cli banktivity-mcp; do
+    cp "$dir/$b" "$CLI_DIR/$b.new" && mv -f "$CLI_DIR/$b.new" "$CLI_DIR/$b" || return 1
+  done
+  echo "$tag" > "$CLI_VERSION_FILE"
+}
+
+update_cli() {
+  local tag dir
+  command -v gh &>/dev/null || return 0
+  tag=$(gh release view --repo "$CLI_REPO" --json tagName -q .tagName 2>/dev/null || true)
+  [ -n "$tag" ] || return 0
+  if [ -x "$CLI_DIR/banktivity-cli" ] && [ "$(cat "$CLI_VERSION_FILE" 2>/dev/null)" = "$tag" ]; then
+    return 0
+  fi
+  echo "Updating banktivity-cli to $tag..."
+  dir=$(mktemp -d)
+  install_cli "$tag" "$dir" || echo "banktivity-cli could not be updated, keeping the installed one."
+  rm -rf "$dir"
+}
+
+update_cli
+
 # Use the newest release, unless a development build (-SNAPSHOT) of a later version is present.
 # A development build that a release has caught up with is removed.
 JAR=$(release_jars | tail -1)
