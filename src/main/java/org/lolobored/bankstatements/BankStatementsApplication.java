@@ -1,7 +1,9 @@
 package org.lolobored.bankstatements;
 
+import com.fasterxml.jackson.core.json.JsonReadFeature;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import java.io.File;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
@@ -17,6 +19,7 @@ import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.model.config.Bank;
 import org.lolobored.bankstatements.service.banktivity.BanktivityService;
 import org.lolobored.bankstatements.service.bitwarden.BitwardenService;
+import org.lolobored.bankstatements.service.config.ConfigValidationService;
 import org.lolobored.bankstatements.service.dedup.DedupReport;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
@@ -46,6 +49,7 @@ public class BankStatementsApplication implements ApplicationRunner {
 
   @Autowired private TransactionDeduplicationService transactionDeduplicationService;
   @Autowired private BanktivityService banktivityService;
+  @Autowired private ConfigValidationService configValidationService;
   @Autowired private MetroService metroService;
   @Autowired private AmexService amexService;
   @Autowired private CreditMutService creditMutService;
@@ -66,6 +70,8 @@ public class BankStatementsApplication implements ApplicationRunner {
   private static final String WESTPAC = "westpac";
   private static final String UOB = "uob";
   private static final String OCBC = "ocbc";
+  static final Set<String> SUPPORTED_BANKS =
+      Set.of(METRO, CREDIT_MUT, AMEX, REVOLUT, COMM_BANK, WESTPAC, UOB, OCBC);
 
   // Banks whose bot protection (OCBC: Akamai Bot Manager) answers headless/automated browsers
   // with an "Access Denied" page. With Chrome they run headless with the automation markers hidden
@@ -175,7 +181,7 @@ public class BankStatementsApplication implements ApplicationRunner {
     // Driver binaries are resolved by Selenium Manager on each driver creation, matching the
     // installed browser version (WebDriverManager cached a stale Chrome version after updates)
     try {
-      ObjectMapper objectMapper = new ObjectMapper();
+      ObjectMapper objectMapper = configObjectMapper();
       List<Bank> banks =
           objectMapper.readValue(
               Files.readString(Path.of(jsonFilePath)), new TypeReference<List<Bank>>() {});
@@ -195,6 +201,24 @@ public class BankStatementsApplication implements ApplicationRunner {
             settingsKey += "-" + account.getBanktivitySuffix();
           accountSettings.put(settingsKey, account);
         }
+      }
+
+      banktivityService.configure(
+          args.containsOption("banktivity-cli")
+              ? args.getOptionValues("banktivity-cli").get(0)
+              : null,
+          args.containsOption("banktivity-vault")
+              ? args.getOptionValues("banktivity-vault").get(0)
+              : null);
+      // Stop before any browser opens or MFA prompt is sent if the config can't work
+      List<String> configProblems = configValidationService.validate(banks, SUPPORTED_BANKS);
+      if (!configProblems.isEmpty()) {
+        logger.error("╔══════════════════════════════════════╗");
+        logger.error("║  CONFIGURATION PROBLEMS — NOT RUN    ║");
+        logger.error("╚══════════════════════════════════════╝");
+        logger.error("In [{}]:", new File(jsonFilePath).getAbsolutePath());
+        configProblems.forEach(p -> logger.error("  - {}", p));
+        System.exit(-1);
       }
 
       boolean anyBankUsesBitwarden =
@@ -310,13 +334,6 @@ public class BankStatementsApplication implements ApplicationRunner {
           args.containsOption("history")
               ? new File(args.getOptionValues("history").get(0))
               : new File(outputDirectory.getAbsolutePath(), "tx-history");
-      banktivityService.configure(
-          args.containsOption("banktivity-cli")
-              ? args.getOptionValues("banktivity-cli").get(0)
-              : null,
-          args.containsOption("banktivity-vault")
-              ? args.getOptionValues("banktivity-vault").get(0)
-              : null);
       DedupReport dedupReport = args.containsOption("dedup-report") ? new DedupReport() : null;
       statements =
           transactionDeduplicationService.deduplicateAndUpdate(
@@ -338,6 +355,16 @@ public class BankStatementsApplication implements ApplicationRunner {
     } finally {
       FileUtils.deleteDirectory(downloads.toFile());
     }
+  }
+
+  /**
+   * Reads banks.json allowing // and block comments and trailing commas, to comment out entries.
+   */
+  static ObjectMapper configObjectMapper() {
+    return JsonMapper.builder()
+        .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
+        .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
+        .build();
   }
 
   private BankGenericService resolveService(String bankName) {

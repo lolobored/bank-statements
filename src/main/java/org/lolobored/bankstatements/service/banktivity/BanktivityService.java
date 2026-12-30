@@ -18,6 +18,13 @@ public interface BanktivityService {
   void configure(String cliPath, String vaultPath);
 
   /**
+   * Returns the names of every account in the vault.
+   *
+   * @throws BanktivityException if the CLI cannot be run or reports an error
+   */
+  Set<String> accountNames();
+
+  /**
    * Returns the lines of a Banktivity account dated between {@code from} and {@code to}
    * (inclusive). The raw import description is fetched only for lines whose amount is in {@code
    * amountsOfInterest}, since that costs one CLI call per line.

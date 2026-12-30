@@ -631,6 +631,11 @@ class TransactionDeduplicationServiceImplTest {
     public void configure(String cliPath, String vaultPath) {}
 
     @Override
+    public Set<String> accountNames() {
+      return Set.of();
+    }
+
+    @Override
     public List<BanktivityEntry> findEntries(
         String accountName, LocalDate from, LocalDate to, Set<BigDecimal> amountsOfInterest) {
       this.accountName = accountName;

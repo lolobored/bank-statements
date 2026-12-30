@@ -12,6 +12,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.lolobored.bankstatements.model.BanktivityEntry;
@@ -59,6 +60,15 @@ public class BanktivityCliServiceImpl implements BanktivityService {
   public void configure(String cliPath, String vaultPath) {
     this.cliPath = cliPath != null && !cliPath.isBlank() ? cliPath : defaultCliPath();
     this.vaultPath = vaultPath != null && !vaultPath.isBlank() ? vaultPath : null;
+  }
+
+  @Override
+  public Set<String> accountNames() {
+    Set<String> names = new TreeSet<>();
+    for (JsonNode account : call("accounts", "list")) {
+      names.add(account.path("name").asText());
+    }
+    return names;
   }
 
   @Override

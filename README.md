@@ -107,6 +107,33 @@ Each bank has a hardcoded default currency. Override it per account with the `cu
 | OCBC | SGD | Applies to both debit and credit accounts |
 | Revolut | auto | Read from the CSV column header — no override needed |
 
+### Comments
+
+`banks.json` accepts `//` and `/* … */` comments and trailing commas, so an account or bank can be switched off by commenting it out:
+
+```json
+"accounts": [
+  { "accountId": "501-234567-001", "accountName": "360 Account", "type": "DEBIT" },
+  // Not used yet:
+  // { "accountId": "4000-0000-0000-5678", "accountName": "OCBC PREMIER VISA INFINITE CREDIT CARD", "type": "CREDIT" },
+]
+```
+
+For OCBC this also stops the account being scraped, since only listed accounts are opened.
+
+### Configuration check
+
+Before any browser opens or any MFA prompt is sent, the configuration of every **enabled** bank is checked. If anything is wrong, the run stops and lists every problem it found, for example:
+
+- an unknown bank `name`, a bank without `accounts`, or an account without `accountId`
+- OCBC accounts without `accountName` or `type`, or Revolut without `statementsDirectory`
+- a `type` other than `DEBIT`/`CREDIT`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
+- the same account listed twice
+- `banktivityAccount` set without `"dedup": true`
+- a `banktivityAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names), or Banktivity that can't be read when an account needs it
+
+Disabled banks (`"enabled": false`) aren't checked, so a half-configured bank can stay in the file.
+
 ## Bitwarden integration
 
 Credentials can optionally be stored in Bitwarden instead of the JSON config file. Set `bitwardenItemName` on a bank entry to the name of the corresponding item in your Bitwarden vault. The following fields are mapped:

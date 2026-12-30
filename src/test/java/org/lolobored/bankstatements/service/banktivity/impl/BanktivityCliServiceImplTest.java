@@ -114,6 +114,15 @@ class BanktivityCliServiceImplTest {
   }
 
   @Test
+  void listsAccountNames() {
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(command ->
+            "[{\"id\":93,\"name\":\"ocbc-savings\"},{\"id\":56,\"name\":\"ocbc-card\"}]");
+
+    assertThat(service.accountNames()).containsExactly("ocbc-card", "ocbc-savings");
+  }
+
+  @Test
   void cliFailureBecomesBanktivityException() {
     BanktivityCliServiceImpl service =
         new BanktivityCliServiceImpl(command -> {
