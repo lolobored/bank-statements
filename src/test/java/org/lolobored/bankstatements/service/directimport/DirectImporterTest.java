@@ -278,6 +278,25 @@ class DirectImporterTest {
   }
 
   @Test
+  void recentTransferWaitsWhenTheOtherBankFailed() {
+    // only one account was downloaded: created alone, this side could no longer be paired
+    ImportPlan oneBank = new ImportPlan();
+    oneBank.account(OCBC, "SGD");
+    oneBank.notDownloaded("uob-joint");
+    for (String other : new String[] {"uob-joint", null}) {
+      oneBank.add(
+          OCBC,
+          tx(29, "-250", "TO " + other),
+          new ImportSuggestion("transfer", null, other, true, "rule", List.of()));
+    }
+
+    DirectImporter.Result result = importer.run(oneBank, Map.of(OCBC, 5), warnings, imports, TODAY);
+
+    assertThat(vault.created).isEmpty();
+    assertThat(result.waiting()).isEqualTo(2);
+  }
+
+  @Test
   void sideAlreadyInBanktivityIsNotCreated() {
     Transaction late = tx(20, "500", "LATE");
     plan.addAlreadyThere(new ImportPlan.AlreadyThere(CARD, late, OCBC, TODAY));

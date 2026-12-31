@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.lolobored.bankstatements.model.Transaction;
 import org.lolobored.bankstatements.model.banktivity.Category;
@@ -275,11 +276,15 @@ public class DirectImporter {
     return e.getMessage().contains(BanktivityWriter.NOTHING_IMPORTED);
   }
 
-  /** A recent transfer between downloaded accounts: the other bank may only show it tomorrow. */
+  /**
+   * A recent transfer whose other side may still come: the other bank may only show it tomorrow, or
+   * failed in this run. Created alone, this side could no longer be paired.
+   */
   private static boolean mayStillBePaired(ImportPlan plan, ImportPlan.Item item, LocalDate today) {
-    if (!item.suggestion().transfer() || plan.getItemsByAccount().size() < 2) return false;
+    Set<String> accounts = plan.accountsToPairWith();
+    if (!item.suggestion().transfer() || accounts.size() < 2) return false;
     String other = item.suggestion().transferAccount();
-    if (other != null && !plan.getItemsByAccount().containsKey(other)) return false;
+    if (other != null && !accounts.contains(other)) return false;
     return !item.transaction().getDate().isBefore(today.minusDays(TransferPairer.MAX_DAYS_APART));
   }
 
