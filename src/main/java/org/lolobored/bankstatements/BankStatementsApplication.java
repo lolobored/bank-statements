@@ -375,6 +375,9 @@ public class BankStatementsApplication implements ApplicationRunner {
 
       ImportPlan plan =
           importPlan(args, statements, accountSettings, unreadableAccounts(dedupReport));
+      enabledAccounts(banks).stream()
+          .filter(a -> !plan.getItemsByAccount().containsKey(a))
+          .forEach(plan::notDownloaded);
       if (dryRun) {
         writeReport(args, "import-plan", plan.toMarkdown());
         logger.info("Dry run: nothing was written to Banktivity");
@@ -541,6 +544,18 @@ public class BankStatementsApplication implements ApplicationRunner {
     return plan;
   }
 
+  /** The Banktivity accounts of the enabled banks. */
+  static List<String> enabledAccounts(List<Bank> banks) {
+    return banks.stream()
+        .filter(Bank::isEnabled)
+        .filter(b -> b.getAccounts() != null)
+        .flatMap(b -> b.getAccounts().stream())
+        .map(Account::getBanktivityAccount)
+        .filter(a -> a != null && !a.isBlank())
+        .distinct()
+        .toList();
+  }
+
   private static LocalDate rulesSince(ApplicationArguments args) {
     return args.containsOption("rules-since")
         ? LocalDate.parse(args.getOptionValues("rules-since").get(0))
@@ -561,15 +576,7 @@ public class BankStatementsApplication implements ApplicationRunner {
     List<Bank> banks =
         configObjectMapper()
             .readValue(Files.readString(Path.of(jsonFilePath)), new TypeReference<List<Bank>>() {});
-    List<String> accounts =
-        banks.stream()
-            .filter(Bank::isEnabled)
-            .filter(b -> b.getAccounts() != null)
-            .flatMap(b -> b.getAccounts().stream())
-            .map(Account::getBanktivityAccount)
-            .filter(a -> a != null && !a.isBlank())
-            .distinct()
-            .toList();
+    List<String> accounts = enabledAccounts(banks);
     if (accounts.isEmpty()) {
       logger.error(
           "No enabled account in [{}] sets \"banktivityAccount\": nothing to analyse",

@@ -158,4 +158,22 @@ class BankStatementsApplicationTest {
     assertThat(found).hasSize(1);
     assertThat(found.keySet().iterator().next()).isSameAs(suspect);
   }
+
+  @Test
+  void enabledAccountsLeavesOutDisabledBanksAndUnmappedAccounts() throws Exception {
+    String json =
+        """
+        [{"name": "ocbc", "accounts": [{"accountId": "1", "banktivityAccount": "savings"},
+                                       {"accountId": "2"}]},
+         {"name": "uob", "accounts": [{"accountId": "3", "banktivityAccount": "joint"}]},
+         {"name": "amex", "enabled": false,
+          "accounts": [{"accountId": "4", "banktivityAccount": "card"}]}]
+        """;
+    List<Bank> banks =
+        BankStatementsApplication.configObjectMapper()
+            .readValue(json, new TypeReference<List<Bank>>() {});
+
+    assertThat(BankStatementsApplication.enabledAccounts(banks))
+        .containsExactly("savings", "joint");
+  }
 }

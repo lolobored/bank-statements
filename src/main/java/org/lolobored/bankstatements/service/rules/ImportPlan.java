@@ -5,9 +5,11 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.lolobored.bankstatements.model.Transaction;
 
@@ -39,6 +41,7 @@ public class ImportPlan {
   private final List<AlreadyThere> alreadyThere = new ArrayList<>();
   private final Map<String, List<Item>> itemsByAccount = new LinkedHashMap<>();
   private final Map<String, String> errors = new LinkedHashMap<>();
+  private final Set<String> notDownloaded = new HashSet<>();
 
   public void add(String banktivityAccount, Transaction tx, ImportSuggestion suggestion) {
     itemsByAccount
@@ -49,6 +52,18 @@ public class ImportPlan {
   public void account(String banktivityAccount, String currency) {
     currencyByAccount.put(banktivityAccount, currency);
     itemsByAccount.computeIfAbsent(banktivityAccount, a -> new ArrayList<>());
+  }
+
+  /** An account of an enabled bank that this run has nothing for, such as when its bank failed. */
+  public void notDownloaded(String banktivityAccount) {
+    notDownloaded.add(banktivityAccount);
+  }
+
+  /** The accounts a later run can bring the other side of a transfer from. */
+  public Set<String> accountsToPairWith() {
+    Set<String> accounts = new HashSet<>(itemsByAccount.keySet());
+    accounts.addAll(notDownloaded);
+    return accounts;
   }
 
   public void error(String banktivityAccount, String error) {
