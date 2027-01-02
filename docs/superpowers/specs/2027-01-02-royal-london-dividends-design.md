@@ -13,7 +13,7 @@ A run creates these dividends in the policy's `banktivityAccount`, stored like t
 Not included:
 
 - **Switches** from one fund to another. They are exceptional, and the user enters them by hand.
-- **Contributions and transfers into the policy.** None was seen.
+- **Contributions and transfers into the policy.** The site has a type `Transfer SP`, which wasn't seen in the last 60 days. It's listed to check by hand, like any unknown type.
 
 ## Approaches
 
@@ -36,7 +36,7 @@ Not included:
 
 ## Reading the tab
 
-After the prices, in the same login, the *Transactions* tab is opened. *Date from* is set to 60 days ago, as the dates the site proposes may start later than the last dividends. `--only=prices` doesn't open it, and `--only=transactions` opens the site for policies with a `banktivityAccount`.
+After the prices, in the same login, the *Transactions* tab is opened. *Date from* is set to 60 days ago, as the site proposes 1 April, which hides the last dividends at the beginning of April. `--only=prices` doesn't open it, and `--only=transactions` opens the site for policies with a `banktivityAccount`.
 
 | Column | Example |
 |---|---|
@@ -86,4 +86,21 @@ The title is `Dividend <symbol>`, and the import record has Royal London's name 
 ## Checks before the release
 
 - Import and undo on a copy of the vault, compared with an entry made by hand.
-- A dry run on the real site: only a screenshot of the tab was seen, so its HTML, its date field and its *Refresh* button are still unknown. Every dividend of the last 60 days should be recognised as already there.
+- A dry run on the real site. Every dividend of the last 60 days should be recognised as already there.
+
+## The tab's HTML
+
+Seen on the real site in January 2027, in `frameBody`, where the *Investments* tab is read already:
+
+| What | Where |
+|---|---|
+| Tab | `td#MemDetsTabHeader4`, whose text is `Transactions` |
+| Its content | `#MemDetsTabPage4` |
+| Date from, to | `input[name=txtFrmDate]`, `input[name=txtToDate]`, as `dd/MM/yyyy`. Setting the value is enough |
+| Refresh | `button#refbtn2` |
+| Titles | `th` cells of a table of their own: Date, Fund, Type, Amount (£), Price (p), Units |
+| Rows | `#DIVTRN tr` with 7 `td` cells: date, fund, info icon, type, amount, price, units |
+| While loading | `#DIVTRN` has no row, and the tab shows "Please wait" |
+| No row | "No transaction information found for the selected criteria" |
+
+Opening the tab and each refresh took under a second. All rows are on one page.

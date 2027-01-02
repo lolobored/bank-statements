@@ -27,7 +27,7 @@
 
 1. `Regular` and `Transfer` rows of the same day and fund, one of them already in Banktivity: only the other is created (Task 4).
 2. A fund left after a switch, whose name is no longer on the *Investments* tab: its rows are still understood, and it causes no price problem (Tasks 2 and 3).
-3. The tab still shows the rows of the previous dates when it is read after *Refresh*: reading them is harmless, as older rows are ignored, but a tab that is still empty isn't taken for one without rows (Task 3).
+3. The tab is still loading when it is read: that isn't taken for a tab without rows, and the rows from before *Refresh* aren't taken for the new ones (Task 3).
 4. A bank credit whose text has a Royal London policy number: it isn't held as a Great Eastern dividend credit is (Task 5).
 5. `--undo-import` of an import made by an earlier version, whose `created.jsonl` lacks the new field (Task 4).
 
@@ -144,12 +144,12 @@ boolean KnownSite.hasPolicies();                     // GREAT_EASTERN and ROYAL_
 - Produces: `RoyalLondonFundPage.readTransactions(LocalDate from): List<RoyalLondonTransactionRow>`. The `transactions` argument of `PolicyPrices.read` becomes `Function<Account, PolicyTransactions>`, null at a site without any, so that each site brings its own table.
 
 - [ ] **Step 1: Write the failing tests**
-  - Page: a row's six texts are returned. Titles without rows give an empty list after the wait, with a warning. No table throws, with `Transactions` in the message. The start date is typed as `dd/MM/yyyy` before *Refresh* is clicked.
+  - Page: a row's six texts are returned. The site's message that there are none gives an empty list. A tab that never finishes loading, or has other titles, throws, with `Transactions` in the message. The start date is typed as `dd/MM/yyyy` before *Refresh* is clicked.
   - A date field or *Refresh* button that can't be found: the rows shown are still read, with a warning.
   - `PolicyPrices`: a Royal London policy with a `banktivityAccount` returns trades. Without one, or with `--only=prices`, the tab isn't opened. When the tab fails, the prices are kept with one problem. The next policy is read from the list again.
 - [ ] **Step 2: Run them.** `./gradlew test --tests '*sites*'`. Expected: FAIL.
-- [ ] **Step 3: Implement.** Only screenshots were seen, so nothing relies on an id. Stay in `frameBody`. The tab is the element whose own text is `Transactions`, whatever its case, among those whose id starts with `MemDetsTabHeader`, otherwise among all. The table is the one with a header row that has `date`, `fund`, `type`, `amount`, `price` and `units` in cells of their own, compared without spaces and case. Columns are found by title, as the info icon has a cell without one. `Date from` is the first text input after that label, and *Refresh* the button, input or link with that text or value. Wait for a row or the end of the wait, as the Great Eastern page does, and leave the frame at the end as `extractFunds` does.
-- [ ] **Step 4: Check the scripts in a real Chrome** on invented pages in the scratchpad: headers in `th` or `td`, the icon column with and without a cell, rows in another table than the titles, a layout table around, no row, no table.
+- [ ] **Step 3: Implement** with the elements in the spec's *The tab's HTML*. Click the tab, and wait until "Please wait" is gone. Set `txtFrmDate` and click `refbtn2` in one script that also empties `#DIVTRN`, so that the rows read next are those of the new date. Wait for a row or the "No transaction information found" message. The six titles are checked in the order above before the rows are read by position, and a row without exactly 7 cells is skipped only when it has a single cell. Leave the frame at the end as `extractFunds` does.
+- [ ] **Step 4: Check the scripts in a real Chrome** on an invented page in the scratchpad with this structure: rows, the message instead of rows, still loading, titles in another order, no such tab.
 - [ ] **Step 5: Run** `./gradlew test --tests '*sites*'`. Expected: PASS.
 - [ ] **Step 6: Commit.** `Read the transactions of Royal London policies`
 
