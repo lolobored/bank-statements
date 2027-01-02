@@ -1,6 +1,7 @@
 package org.lolobored.banktivitysync.service.investment;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.Map;
 import org.lolobored.banktivitysync.model.Statement;
@@ -71,7 +72,7 @@ public class InvestmentPlanner {
       String note =
           trade
               + ": Banktivity has "
-              + entry.units().abs().toPlainString()
+              + shown(entry.units())
               + " units for "
               + entry.amount().abs().toPlainString()
               + " on "
@@ -82,6 +83,11 @@ public class InvestmentPlanner {
     for (PolicyTrade trade : comparison.missing()) {
       add(plan, trade.banktivityAccount(), toTransaction(entry(trade)), null);
     }
+  }
+
+  /** Without the error of a binary float, such as 39.999999999999998. */
+  private static String shown(BigDecimal units) {
+    return units.abs().setScale(6, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
   }
 
   private static InvestmentEntry entry(PolicyTrade t) {

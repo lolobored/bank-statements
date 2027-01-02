@@ -281,6 +281,16 @@ class InvestmentPlannerTest {
   }
 
   @Test
+  void theNoteShowsUnitsWithoutTheErrorOfTheirStorage() {
+    compared(List.of(fee()), existing(0, "-39.999999999999998", "50.01"));
+
+    assertThat(plan.getNotes().get(TO_CHECK))
+        .singleElement()
+        .asString()
+        .endsWith("Banktivity has 40 units for 50.01 on " + DAY);
+  }
+
+  @Test
   void aBonusOfTheSameDayDoesNotHideThePremium() {
     compared(List.of(purchase()), existing(0, "480", "-600"));
 
