@@ -20,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.lolobored.banktivitysync.service.dividends.DividendRow;
+import org.lolobored.banktivitysync.service.investment.policy.FundTransactionRow;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
@@ -209,5 +210,41 @@ class FundPagesTest {
     assertThatThrownBy(() -> greatEasternDividendsOf(new Object[] {null}))
         .isInstanceOf(RuntimeException.class)
         .hasMessageContaining("Dividend/Coupon Information");
+  }
+
+  private List<FundTransactionRow> greatEasternTransactionsOf(Object... scriptResults) {
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenReturn(scriptResults[0], Arrays.copyOfRange(scriptResults, 1, scriptResults.length));
+    return new GreatEasternFundPage(driver, 1, "https://example.test/dashboard")
+        .readFundTransactions();
+  }
+
+  @Test
+  void greatEasternFundTransactions() {
+    Map<String, String> row =
+        Map.of(
+            "typeAndFund", "1-Policy Fee--Fund A",
+            "date", "14 Dec 2026",
+            "priceAndUnits", "1.250 SGD40.00",
+            "amount", "50.00 SGD");
+
+    assertThat(greatEasternTransactionsOf(null, List.of(), List.of(row)))
+        .containsExactly(
+            new FundTransactionRow(
+                "1-Policy Fee--Fund A", "14 Dec 2026", "1.250 SGD40.00", "50.00 SGD"));
+  }
+
+  @Test
+  void greatEasternTableWithoutFundTransactions(CapturedOutput output) {
+    assertThat(greatEasternTransactionsOf(List.of())).isEmpty();
+
+    assertThat(output).contains("WARN", "no fund transaction after 1 seconds");
+  }
+
+  @Test
+  void greatEasternPageWithoutTheFundTransactions() {
+    assertThatThrownBy(() -> greatEasternTransactionsOf(new Object[] {null}))
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("Fund Transaction Records");
   }
 }

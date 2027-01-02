@@ -5,12 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.sites.SiteRunner.Outcome;
 import org.lolobored.banktivitysync.service.sites.SiteRunner.Task;
@@ -113,6 +115,40 @@ class SiteRunnerTest {
             false);
 
     assertThat(outcome.dividends()).containsExactly(first, second);
+  }
+
+  @Test
+  void theFundTransactionsOfAllSitesAreKept() throws Exception {
+    PolicyTrade first = trade("1");
+    PolicyTrade second = trade("2");
+
+    Outcome outcome =
+        SiteRunner.run(
+            List.of(
+                task("a", transactions(List.of(first), Map.of("Policy", List.of("one")))),
+                task("b", transactions(List.of(second), Map.of("Policy", List.of("two"))))),
+            false);
+
+    assertThat(outcome.trades()).containsExactly(first, second);
+    assertThat(outcome.toCheck()).containsExactly(Map.entry("Policy", List.of("one", "two")));
+  }
+
+  private static SiteResult transactions(
+      List<PolicyTrade> trades, Map<String, List<String>> toCheck) {
+    return new SiteResult(List.of(), List.of(), List.of(), trades, toCheck, List.of());
+  }
+
+  private static PolicyTrade trade(String amount) {
+    return new PolicyTrade(
+        "Policy",
+        PolicyTrade.Kind.FEE,
+        "Policy Fee",
+        "EXIN",
+        LocalDate.of(2026, 12, 14),
+        new BigDecimal(amount),
+        BigDecimal.ONE,
+        new BigDecimal(amount),
+        5);
   }
 
   private static PolicyDividend dividend(String amount) {

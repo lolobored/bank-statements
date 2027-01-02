@@ -44,6 +44,6 @@ public class RoyalLondonService implements SiteService {
     RoyalLondonFundPage fundPage =
         new RoyalLondonFundPage(driver, site.getWaitTime(), driver.getCurrentUrl());
     return PolicyPrices.read(
-        site, wanted, fundPage::readFunds, null, driver, openBrowsers, arguments);
+        site, wanted, fundPage::readFunds, null, null, driver, openBrowsers, arguments);
   }
 }

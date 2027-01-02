@@ -49,6 +49,7 @@ public class GreatEasternService implements SiteService {
         wanted,
         fundPage::readFunds,
         fundPage::readDividends,
+        fundPage::readFundTransactions,
         driver,
         openBrowsers,
         arguments);
