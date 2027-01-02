@@ -492,6 +492,8 @@ java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
 | `--banktivity-vault=<path>` | Banktivity `.bank8` vault to use. Defaults to `BANKTIVITY_FILE_PATH`, or else the single Banktivity 10 vault. With several vaults, it has to be set |
 
+Any other option or argument, such as a mistyped one, ends the run before anything is done. A value always follows an `=`, without a space.
+
 If none of the date options are provided, all available transactions are downloaded.
 
 See [Summary and exit code](#summary-and-exit-code) for how a run ends.

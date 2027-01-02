@@ -109,7 +109,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
   @Override
   public void run(ApplicationArguments args) throws Exception {
-    Optional<String> refusal = refusedOptions(args);
+    Optional<String> refusal =
+        Options.problem(List.of(args.getSourceArgs())).or(() -> refusedOptions(args));
     if (refusal.isPresent()) {
       logger.error("Nothing was done: {}", refusal.get());
       exit(1);

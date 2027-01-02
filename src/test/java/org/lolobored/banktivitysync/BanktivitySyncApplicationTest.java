@@ -617,7 +617,6 @@ class BanktivitySyncApplicationTest {
         "--undo-import --import-plan",
         "--undo-import --only=prices",
         "--undo-import --only",
-        "--undo-import --only prices",
         "--undo-import --rules-report=rules.md",
         "--rules-report=rules.md --only=transactions",
         "--rules-report=rules.md --only=price"
@@ -647,6 +646,27 @@ class BanktivitySyncApplicationTest {
 
     assertThat(output)
         .contains("--dry-run is an option of the banktivity-sync script", "--import-plan=<file>");
+    verifyNoInteractions(banktivity, writer, bitwarden, openBrowsers);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "--dry-runn",
+        "--undo-import --dry-runn",
+        "--dry-runn --undo-import",
+        "--rules-report=rules.md --dry-runn",
+        "-dry-run",
+        "--undo-import -dry-run",
+        "--undo-import prices",
+        "--undo-import --only prices"
+      })
+  void anythingButAKnownOptionEndsTheRun(String options, CapturedOutput output) {
+    failOnAnyImporterCall();
+
+    assertThatThrownBy(() -> run(UOB_AND_YAHOO, options.split(" "))).hasMessage("exit code 1");
+
+    assertThat(output).contains("Nothing was done", "The options are");
     verifyNoInteractions(banktivity, writer, bitwarden, openBrowsers);
   }
 
