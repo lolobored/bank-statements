@@ -321,7 +321,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
             : null);
   }
 
-  /** Transactions before this date are left out. */
+  /** Transactions before this date are left out. {@link Options} has checked the values. */
   private LocalDate startingDate(ApplicationArguments args) {
     LocalDate startingDate = LocalDate.parse("1970-01-01");
     if (args.containsOption("monthly")) {
@@ -338,27 +338,15 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       if (comparableDate.isAfter(startingDate)) startingDate = comparableDate;
     }
     if (args.containsOption("date")) {
-      logger.info("Initial date [" + args.getOptionValues("date").get(0) + "]");
-      try {
-        LocalDate comparableDate = LocalDate.parse(args.getOptionValues("date").get(0));
-        if (comparableDate.isAfter(startingDate)) startingDate = comparableDate;
-      } catch (Exception err) {
-        logger.error("Date parameter is supposed to be using the format yyyy-MM-dd");
-        exit(1);
-      }
+      LocalDate comparableDate = LocalDate.parse(args.getOptionValues("date").get(0));
+      if (comparableDate.isAfter(startingDate)) startingDate = comparableDate;
     }
     return startingDate;
   }
 
-  private static Browser browser(ApplicationArguments args) throws Exception {
-    if (args.getOptionValues("browser") == null) return Browser.CHROME;
-    String name = args.getOptionValues("browser").get(0).toLowerCase().trim();
-    return switch (name) {
-      case "firefox" -> Browser.FIREFOX;
-      case "safari" -> Browser.SAFARI;
-      case "chrome", "" -> Browser.CHROME;
-      default -> throw new Exception(name + " is not part of the supported browser");
-    };
+  private static Browser browser(ApplicationArguments args) {
+    if (!args.containsOption("browser")) return Browser.CHROME;
+    return Browser.named(args.getOptionValues("browser").get(0)).orElseThrow();
   }
 
   private void setUpOneTimePasswords(ApplicationArguments args) {

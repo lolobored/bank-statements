@@ -675,7 +675,11 @@ class BanktivitySyncApplicationTest {
         "--json",
         "--logging.file.name=run.log",
         "--spring.config.location=elsewhere",
-        "--=hunter2"
+        "--=hunter2",
+        "--browser=hunter2",
+        "--days=hunter2",
+        "--date=hunter2",
+        "--json=a.json --json=hunter2"
       })
   void aRefusedArgumentEndsTheProgramBeforeSpringStarts(String options, CapturedOutput output) {
     int code =

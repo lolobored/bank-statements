@@ -1,9 +1,11 @@
 package org.lolobored.banktivitysync.service.browser;
 
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.openqa.selenium.PageLoadStrategy;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.chrome.ChromeDriver;
@@ -24,7 +26,14 @@ public class BrowserFactory {
   public enum Browser {
     CHROME,
     FIREFOX,
-    SAFARI
+    SAFARI;
+
+    /** The browser an option names, in any case. */
+    public static Optional<Browser> named(String name) {
+      return Arrays.stream(values())
+          .filter(b -> b.name().equalsIgnoreCase(name.trim()))
+          .findFirst();
+    }
   }
 
   private final Browser browser;

@@ -372,7 +372,7 @@ chmod +x banktivity-sync
 cp /path/to/your/banktivity-sync.json ~/banktivity/banktivity-sync.json
 ```
 
-The script expects `banktivity-sync.json` and the jar to live alongside it.
+The script expects `banktivity-sync.json` and the jar to live alongside it. To use another configuration, give it with `--json=<path>`.
 
 ### Daily usage
 
@@ -532,7 +532,7 @@ java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
 | `--banktivity-vault=<path>` | Banktivity `.bank8` vault to use. Defaults to `BANKTIVITY_FILE_PATH`, or else the single Banktivity 10 vault. With several vaults, it has to be set |
 
-Any other option or argument, such as a mistyped one, ends the run before anything is done. A value always follows an `=`, without a space. An option shown here without a value is refused with one, such as `--undo-import=false`, and one that needs a value is refused without it.
+Any other option or argument, such as a mistyped one, ends the run before anything is done. A value always follows an `=`, without a space. An option shown here without a value is refused with one, such as `--undo-import=false`, and one that needs a value is refused without it. So are an option given twice, and a `--browser`, `--days` or `--date` that isn't a browser, a number of days or a date. The script's `--dry-run` sets `--import-plan` and `--dedup-report`, so neither can be added to it.
 
 If none of the date options are provided, all available transactions are downloaded.
 

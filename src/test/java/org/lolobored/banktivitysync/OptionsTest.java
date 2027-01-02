@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.MatchResult;
@@ -18,12 +19,17 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class OptionsTest {
 
+  /** A good value of each option that doesn't take just any. */
+  private static final Map<String, String> CHECKED =
+      Map.of("browser", "Firefox", "date", "2027-01-31", "days", "30");
+
   @Test
   void everyKnownOptionIsAcceptedAsItIsMeant() {
     assertThat(Options.KNOWN).containsKeys("json", "headed");
     Options.KNOWN.forEach((option, value) -> {
       if (option.equals("dry-run")) return;
-      String written = "--" + option + (value.isEmpty() ? "" : "=a folder/with = signs");
+      String given = CHECKED.getOrDefault(option, "a folder/with = signs");
+      String written = "--" + option + (value.isEmpty() ? "" : "=" + given);
       assertThat(problem(written)).as(option).isEmpty();
     });
     assertThat(problem()).isEmpty();
@@ -52,6 +58,37 @@ class OptionsTest {
       }
     });
     assertThat(problem("--only")).contains("--only=prices or --only=transactions");
+  }
+
+  @Test
+  void anOptionGivenTwiceIsRefused() {
+    for (String again : List.of("--json=hunter2", "--json=test.json")) {
+      assertThat(problem("--json=test.json", "--headed", again))
+          .startsWith("--json is given more than once")
+          .doesNotContain("hunter2", "test.json");
+    }
+    assertThat(problem("--otp-messages", "--otp-messages"))
+        .startsWith("--otp-messages is given more than once");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"chrome", "SAFARI", " firefox "})
+  void everyBrowserIsAccepted(String name) {
+    assertThat(problem("--browser=" + name)).isEmpty();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "--browser=opera, '--browser has to be chrome, firefox or safari'",
+    "--days=ten, '--days has to be a whole number of days, such as --days=30'",
+    "--days=-3, '--days has to be a whole number of days, such as --days=30'",
+    "--days=1.5, '--days has to be a whole number of days, such as --days=30'",
+    "--days=99999999999, '--days has to be a whole number of days, such as --days=30'",
+    "--date=01/02/2027, '--date has to be a real date: --date=<yyyy-MM-dd>'",
+    "--date=2027-02-30, '--date has to be a real date: --date=<yyyy-MM-dd>'"
+  })
+  void aWrongValueIsRefusedInOneSentence(String option, String sentence) {
+    assertThat(problem(option)).isEqualTo(sentence);
   }
 
   @Test
@@ -113,7 +150,10 @@ class OptionsTest {
         "--json:hunter2",
         "--headed=hunter2",
         "--headed hunter2",
-        "--dry-run=hunter2"
+        "--dry-run=hunter2",
+        "--browser=hunter2",
+        "--days=hunter2",
+        "--date=hunter2"
       })
   void aValueIsNeverShown(String commandLine) {
     assertThat(problem(commandLine.split(" "))).isNotEmpty().doesNotContain("hunter2");

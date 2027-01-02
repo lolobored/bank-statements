@@ -177,7 +177,13 @@ esac
 # which refuses the ones it doesn't know.
 REPORTS="$HOME/Downloads"
 ARGS=()
+OWN_JSON=
+OWN_OTP=
 for arg in "$@"; do
+  case "$arg" in
+    --json|--json=*) OWN_JSON=1 ;;
+    --otp-messages|--otp-messages=*) OWN_OTP=1 ;;
+  esac
   if [ "$arg" = "--dry-run" ]; then
     ARGS+=("--dedup-report=$REPORTS/dedup-report.md" "--import-plan=$REPORTS/import-plan.md")
   else
@@ -185,6 +191,10 @@ for arg in "$@"; do
   fi
 done
 
-echo "Running $(basename "$JAR")"
+# What the script adds unless it was given, as the jar refuses an option given twice.
 # --otp-messages: read SMS OTP codes from the Messages app (falls back to the terminal)
-java -jar "$JAR" --json="$JSON" --otp-messages "${ARGS[@]}"
+if [ -z "$OWN_JSON" ]; then ARGS+=("--json=$JSON"); fi
+if [ -z "$OWN_OTP" ]; then ARGS+=("--otp-messages"); fi
+
+echo "Running $(basename "$JAR")"
+java -jar "$JAR" "${ARGS[@]}"

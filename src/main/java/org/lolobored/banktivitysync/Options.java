@@ -1,14 +1,20 @@
 package org.lolobored.banktivitysync;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.commons.text.similarity.LevenshteinDistance;
+import org.lolobored.banktivitysync.service.browser.BrowserFactory.Browser;
 
 /**
  * The options of the command line. Any other argument is refused, as a mistyped --dry-run would
@@ -50,6 +56,27 @@ final class Options {
 
   private static final Pattern DASHES_AND_NAME = Pattern.compile("(-+)([A-Za-z0-9-]*)");
 
+  /** What is wrong with the value of each option that doesn't take just any. */
+  private static final Map<String, Check> CHECKS =
+      Map.of(
+          "browser",
+          new Check(v -> Browser.named(v).isPresent(), "has to be chrome, firefox or safari"),
+          "days",
+          new Check(
+              v -> Integer.parseInt(v) >= 0, "has to be a whole number of days, such as --days=30"),
+          "date",
+          new Check(v -> LocalDate.parse(v) != null, "has to be a real date: --date=<yyyy-MM-dd>"));
+
+  private record Check(Predicate<String> accepts, String otherwise) {
+    boolean refuses(String value) {
+      try {
+        return !accepts.test(value);
+      } catch (NumberFormatException | DateTimeParseException e) {
+        return true;
+      }
+    }
+  }
+
   /** How many letters a mistyped option may differ by to be recognised. */
   private static final int MAX_TYPOS = 2;
 
@@ -61,6 +88,7 @@ final class Options {
    */
   static Optional<String> problem(List<String> args) {
     String previous = null;
+    Set<String> given = new HashSet<>();
     for (int i = 0; i < args.size(); i++) {
       String arg = args.get(i);
       Matcher matcher = DASHES_AND_NAME.matcher(arg);
@@ -83,6 +111,14 @@ final class Options {
         if (!rest.isEmpty()) return Optional.of("--" + name + " takes no value");
       } else if (!rest.startsWith("=") || rest.substring(1).isBlank()) {
         return Optional.of("--" + name + " needs a value: " + written(name) + ", without a space");
+      }
+      if (!given.add(name)) {
+        return Optional.of(
+            "--" + name + " is given more than once, and only one of them could be used");
+      }
+      Check check = CHECKS.get(name);
+      if (check != null && check.refuses(rest.substring(1))) {
+        return Optional.of("--" + name + " " + check.otherwise());
       }
       previous = name;
     }
