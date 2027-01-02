@@ -2,6 +2,7 @@ package org.lolobored.banktivitysync.model.config;
 
 import java.util.Arrays;
 import java.util.Optional;
+import org.lolobored.banktivitysync.service.browser.BrowserProfile;
 
 /** The sites a config can name, with what it doesn't have to say about them. */
 public enum KnownSite {
@@ -69,5 +70,15 @@ public enum KnownSite {
   /** Whether the site can have investment accounts. */
   public boolean hasInvestments() {
     return investments;
+  }
+
+  /** The kind of browser the site needs. */
+  public BrowserProfile profile() {
+    return switch (this) {
+      case OCBC -> BrowserProfile.BOT_PROTECTED;
+      case GREAT_EASTERN, ROYAL_LONDON -> BrowserProfile.PRICES;
+      case YAHOO -> BrowserProfile.FAST_PRICES;
+      default -> BrowserProfile.BANK;
+    };
   }
 }

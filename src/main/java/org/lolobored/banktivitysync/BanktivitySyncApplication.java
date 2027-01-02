@@ -10,7 +10,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.IdentityHashMap;
-import java.util.concurrent.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -18,10 +18,15 @@ import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
 import org.lolobored.banktivitysync.model.config.Account;
+import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.bitwarden.BitwardenService;
+import org.lolobored.banktivitysync.service.browser.BrowserFactory;
+import org.lolobored.banktivitysync.service.browser.BrowserFactory.Browser;
+import org.lolobored.banktivitysync.service.browser.BrowserProfile;
+import org.lolobored.banktivitysync.service.browser.OpenBrowsers;
 import org.lolobored.banktivitysync.service.config.ConfigException;
 import org.lolobored.banktivitysync.service.config.ConfigReader;
 import org.lolobored.banktivitysync.service.config.ConfigValidationService;
@@ -39,17 +44,15 @@ import org.lolobored.banktivitysync.service.rules.RulesReportService;
 import org.lolobored.banktivitysync.service.rules.ScheduleMatcher;
 import org.lolobored.banktivitysync.service.rules.TransferPairer;
 import org.lolobored.banktivitysync.service.scrapers.*;
+import org.lolobored.banktivitysync.service.sites.Only;
+import org.lolobored.banktivitysync.service.sites.SiteResult;
+import org.lolobored.banktivitysync.service.sites.SiteRunner;
+import org.lolobored.banktivitysync.service.sites.SiteService;
+import org.lolobored.banktivitysync.service.sites.Wanted;
 import org.lolobored.banktivitysync.utils.ChromeUserAgent;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.WebDriver;
-import org.openqa.selenium.chrome.ChromeDriver;
-import org.openqa.selenium.chrome.ChromeOptions;
-import org.openqa.selenium.firefox.FirefoxDriver;
-import org.openqa.selenium.firefox.FirefoxOptions;
-import org.openqa.selenium.firefox.FirefoxProfile;
-import org.openqa.selenium.safari.SafariDriver;
-import org.openqa.selenium.safari.SafariOptions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -77,45 +80,12 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   @Autowired private OCBCService ocbcService;
   @Autowired private BitwardenService bitwardenService;
   @Autowired private StatementsFilterService statementsFilterService;
-
-  private static final String METRO = "metro";
-  private static final String CREDIT_MUT = "credit mutuel";
-  private static final String AMEX = "amex";
-  private static final String REVOLUT = "revolut";
-  private static final String COMM_BANK = "comm bank";
-  private static final String WESTPAC = "westpac";
-  private static final String UOB = "uob";
-  private static final String OCBC = "ocbc";
-  // Sites the config accepts, but that nothing reads yet
-  private static final Set<String> NOT_YET_AVAILABLE =
-      Set.of("great eastern", "royal london", "yahoo");
-
-  // Banks whose bot protection (OCBC: Akamai Bot Manager) answers headless/automated browsers
-  // with an "Access Denied" page. With Chrome they run headless with the automation markers hidden
-  // and a regular (non-"HeadlessChrome") user-agent; when the installed Chrome version can't be
-  // read to build that user-agent, or with Firefox, they run in a visible window instead.
-  private static final Set<String> BOT_PROTECTED_BANKS = Set.of(OCBC);
-
-  private static final int CHROME_BROWSER = 0;
-  private static final int FIREFOX_BROWSER = 1;
-  private static final int SAFARI_BROWSER = 2;
+  @Autowired private OpenBrowsers openBrowsers;
 
   private final Logger logger = LoggerFactory.getLogger(BanktivitySyncApplication.class);
-  private final Set<WebDriver> activeDrivers = ConcurrentHashMap.newKeySet();
 
   public static void main(String[] args) {
-    var ctx = SpringApplication.run(BanktivitySyncApplication.class, args);
-    var app = ctx.getBean(BanktivitySyncApplication.class);
-    Runtime.getRuntime()
-        .addShutdownHook(
-            new Thread(() -> {
-              for (WebDriver driver : app.activeDrivers) {
-                try {
-                  driver.quit();
-                } catch (Exception ignored) {
-                }
-              }
-            }));
+    SpringApplication.run(BanktivitySyncApplication.class, args);
   }
 
   @Override
@@ -187,18 +157,18 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
     boolean headed = args.containsOption("headed");
 
-    int browserType = CHROME_BROWSER;
+    Browser browser = Browser.CHROME;
     if (args.getOptionValues("browser") != null) {
       switch (args.getOptionValues("browser").get(0).toLowerCase().trim()) {
         case "firefox":
-          browserType = FIREFOX_BROWSER;
+          browser = Browser.FIREFOX;
           break;
         case "safari":
-          browserType = SAFARI_BROWSER;
+          browser = Browser.SAFARI;
           break;
         case "chrome":
         case "":
-          browserType = CHROME_BROWSER;
+          browser = Browser.CHROME;
           break;
         default:
           throw new Exception(
@@ -207,8 +177,6 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       }
     }
 
-    // Driver binaries are resolved by Selenium Manager on each driver creation, matching the
-    // installed browser version (WebDriverManager cached a stale Chrome version after updates)
     try {
       List<Site> sites = readConfig(jsonFilePath);
       Map<String, Account> accountSettings = accountSettings(sites);
@@ -232,10 +200,15 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         System.exit(1);
       }
 
-      sites.stream()
-          .filter(site -> NOT_YET_AVAILABLE.contains(site.getName()))
-          .forEach(site -> logger.warn("Site [{}] isn't available yet: skipped", site.getName()));
-      List<Site> opened = sitesToOpen(sites);
+      Map<KnownSite, SiteService> services = siteServices();
+      for (Site site : sites) {
+        if (!services.containsKey(knownSite(site))) {
+          logger.warn("Site [{}] isn't available yet: skipped", site.getName());
+        } else if (Wanted.of(site, Only.EVERYTHING).nothing()) {
+          logger.warn("Site [{}] has nothing to download: skipped", site.getName());
+        }
+      }
+      List<Site> opened = sitesToOpen(sites, services);
 
       if (opened.stream().anyMatch(site -> StringUtils.isNotEmpty(site.getBitwarden()))) {
         bitwardenService.checkVaultAccess();
@@ -245,9 +218,10 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       }
 
       String regularUserAgent = null;
-      if (browserType == CHROME_BROWSER
+      if (browser == Browser.CHROME
           && !headed
-          && opened.stream().anyMatch(site -> isBotProtected(site.getName()))) {
+          && opened.stream()
+              .anyMatch(site -> knownSite(site).profile() == BrowserProfile.BOT_PROTECTED)) {
         regularUserAgent = ChromeUserAgent.detect().orElse(null);
         if (regularUserAgent == null) {
           logger.warn(
@@ -255,78 +229,49 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                   + " visible window");
         }
       }
+      BrowserFactory browsers = new BrowserFactory(browser, headed, regularUserAgent);
 
-      // Build one task per site — each gets its own WebDriver and download subdirectory
-      final int finalBrowserType = browserType;
-      final boolean finalHeaded = headed;
-      final String finalUserAgent = regularUserAgent;
-      final File finalScreenshotsDirectory = screenshotsDirectory;
-      List<Callable<List<Statement>>> tasks = new ArrayList<>();
-      List<String> taskBankNames = new ArrayList<>();
-
+      // One task per site, each with its own browser and download subdirectory
+      List<SiteRunner.Task> tasks = new ArrayList<>();
       for (Site site : opened) {
-        BankGenericService service = resolveService(site.getName());
-        if (service == null) continue;
-
-        Path bankDownloadDir = downloads.resolve(site.getName().replaceAll("\\s+", "-"));
-        Files.createDirectories(bankDownloadDir);
-
-        taskBankNames.add(site.getName());
-        tasks.add(() -> {
-          WebDriver driver =
-              createWebDriver(
-                  finalBrowserType,
-                  bankDownloadDir,
-                  finalHeaded,
-                  isBotProtected(site.getName()),
-                  finalUserAgent);
-          activeDrivers.add(driver);
-          try {
-            return service.downloadStatements(driver, site, bankDownloadDir.toString());
-          } catch (Exception e) {
-            saveErrorScreenshot(driver, site.getName(), finalScreenshotsDirectory);
-            throw e;
-          } finally {
-            activeDrivers.remove(driver);
-            driver.quit();
-          }
-        });
+        KnownSite known = knownSite(site);
+        SiteService service = services.get(known);
+        Path siteDownloads = downloads.resolve(site.getName().replaceAll("\\s+", "-"));
+        Files.createDirectories(siteDownloads);
+        tasks.add(
+            new SiteRunner.Task(
+                site.getName(),
+                () ->
+                    read(
+                        service,
+                        () -> browsers.create(known.profile(), siteDownloads),
+                        site,
+                        siteDownloads,
+                        screenshotsDirectory)));
       }
 
-      // Run all banks in parallel
-      ExecutorService executor = Executors.newCachedThreadPool();
-      List<Future<List<Statement>>> futures;
-      try {
-        futures = executor.invokeAll(tasks);
-      } finally {
-        executor.shutdown();
+      boolean sequential = runsSequentially(args.containsOption("sequential"), browser);
+      logger.info(
+          "Reading {} sites {}", tasks.size(), sequential ? "one at a time" : "in parallel");
+      SiteRunner.Outcome outcome = SiteRunner.run(tasks, sequential);
+      if (openBrowsers.isClosing()) {
+        // what was read may be incomplete
+        logger.warn("Run interrupted: nothing was written to Banktivity");
+        return;
       }
 
-      // Collect results — keep going even if some banks fail
-      List<Statement> statements = new ArrayList<>();
-      List<String> failures = new ArrayList<>();
-      for (int i = 0; i < futures.size(); i++) {
-        String bankName = taskBankNames.get(i);
-        try {
-          statements.addAll(futures.get(i).get());
-        } catch (ExecutionException e) {
-          Throwable cause = e.getCause();
-          String msg =
-              cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
-          failures.add(bankName + ": " + msg);
-          logger.error("Bank [{}] failed", bankName, cause);
-        }
-      }
-      if (!failures.isEmpty()) {
+      // keep going even if some banks fail
+      if (!outcome.problems().isEmpty()) {
         logger.error("╔══════════════════════════════════════╗");
         logger.error("║         BANK SCRAPING FAILURES       ║");
         logger.error("╠══════════════════════════════════════╣");
-        failures.forEach(f -> logger.error("║  ✗ {}", f));
+        outcome.problems().forEach(p -> logger.error("║  ✗ {}", p));
         logger.error("╚══════════════════════════════════════╝");
       }
-      if (statements.isEmpty() && !failures.isEmpty()) {
+      if (outcome.allFailed()) {
         throw new RuntimeException("All banks failed — no statements to process");
       }
+      List<Statement> statements = outcome.statements();
 
       // Apply per-account currency overrides
       statements.forEach(s -> {
@@ -615,9 +560,67 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     return settings;
   }
 
-  /** The sites that are logged in to. */
-  static List<Site> sitesToOpen(List<Site> sites) {
-    return sites.stream().filter(site -> !NOT_YET_AVAILABLE.contains(site.getName())).toList();
+  /** What reads each site that can be read. A site left out of the switch doesn't compile. */
+  Map<KnownSite, SiteService> siteServices() {
+    Map<KnownSite, SiteService> services = new EnumMap<>(KnownSite.class);
+    for (KnownSite site : KnownSite.values()) {
+      SiteService service =
+          switch (site) {
+            case METRO -> metroService;
+            case CREDIT_MUTUEL -> creditMutService;
+            case AMEX -> amexService;
+            case REVOLUT -> revolutService;
+            case COMM_BANK -> commBankService;
+            case WESTPAC -> westpacService;
+            case UOB -> uobService;
+            case OCBC -> ocbcService;
+            // not available yet
+            case GREAT_EASTERN, ROYAL_LONDON, YAHOO -> null;
+          };
+      if (service != null) services.put(site, service);
+    }
+    return services;
+  }
+
+  /** The sites that are logged in to: they can be read and something is wanted from them. */
+  static List<Site> sitesToOpen(List<Site> sites, Map<KnownSite, SiteService> services) {
+    return sites.stream()
+        .filter(site -> services.containsKey(knownSite(site)))
+        .filter(site -> !Wanted.of(site, Only.EVERYTHING).nothing())
+        .toList();
+  }
+
+  /** Safari only allows one automated session at a time. */
+  static boolean runsSequentially(boolean sequentialOption, Browser browser) {
+    return sequentialOption || browser == Browser.SAFARI;
+  }
+
+  /** The config check has already refused the names that aren't known. */
+  private static KnownSite knownSite(Site site) {
+    return KnownSite.find(site.getName())
+        .orElseThrow(() -> new IllegalStateException("Unknown site " + site.getName()));
+  }
+
+  /** Reads one site in a browser of its own. */
+  private SiteResult read(
+      SiteService service,
+      Supplier<WebDriver> browser,
+      Site site,
+      Path downloads,
+      File screenshotsDirectory)
+      throws Exception {
+    WebDriver driver = openBrowsers.open(browser);
+    try {
+      return service.download(driver, site, downloads, Wanted.of(site, Only.EVERYTHING));
+    } catch (Exception e) {
+      // when interrupted, the failure is only the browser being closed
+      if (!openBrowsers.isClosing()) {
+        saveErrorScreenshot(driver, site.getName(), screenshotsDirectory);
+      }
+      throw e;
+    } finally {
+      openBrowsers.close(driver);
+    }
   }
 
   /** The sites of the config file. Stops the run when it can't be read. */
@@ -678,86 +681,6 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         rulesReportService.build(accounts, since).toMarkdown(),
         Charset.defaultCharset());
     logger.info("Rules report written to [{}]", reportFile.getAbsolutePath());
-  }
-
-  private BankGenericService resolveService(String bankName) {
-    return switch (bankName) {
-      case METRO -> metroService;
-      case CREDIT_MUT -> creditMutService;
-      case AMEX -> amexService;
-      case REVOLUT -> revolutService;
-      case COMM_BANK -> commBankService;
-      case WESTPAC -> westpacService;
-      case UOB -> uobService;
-      case OCBC -> ocbcService;
-      default -> null;
-    };
-  }
-
-  static boolean isBotProtected(String bankName) {
-    return BOT_PROTECTED_BANKS.contains(bankName);
-  }
-
-  /**
-   * Bot-protected banks only run headless when a regular user-agent is available to replace the
-   * "HeadlessChrome" one.
-   */
-  static boolean runsHeadless(boolean headed, boolean botProtected, String regularUserAgent) {
-    return !headed && (!botProtected || regularUserAgent != null);
-  }
-
-  static ChromeOptions chromeOptions(
-      Path downloadDir, boolean headed, boolean botProtected, String regularUserAgent) {
-    ChromeOptions opts = new ChromeOptions();
-    opts.addArguments("--window-size=1920,1080", "--disable-popup-blocking");
-    boolean headless = runsHeadless(headed, botProtected, regularUserAgent);
-    if (headless) {
-      opts.addArguments("--headless=new");
-    }
-    if (botProtected) {
-      // No navigator.webdriver flag / "controlled by automated software" switch
-      opts.addArguments("--disable-blink-features=AutomationControlled");
-      opts.setExperimentalOption("excludeSwitches", List.of("enable-automation"));
-      if (headless) {
-        opts.addArguments("--user-agent=" + regularUserAgent);
-      }
-    }
-    Map<String, Object> prefs = new HashMap<>();
-    prefs.put("profile.default_content_settings.popups", 0);
-    prefs.put("download.default_directory", downloadDir.toAbsolutePath().toString());
-    opts.setExperimentalOption("prefs", prefs);
-    return opts;
-  }
-
-  private WebDriver createWebDriver(
-      int browserType,
-      Path downloadDir,
-      boolean headed,
-      boolean botProtected,
-      String regularUserAgent) {
-    switch (browserType) {
-      case CHROME_BROWSER:
-        {
-          return new ChromeDriver(
-              chromeOptions(downloadDir, headed, botProtected, regularUserAgent));
-        }
-      case FIREFOX_BROWSER:
-        {
-          FirefoxProfile profile = new FirefoxProfile();
-          profile.setPreference("browser.download.folderList", 2);
-          profile.setPreference("browser.download.manager.showWhenStarting", false);
-          profile.setPreference("browser.download.dir", downloadDir.toAbsolutePath().toString());
-          profile.setPreference("browser.helperApps.neverAsk.saveToDisk", "application/x-gzip");
-          FirefoxOptions opts = new FirefoxOptions();
-          if (!headed && !botProtected) {
-            opts.addArguments("--headless");
-          }
-          opts.setProfile(profile);
-          return new FirefoxDriver(opts);
-        }
-      default:
-        return new SafariDriver(new SafariOptions());
-    }
   }
 
   private void saveErrorScreenshot(WebDriver driver, String bankName, File screenshotsDir) {

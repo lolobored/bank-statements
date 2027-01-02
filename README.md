@@ -296,6 +296,8 @@ Chrome and Firefox run headless (no visible window). Safari runs in a visible wi
 
 **OCBC** is bot-protected (Akamai) and answers the `HeadlessChrome` user-agent and automated browsers with an "Access Denied" page. With Chrome, OCBC still runs headless but with the automation markers hidden (`navigator.webdriver`, the "controlled by automated test software" switch) and a regular Chrome user-agent built from the installed Chrome's major version (read via `Google Chrome --version`). If that version can't be read, or with Firefox, OCBC falls back to a visible window. If OCBC starts blocking the headless browser again, `--headed` brings back the visible-window behaviour.
 
+All the sites are read at the same time, each in its own browser. Pass `--sequential` to read them one at a time, for instance to follow one login after the other; Safari always does. Ctrl-C while the sites are being read closes the browsers, and nothing is imported.
+
 The matching driver (chromedriver / geckodriver) is resolved automatically by Selenium Manager on every run, based on the browser version currently installed, and cached under `~/.cache/selenium`. No manual driver install is needed, and browser auto-updates are picked up immediately (a driver/browser version mismatch can make bank logins fail, e.g. UOB rejecting an approved push notification).
 
 ```bash
@@ -310,6 +312,9 @@ The matching driver (chromedriver / geckodriver) is resolved automatically by Se
 
 # Visible Chrome windows (debugging, or if OCBC blocks headless again)
 ./banktivity-sync --headed
+
+# One site at a time
+./banktivity-sync --sequential
 ```
 
 ### Keeping up to date
@@ -394,6 +399,7 @@ java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--date=<yyyy-MM-dd>` | Only include transactions on or after this date |
 | `--browser=<name>` | Browser to use: `chrome` (default, headless), `firefox` (headless), `safari` (visible window — useful as fallback) |
 | `--headed` | Show the Chrome/Firefox browser windows instead of running headless |
+| `--sequential` | Read the sites one at a time instead of all at once. Always the case with Safari, which allows only one automated window |
 | `--screenshots=<dir>` | Directory where error screenshots are saved on scraping failure. Defaults to `~/Downloads` |
 | `--banktivity-cli=<path>` | Path to `banktivity-cli`. Defaults to `~/.local/bin/banktivity-cli` if it exists, otherwise `banktivity-cli` on the `PATH` |
 | `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. See [Import rules report](#import-rules-report) |

@@ -1,0 +1,13 @@
+package org.lolobored.banktivitysync.service.sites;
+
+import java.util.List;
+import org.lolobored.banktivitysync.model.Statement;
+import org.lolobored.banktivitysync.service.prices.FundPrice;
+
+/**
+ * What was read from a site.
+ *
+ * @param problems what couldn't be read, when something else could
+ */
+public record SiteResult(
+    List<Statement> statements, List<FundPrice> prices, List<String> problems) {}
