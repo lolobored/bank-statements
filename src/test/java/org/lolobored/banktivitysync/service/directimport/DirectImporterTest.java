@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -109,6 +110,7 @@ class DirectImporterTest {
   private DirectImporter importer;
   private final ImportPlan plan = new ImportPlan();
   private final Map<Transaction, String> warnings = new IdentityHashMap<>();
+  private BooleanSupplier interrupted = () -> false;
 
   @BeforeEach
   void setUp() throws Exception {
@@ -156,7 +158,7 @@ class DirectImporterTest {
   }
 
   private DirectImporter.Result run() {
-    return importer.run(plan, Map.of(OCBC, 5, CARD, 0), warnings, imports, TODAY);
+    return importer.run(plan, Map.of(OCBC, 5, CARD, 0), warnings, imports, TODAY, interrupted);
   }
 
   private Path onlyRun() throws Exception {
@@ -296,7 +298,7 @@ class DirectImporterTest {
         new ImportPlan.Transfer(
             OCBC, tx(20, "-300", "OUT"), CARD, tx(22, "300", "IN"), "transfer"));
 
-    importer.run(plan, Map.of(OCBC, 0, CARD, 0), warnings, imports, TODAY);
+    importer.run(plan, Map.of(OCBC, 0, CARD, 0), warnings, imports, TODAY, interrupted);
 
     assertThat(vault.created.values()).hasSize(2).allMatch(t -> t.lines().size() == 1);
   }
@@ -328,7 +330,8 @@ class DirectImporterTest {
           new ImportSuggestion("transfer", null, other, true, "rule", List.of()));
     }
 
-    DirectImporter.Result result = importer.run(oneBank, Map.of(OCBC, 5), warnings, imports, TODAY);
+    DirectImporter.Result result =
+        importer.run(oneBank, Map.of(OCBC, 5), warnings, imports, TODAY, interrupted);
 
     assertThat(vault.created).isEmpty();
     assertThat(result.waiting()).isEqualTo(2);
@@ -395,6 +398,36 @@ class DirectImporterTest {
     assertThat(run().failed()).hasSize(1);
 
     assertThat(imports).isEmptyDirectory();
+  }
+
+  @Test
+  void interruptedBeforeTheFirstWriteWritesNothingAndKeepsNoCopy() {
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+    interrupted = () -> true;
+
+    DirectImporter.Result result = run();
+
+    assertThat(vault.calls).isEmpty();
+    assertThat(result.error()).contains("interrupted");
+    assertThat(imports).isEmptyDirectory();
+  }
+
+  @Test
+  void interruptedBetweenTwoWritesKeepsWhatWasCreatedForUndo() {
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+    plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
+    plan(CARD, tx(22, "-3", "C"), "c", "Groceries");
+    // refused all at once, so they are created one by one
+    vault.refusals.put("b", "[invalid_input] Nothing was imported, because of b");
+    interrupted = () -> !vault.created.isEmpty();
+
+    DirectImporter.Result result = run();
+
+    assertThat(vault.calls).containsExactly(3, 1);
+    assertThat(result.created()).isEqualTo(1);
+    assertThat(result.error()).contains("interrupted");
+    importer.undoLast(imports);
+    assertThat(vault.stored).isEmpty();
   }
 
   @Test

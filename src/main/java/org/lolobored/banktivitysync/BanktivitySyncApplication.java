@@ -254,11 +254,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       logger.info(
           "Reading {} sites {}", tasks.size(), sequential ? "one at a time" : "in parallel");
       SiteRunner.Outcome outcome = SiteRunner.run(tasks, sequential);
-      if (openBrowsers.isClosing()) {
-        // what was read may be incomplete
-        logger.warn("Run interrupted: nothing was written to Banktivity");
-        return;
-      }
+      // what was read may be incomplete
+      stopIfInterrupted();
 
       // keep going even if some banks fail
       if (!outcome.problems().isEmpty()) {
@@ -325,15 +322,24 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         writeReport(args, "import-plan", plan.toMarkdown());
         logger.info("Dry run: nothing was written to Banktivity");
       } else {
+        stopIfInterrupted();
         succeeded =
             importIntoBanktivity(plan, accountSettings, dedupReport, importDirectory(args))
-                && unreadableAccounts(dedupReport).isEmpty();
+                && unreadableAccounts(dedupReport).isEmpty()
+                && !openBrowsers.isClosing();
         compareHoldings(investments, funds);
       }
     } finally {
       FileUtils.deleteDirectory(downloads.toFile());
     }
     if (!succeeded) System.exit(1);
+  }
+
+  /** Ends the run as a failure once the application is stopping, e.g. after Ctrl-C. */
+  private void stopIfInterrupted() {
+    if (openBrowsers.isClosing()) {
+      throw new IllegalStateException("Run interrupted: nothing was written to Banktivity");
+    }
   }
 
   /**
@@ -456,7 +462,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     Map<Transaction, String> warnings = possibleDuplicates(dedupReport);
 
     DirectImporter.Result result =
-        directImporter.run(plan, dateTolerance, warnings, directory, LocalDate.now());
+        directImporter.run(
+            plan, dateTolerance, warnings, directory, LocalDate.now(), openBrowsers::isClosing);
     logger.info("Created in Banktivity: {}", result.created());
     if (result.alreadyThere() > 0) {
       logger.info("Transfers already there from the other account: {}", result.alreadyThere());

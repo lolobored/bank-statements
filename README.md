@@ -296,7 +296,7 @@ Chrome and Firefox run headless (no visible window). Safari runs in a visible wi
 
 **OCBC** is bot-protected (Akamai) and answers the `HeadlessChrome` user-agent and automated browsers with an "Access Denied" page. With Chrome, OCBC still runs headless but with the automation markers hidden (`navigator.webdriver`, the "controlled by automated test software" switch) and a regular Chrome user-agent built from the installed Chrome's major version (read via `Google Chrome --version`). If that version can't be read, or with Firefox, OCBC falls back to a visible window. If OCBC starts blocking the headless browser again, `--headed` brings back the visible-window behaviour.
 
-All the sites are read at the same time, each in its own browser. Pass `--sequential` to read them one at a time, for instance to follow one login after the other; Safari always does. Ctrl-C while the sites are being read closes the browsers, and nothing is imported.
+All the sites are read at the same time, each in its own browser. Pass `--sequential` to read them one at a time, for instance to follow one login after the other; Safari always does. Ctrl-C closes the browsers. While the sites are being read or the import is being prepared, nothing is imported; once the import has started, nothing more is written to Banktivity.
 
 The matching driver (chromedriver / geckodriver) is resolved automatically by Selenium Manager on every run, based on the browser version currently installed, and cached under `~/.cache/selenium`. No manual driver install is needed, and browser auto-updates are picked up immediately (a driver/browser version mismatch can make bank logins fail, e.g. UOB rejecting an approved push notification).
 

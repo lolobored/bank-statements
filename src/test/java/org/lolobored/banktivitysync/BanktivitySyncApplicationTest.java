@@ -12,11 +12,15 @@ import static org.mockito.Mockito.withSettings;
 
 import java.io.File;
 import java.lang.reflect.Field;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.banktivitysync.model.Statement;
@@ -25,6 +29,7 @@ import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
+import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
 import org.lolobored.banktivitysync.service.bitwarden.BitwardenService;
 import org.lolobored.banktivitysync.service.browser.BrowserFactory.Browser;
 import org.lolobored.banktivitysync.service.browser.OpenBrowsers;
@@ -32,7 +37,11 @@ import org.lolobored.banktivitysync.service.config.ConfigReader;
 import org.lolobored.banktivitysync.service.config.ConfigValidationService;
 import org.lolobored.banktivitysync.service.dedup.DedupReport;
 import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationService;
+import org.lolobored.banktivitysync.service.directimport.DirectImporter;
 import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
+import org.lolobored.banktivitysync.service.rules.CategorizationService;
+import org.lolobored.banktivitysync.service.rules.Categorizer;
+import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
 import org.lolobored.banktivitysync.service.scrapers.UOBService;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.SiteService;
@@ -51,6 +60,8 @@ class BanktivitySyncApplicationTest {
   private final UOBService uobService = mock(UOBService.class);
   private final OpenBrowsers openBrowsers = mock(OpenBrowsers.class);
   private final StatementsFilterService filter = mock(StatementsFilterService.class);
+  private final BanktivityService banktivity = mock(BanktivityService.class);
+  private final BanktivityWriter writer = mock(BanktivityWriter.class);
   private final WebDriver driver =
       mock(WebDriver.class, withSettings().extraInterfaces(TakesScreenshot.class));
 
@@ -183,7 +194,7 @@ class BanktivitySyncApplicationTest {
     when(uobService.download(any(), any(), any(), any()))
         .thenReturn(new SiteResult(List.of(new Statement()), List.of(), List.of()));
 
-    runWithUobOnly();
+    assertThatThrownBy(this::runWithUobOnly).hasMessageContaining("interrupted");
 
     verifyNoInteractions(filter);
     assertThat(directory.resolve("plan.md")).doesNotExist();
@@ -195,7 +206,7 @@ class BanktivitySyncApplicationTest {
     when(uobService.download(any(), any(), any(), any()))
         .thenThrow(new IllegalStateException("closed"));
 
-    runWithUobOnly();
+    assertThatThrownBy(this::runWithUobOnly).hasMessageContaining("interrupted");
 
     verify((TakesScreenshot) driver, never()).getScreenshotAs(any());
   }
@@ -212,6 +223,70 @@ class BanktivitySyncApplicationTest {
     assertThat(directory.toFile().list()).anyMatch(name -> name.startsWith("error-uob-"));
   }
 
+  @Test
+  void whatWasReadIsImported() throws Exception {
+    BanktivityWriter writer = importOneTransaction(new AtomicBoolean());
+
+    verify(writer).importAll(any());
+  }
+
+  @Test
+  void nothingIsWrittenWhenTheRunIsInterruptedJustBeforeTheImport() throws Exception {
+    AtomicBoolean interrupted = new AtomicBoolean();
+    // set while the transactions are being prepared, after the sites were read
+    assertThatThrownBy(() -> importOneTransaction(interrupted, () -> interrupted.set(true)))
+        .hasMessageContaining("interrupted");
+
+    // the checks before the run read from it: only the writes matter
+    verify(writer, never()).importAll(any());
+    assertThat(directory.resolve("banktivity-imports")).doesNotExist();
+  }
+
+  private BanktivityWriter importOneTransaction(AtomicBoolean interrupted) throws Exception {
+    return importOneTransaction(interrupted, () -> {});
+  }
+
+  /** A run that isn't a dry run, with a real importer writing to {@link #writer}. */
+  private BanktivityWriter importOneTransaction(AtomicBoolean interrupted, Runnable whilePreparing)
+      throws Exception {
+    Transaction tx = new Transaction();
+    tx.setDate(LocalDate.of(2027, 1, 1));
+    tx.setAmount(BigDecimal.ONE.negate());
+    tx.setLabel("SHOP");
+    Statement statement = new Statement();
+    statement.setAccountNumber("1");
+    statement.addTransaction(tx);
+    when(uobService.download(any(), any(), any(), any()))
+        .thenReturn(new SiteResult(List.of(statement), List.of(), List.of()));
+    when(openBrowsers.isClosing()).thenAnswer(invocation -> interrupted.get());
+    when(filter.filterStatements(any(), any())).thenReturn(List.of(statement));
+
+    TransactionDeduplicationService dedup = mock(TransactionDeduplicationService.class);
+    when(dedup.dropKnown(any(), any(), any()))
+        .thenAnswer(invocation -> {
+          whilePreparing.run();
+          return List.of(statement);
+        });
+    Categorizer categorizer = mock(Categorizer.class);
+    when(categorizer.suggest(any()))
+        .thenReturn(new ImportSuggestion("shop", null, null, false, "rule", List.of()));
+    CategorizationService categorization = mock(CategorizationService.class);
+    when(categorization.load(any(), any())).thenReturn(categorizer);
+
+    Path vault = Files.createDirectories(directory.resolve("Test.bank8"));
+    Files.writeString(vault.resolve("core.sql"), "original");
+    when(writer.vault()).thenReturn(vault);
+    when(writer.canImport()).thenReturn(true);
+    when(writer.importAll(any())).thenReturn(List.of(1L));
+
+    ReflectionTestUtils.setField(application, "transactionDeduplicationService", dedup);
+    ReflectionTestUtils.setField(application, "categorizationService", categorization);
+    ReflectionTestUtils.setField(
+        application, "directImporter", new DirectImporter(banktivity, writer));
+    runUob();
+    return writer;
+  }
+
   private Map<KnownSite, SiteService> servicesOfMocks() {
     for (Field field : BanktivitySyncApplication.class.getDeclaredFields()) {
       if (SiteService.class.isAssignableFrom(field.getType())) {
@@ -221,8 +296,16 @@ class BanktivitySyncApplicationTest {
     return application.siteServices();
   }
 
-  /** A dry run of one bank, with no browser: the one "opened" is a mock. */
   private void runWithUobOnly() throws Exception {
+    ReflectionTestUtils.setField(
+        application,
+        "transactionDeduplicationService",
+        mock(TransactionDeduplicationService.class));
+    runUob("--import-plan=" + directory.resolve("plan.md"));
+  }
+
+  /** A run of one bank, with no browser: the one "opened" is a mock. */
+  private void runUob(String... options) throws Exception {
     Path config =
         Files.writeString(
             directory.resolve("banktivity-sync.json"),
@@ -233,17 +316,15 @@ class BanktivitySyncApplicationTest {
             "uobService", uobService,
             "openBrowsers", openBrowsers,
             "statementsFilterService", filter,
-            "banktivityService", mock(BanktivityService.class),
+            "banktivityService", banktivity,
             "configValidationService", mock(ConfigValidationService.class),
-            "bitwardenService", mock(BitwardenService.class),
-            "transactionDeduplicationService", mock(TransactionDeduplicationService.class));
+            "bitwardenService", mock(BitwardenService.class));
     collaborators.forEach((name, value) -> ReflectionTestUtils.setField(application, name, value));
 
-    application.run(
-        new DefaultApplicationArguments(
-            "--json=" + config,
-            "--screenshots=" + directory,
-            "--import-plan=" + directory.resolve("plan.md")));
+    List<String> args = new ArrayList<>(List.of(options));
+    args.add("--json=" + config);
+    args.add("--screenshots=" + directory);
+    application.run(new DefaultApplicationArguments(args.toArray(String[]::new)));
   }
 
   @Test

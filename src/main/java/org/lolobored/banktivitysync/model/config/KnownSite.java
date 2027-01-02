@@ -78,7 +78,7 @@ public enum KnownSite {
       case OCBC -> BrowserProfile.BOT_PROTECTED;
       case GREAT_EASTERN, ROYAL_LONDON -> BrowserProfile.PRICES;
       case YAHOO -> BrowserProfile.FAST_PRICES;
-      default -> BrowserProfile.BANK;
+      case METRO, AMEX, CREDIT_MUTUEL, COMM_BANK, WESTPAC, UOB, REVOLUT -> BrowserProfile.BANK;
     };
   }
 }

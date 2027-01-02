@@ -1,5 +1,6 @@
 package org.lolobored.banktivitysync.service.browser;
 
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.time.Duration;
 import java.util.Set;
@@ -16,11 +17,21 @@ public class OpenBrowsers {
 
   private static final Logger logger = LoggerFactory.getLogger(OpenBrowsers.class);
 
-  private static final Duration OPENING_TIMEOUT = Duration.ofSeconds(20);
+  // how long the shutdown waits for browsers that are starting or closing
+  private static final Duration TIMEOUT = Duration.ofSeconds(20);
 
   private final Set<WebDriver> drivers = ConcurrentHashMap.newKeySet();
   private volatile boolean closing;
   private int opening;
+  private int quitting;
+
+  /** Only sets the flag: Spring reaches {@link #closeAll} some time after the shutdown began. */
+  final Thread atShutdown = new Thread(() -> closing = true);
+
+  @PostConstruct
+  void watchShutdown() {
+    Runtime.getRuntime().addShutdownHook(atShutdown);
+  }
 
   /** Opens a browser and tracks it until {@link #close}; refused once the run is being stopped. */
   public WebDriver open(Supplier<WebDriver> browser) {
@@ -33,6 +44,11 @@ public class OpenBrowsers {
     try {
       WebDriver driver = browser.get();
       drivers.add(driver);
+      if (closing) {
+        // closeAll may have given up waiting for this one
+        close(driver);
+        throw new IllegalStateException("Run interrupted");
+      }
       return driver;
     } finally {
       synchronized (this) {
@@ -44,8 +60,17 @@ public class OpenBrowsers {
 
   /** Closes the browser, unless it already was. */
   public void close(WebDriver driver) {
-    if (drivers.remove(driver)) {
+    synchronized (this) {
+      if (!drivers.remove(driver)) return;
+      quitting++;
+    }
+    try {
       driver.quit();
+    } finally {
+      synchronized (this) {
+        quitting--;
+        notifyAll();
+      }
     }
   }
 
@@ -55,22 +80,17 @@ public class OpenBrowsers {
   }
 
   /**
-   * Called by Spring's shutdown hook. Waits for the browsers still starting: their processes
-   * already run, but can only be closed once Selenium is connected to them.
+   * Called by Spring's shutdown hook. Waits for the browsers still starting, as their processes
+   * already run but can only be closed once Selenium is connected to them, and for those another
+   * thread is closing, as the JVM would stop in the middle of it.
    */
   @PreDestroy
   public void closeAll() throws InterruptedException {
+    closing = true;
+    long deadline = System.nanoTime() + TIMEOUT.toNanos();
     synchronized (this) {
-      closing = true;
-      long deadline = System.nanoTime() + OPENING_TIMEOUT.toNanos();
-      while (opening > 0) {
-        long remainingMillis = Duration.ofNanos(deadline - System.nanoTime()).toMillis();
-        if (remainingMillis <= 0) {
-          logger.warn("{} browsers still starting were left open", opening);
-          break;
-        }
-        wait(remainingMillis);
-      }
+      while (opening > 0 && waitUntil(deadline)) {}
+      if (opening > 0) logger.warn("{} browsers still starting were left open", opening);
     }
     for (WebDriver driver : drivers) {
       try {
@@ -79,5 +99,17 @@ public class OpenBrowsers {
         logger.warn("Could not close a browser: {}", e.getMessage());
       }
     }
+    synchronized (this) {
+      while (quitting > 0 && waitUntil(deadline)) {}
+      if (quitting > 0) logger.warn("{} browsers may have been left open", quitting);
+    }
+  }
+
+  /** Waits to be notified, and returns false without waiting once the deadline has passed. */
+  private synchronized boolean waitUntil(long deadline) throws InterruptedException {
+    long remainingMillis = Duration.ofNanos(deadline - System.nanoTime()).toMillis();
+    if (remainingMillis <= 0) return false;
+    wait(remainingMillis);
+    return true;
   }
 }

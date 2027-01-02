@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.Category;
@@ -41,6 +42,8 @@ public class DirectImporter {
 
   /** How banktivity-cli says that Banktivity has been opened. */
   private static final String BLOCKED = "[write_blocked]";
+
+  private static final String INTERRUPTED = "The import was interrupted";
 
   private final Logger logger = LoggerFactory.getLogger(DirectImporter.class);
   private final BanktivityService reader;
@@ -115,13 +118,15 @@ public class DirectImporter {
    * @param dateTolerance by Banktivity account, the days duplicate detection accepts
    * @param warnings possible duplicates found by duplicate detection, by identity
    * @param directory where the copies of the vault and the lists for undoing go
+   * @param interrupted asked before every write: once true, nothing more is written
    */
   public Result run(
       ImportPlan plan,
       Map<String, Integer> dateTolerance,
       Map<Transaction, String> warnings,
       Path directory,
-      LocalDate today) {
+      LocalDate today,
+      BooleanSupplier interrupted) {
     Result result = new Result();
     result.alreadyThere = plan.getAlreadyThere().size();
     ImportFolder folder = null;
@@ -131,13 +136,14 @@ public class DirectImporter {
         Path vault = writer.vault();
         folder = ImportFolder.create(directory, vault);
         logger.info("Copied Banktivity's vault to [{}]", folder);
-        createAll(jobs, folder, result);
+        createAll(jobs, folder, result, interrupted);
       }
     } catch (BanktivityException | IOException | UncheckedIOException e) {
       result.error = e.getMessage() != null ? e.getMessage() : e.toString();
     }
     boolean nothingWritten =
         result.error == null
+            || result.error.equals(INTERRUPTED)
             || result.error.contains(BanktivityWriter.NOTHING_IMPORTED)
             || result.error.contains(BLOCKED);
     if (result.created == 0 && nothingWritten) discard(folder);
@@ -252,9 +258,11 @@ public class DirectImporter {
   }
 
   /** All at once, which is fast. If one is refused, one by one, to create the others. */
-  private void createAll(List<Job> jobs, ImportFolder folder, Result result) throws IOException {
+  private void createAll(
+      List<Job> jobs, ImportFolder folder, Result result, BooleanSupplier interrupted)
+      throws IOException {
     try {
-      create(jobs, folder, result);
+      create(jobs, folder, result, interrupted);
       return;
     } catch (BanktivityException e) {
       if (!nothingImported(e)) throw e;
@@ -263,7 +271,7 @@ public class DirectImporter {
     int failuresInARow = 0;
     for (Job job : jobs) {
       try {
-        create(List.of(job), folder, result);
+        create(List.of(job), folder, result, interrupted);
         failuresInARow = 0;
       } catch (BanktivityException e) {
         if (!nothingImported(e)) throw e;
@@ -273,7 +281,10 @@ public class DirectImporter {
     }
   }
 
-  private void create(List<Job> jobs, ImportFolder folder, Result result) throws IOException {
+  private void create(
+      List<Job> jobs, ImportFolder folder, Result result, BooleanSupplier interrupted)
+      throws IOException {
+    if (interrupted.getAsBoolean()) throw new BanktivityException(INTERRUPTED);
     List<Long> ids = writer.importAll(jobs.stream().map(Job::tx).toList());
     for (int i = 0; i < jobs.size(); i++) {
       Job job = jobs.get(i);
