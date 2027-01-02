@@ -148,4 +148,14 @@ class BrowserFactoryTest {
   private static List<String> args(Map<String, Object> chrome) {
     return (List<String>) chrome.get("args");
   }
+
+  @Test
+  void aPageHasOneMinuteToLoad() {
+    for (BrowserProfile profile : BrowserProfile.values()) {
+      ChromeOptions options = BrowserFactory.chromeOptions(profile, DOWNLOADS, false, null);
+      assertThat(options.getCapability("timeouts"))
+          .as(profile.name())
+          .isEqualTo(Map.of("pageLoad", 60_000L));
+    }
+  }
 }

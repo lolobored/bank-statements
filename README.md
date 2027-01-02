@@ -492,7 +492,7 @@ The dry run writes two reports to `~/Downloads`: `import-plan.md` (see [Payees, 
 
 ### Summary and exit code
 
-Transactions and prices are written independently: when one fails, the other still goes in. A site that fails doesn't stop the others either. The run ends with one summary:
+Transactions and prices are written independently: when one fails, the other still goes in. A site that fails doesn't stop the others either, and a page that hasn't loaded after 1 minute makes its site fail. The run ends with one summary:
 
 ```
 Summary
