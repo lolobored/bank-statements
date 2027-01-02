@@ -29,6 +29,8 @@ class ImportFolder {
   private static final String NAME_PATTERN = "\\d{4}-\\d{2}-\\d{2}_\\d{6}(-\\d+)?";
   private static final String CREATED = "created.jsonl";
   private static final String UNDONE = "undone.jsonl";
+  private static final String MATCHED = "matched.jsonl";
+  private static final String UNMATCHED = "unmatched.jsonl";
 
   /** There while a write goes on, and after one that didn't say what it created. */
   private static final String WRITING = "writing";
@@ -38,6 +40,9 @@ class ImportFolder {
 
   /** What was created, to check before undoing that it is still the same transaction. */
   record Created(long id, String date, String title, List<NewTransaction.Line> lines) {}
+
+  /** An entry of the user that was about to be marked as matched, with what to undo it. */
+  record Matched(long lineId, String details, String title, String date, String account) {}
 
   private final Path path;
 
@@ -65,7 +70,7 @@ class ImportFolder {
   /** The latest import that created something, or may have, and wasn't undone. */
   static Optional<ImportFolder> latestToUndo(Path parent) throws IOException {
     return all(parent).stream()
-        .filter(f -> f.has(CREATED) || f.isUnclear())
+        .filter(f -> f.has(CREATED) || f.has(MATCHED) || f.isUnclear())
         .reduce((first, second) -> second);
   }
 
@@ -74,7 +79,7 @@ class ImportFolder {
    * interrupted before the first write, isn't concerned.
    */
   boolean isUnclear() {
-    return has(WRITING) && !has(CREATED) && !has(UNDONE);
+    return has(WRITING) && !has(CREATED) && !has(UNDONE) && !has(MATCHED) && !has(UNMATCHED);
   }
 
   private boolean has(String name) {
@@ -106,15 +111,50 @@ class ImportFolder {
   }
 
   List<Created> created() throws IOException {
-    List<Created> created = new ArrayList<>();
-    for (String line : Files.readAllLines(path.resolve(CREATED))) {
-      if (!line.isBlank()) created.add(JSON.readValue(line, new TypeReference<Created>() {}));
+    return read(CREATED, new TypeReference<>() {});
+  }
+
+  /**
+   * To call before the entry is marked: if the write doesn't say how it ended, an undo then still
+   * knows about it. Undoing one that wasn't marked does nothing.
+   */
+  void recordMatch(Matched match) throws IOException {
+    Files.writeString(
+        path.resolve(MATCHED),
+        JSON.writeValueAsString(match) + "\n",
+        StandardOpenOption.CREATE,
+        StandardOpenOption.APPEND);
+  }
+
+  /** To call when Banktivity refused to mark the last one recorded. */
+  void forgetLastMatch() throws IOException {
+    List<String> lines = Files.readAllLines(path.resolve(MATCHED));
+    Path kept = path.resolve(MATCHED + ".tmp");
+    Files.write(kept, lines.subList(0, lines.size() - 1));
+    Files.move(kept, path.resolve(MATCHED), StandardCopyOption.REPLACE_EXISTING);
+  }
+
+  List<Matched> matched() throws IOException {
+    return read(MATCHED, new TypeReference<>() {});
+  }
+
+  private <T> List<T> read(String name, TypeReference<T> type) throws IOException {
+    List<T> values = new ArrayList<>();
+    if (!has(name)) return values;
+    for (String line : Files.readAllLines(path.resolve(name))) {
+      if (!line.isBlank()) values.add(JSON.readValue(line, type));
     }
-    return created;
+    return values;
   }
 
   void markUndone() throws IOException {
-    Files.move(path.resolve(CREATED), path.resolve(UNDONE), StandardCopyOption.REPLACE_EXISTING);
+    rename(CREATED, UNDONE);
+    rename(MATCHED, UNMATCHED);
+  }
+
+  private void rename(String from, String to) throws IOException {
+    if (!has(from)) return;
+    Files.move(path.resolve(from), path.resolve(to), StandardCopyOption.REPLACE_EXISTING);
   }
 
   void delete() throws IOException {

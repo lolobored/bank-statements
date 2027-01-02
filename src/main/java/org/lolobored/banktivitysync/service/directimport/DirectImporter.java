@@ -61,12 +61,18 @@ public class DirectImporter {
     private final List<String> failed = new ArrayList<>();
     private final Set<String> waitingAccounts = new HashSet<>();
     private int created;
+    private int matched;
     private int waiting;
     private int alreadyThere;
     private String error;
 
     public int created() {
       return created;
+    }
+
+    /** How many entries of the user were marked as matched. */
+    public int matched() {
+      return matched;
     }
 
     /** Recent transfers left for a later run, as their other side isn't downloaded yet. */
@@ -166,21 +172,65 @@ public class DirectImporter {
     ImportFolder folder = null;
     try {
       List<Job> jobs = jobs(plan, dateTolerance, warnings, today, result);
-      if (!jobs.isEmpty()) {
+      List<ImportPlan.Match> matches = matches(plan);
+      if (!jobs.isEmpty() || !matches.isEmpty()) {
         Path vault = writer.vault();
         folder = ImportFolder.create(directory, vault);
         logger.info("Copied Banktivity's vault to [{}]", folder);
-        createAll(jobs, folder, result);
+        if (!jobs.isEmpty()) createAll(jobs, folder, result);
+        for (ImportPlan.Match match : matches) match(match, folder, result);
       }
     } catch (BanktivityException | IOException | UncheckedIOException e) {
       result.error = e.getMessage() != null ? e.getMessage() : e.toString();
     }
-    if (result.created == 0 && (result.error == null || wroteNothing(result.error))) {
+    if (result.created == 0
+        && result.matched == 0
+        && (result.error == null || wroteNothing(result.error))) {
       discard(folder);
     } else {
       prune(directory);
     }
     return result;
+  }
+
+  private List<ImportPlan.Match> matches(ImportPlan plan) {
+    if (plan.getMatches().isEmpty() || writer.canMatch()) return plan.getMatches();
+    logger.warn(
+        "{} entries the bank confirms stay uncleared: banktivity-cli can't mark them, install the"
+            + " latest version from {}",
+        plan.getMatches().size(),
+        CLI_SOURCE);
+    return List.of();
+  }
+
+  /** A refusal is about this entry alone. Any other failure ends the import. */
+  private void match(ImportPlan.Match match, ImportFolder folder, Result result)
+      throws IOException {
+    Transaction tx = match.transaction();
+    String entry =
+        match.date()
+            + " "
+            + tx.getAmount().toPlainString()
+            + " "
+            + match.title()
+            + " ("
+            + match.account()
+            + ")";
+    try {
+      guard.write(() -> {
+        folder.recordMatch(
+            new ImportFolder.Matched(
+                match.lineId(), text(tx), match.title(), match.date().toString(), match.account()));
+        writer.match(match.lineId(), tx.getAmount(), tx.getDate(), text(tx));
+        return null;
+      });
+      result.matched++;
+      logger.info("Marked as matched: {}", entry);
+    } catch (BanktivityException e) {
+      if (!e.getMessage().contains(BanktivityWriter.NOTHING_MATCHED)) throw e;
+      folder.forgetLastMatch();
+      result.failed.add(entry + ": " + e.getMessage());
+    }
   }
 
   private static boolean wroteNothing(String error) {
@@ -191,8 +241,8 @@ public class DirectImporter {
 
   /**
    * Deletes what the last import created, except transactions whose amount, account or memo
-   * changed. Refuses when it isn't known what it created: deleting those of an earlier import
-   * instead would be wrong.
+   * changed, and gives the entries it marked as matched their former state. Refuses when it isn't
+   * known what it created: deleting those of an earlier import instead would be wrong.
    */
   public Undo undoLast(Path directory) {
     List<String> report = new ArrayList<>();
@@ -229,6 +279,7 @@ public class DirectImporter {
           });
           deleted++;
         }
+        unmatch(last.get().matched(), report);
         last.get().markUndone();
       } finally {
         report.add("Transactions deleted: " + deleted + " of " + created.size());
@@ -238,6 +289,26 @@ public class DirectImporter {
       return new Undo(report, false);
     }
     return new Undo(report, true);
+  }
+
+  private void unmatch(List<ImportFolder.Matched> matched, List<String> report) throws IOException {
+    if (matched.isEmpty()) return;
+    int undone = 0;
+    for (ImportFolder.Matched m : matched) {
+      try {
+        guard.write(() -> {
+          writer.unmatch(m.lineId(), m.details());
+          return null;
+        });
+        undone++;
+      } catch (BanktivityException e) {
+        if (!e.getMessage().contains(BanktivityWriter.NOTHING_UNMATCHED)) throw e;
+        // never marked as the write failed, or undone before the last undo stopped
+        if (e.getMessage().contains(BanktivityWriter.NOT_MATCHED)) continue;
+        report.add("Entry left as it is: " + m.date() + " " + m.title() + ": " + e.getMessage());
+      }
+    }
+    report.add("Entries no longer matched: " + undone + " of " + matched.size());
   }
 
   private List<Job> jobs(

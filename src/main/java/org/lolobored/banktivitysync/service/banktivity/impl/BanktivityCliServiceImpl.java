@@ -60,7 +60,12 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   private static final long TIMEOUT_SECONDS = 60;
   private static final long WRITE_TIMEOUT_SECONDS = 600;
   private static final Set<String> WRITES =
-      Set.of("transactions import", "transactions delete", "securities import-prices");
+      Set.of(
+          "transactions import",
+          "transactions match",
+          "transactions unmatch",
+          "transactions delete",
+          "securities import-prices");
 
   /** Part of macOS. */
   private static final String SQLITE = "/usr/bin/sqlite3";
@@ -170,7 +175,14 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
             memo != null
                 ? memo
                 : wanted.contains(amount) ? rawDetails(line.path("id").asText()) : null;
-        entries.add(new BanktivityEntry(date, amount, title, rawDetails));
+        entries.add(
+            new BanktivityEntry(
+                date,
+                amount,
+                title,
+                rawDetails,
+                line.path("id").asLong(),
+                line.path("cleared").asBoolean()));
       }
     }
     logger.info(
@@ -317,6 +329,55 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     return importHelp().contains("reinvested");
   }
 
+  @Override
+  public boolean canMatch() {
+    try {
+      // an older one answers with the help of "transactions"
+      return runner
+          .run(List.of(cliPath, "transactions", "match", "--help"))
+          .contains("line_item_id");
+    } catch (IOException e) {
+      return false;
+    }
+  }
+
+  @Override
+  public void match(long lineId, BigDecimal amount, LocalDate date, String details) {
+    ArrayNode input = objectMapper.createArrayNode();
+    input
+        .addObject()
+        .put("line_item_id", lineId)
+        .put("amount", amount)
+        .put("date", date.toString())
+        .put("details", details);
+    callWithFile("match", input);
+  }
+
+  @Override
+  public void unmatch(long lineId, String details) {
+    ArrayNode input = objectMapper.createArrayNode();
+    input.addObject().put("line_item_id", lineId).put("details", details);
+    callWithFile("unmatch", input);
+  }
+
+  /** A command of "transactions" that reads what to do from a file. */
+  private JsonNode callWithFile(String command, ArrayNode input) {
+    try {
+      Path file = Files.createTempFile("banktivity-sync-" + command, ".json");
+      try {
+        Files.writeString(file, objectMapper.writeValueAsString(input));
+        return call("transactions", command, "--file=" + file);
+      } finally {
+        // it may have changed them, even if it failed
+        allDetails = null;
+        deleteTemporary(file);
+      }
+    } catch (IOException e) {
+      throw new BanktivityException(
+          "cannot write the file to " + command + ": " + e.getMessage(), e);
+    }
+  }
+
   /** Empty when the CLI can't be run. */
   private String importHelp() {
     try {
@@ -330,18 +391,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   public List<Long> importAll(List<NewTransaction> transactions) {
     ArrayNode input = objectMapper.createArrayNode();
     transactions.forEach(t -> addTo(input, t));
-    JsonNode created;
-    try {
-      Path file = Files.createTempFile("banktivity-sync-import", ".json");
-      try {
-        Files.writeString(file, objectMapper.writeValueAsString(input));
-        created = call("transactions", "import", "--file=" + file);
-      } finally {
-        deleteTemporary(file);
-      }
-    } catch (IOException e) {
-      throw new BanktivityException("cannot write the file to import: " + e.getMessage(), e);
-    }
+    JsonNode created = callWithFile("import", input);
     tradeAmounts = null;
     List<Long> ids = new ArrayList<>();
     for (JsonNode t : created) ids.add(t.path("id").asLong());

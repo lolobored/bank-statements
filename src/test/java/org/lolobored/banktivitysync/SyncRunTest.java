@@ -72,7 +72,7 @@ class SyncRunTest {
   @Test
   void theSummaryHasOneLineForEachKindAndEachProblem() {
     SyncRun.Summary summary = new SyncRun.Summary();
-    summary.transactions(12, 1);
+    summary.transactions(12, 0, 1);
     summary.prices(new SyncSummary(3, 1, 4, 2, List.of("two prices for [exmpl]"), true));
     summary.problem("uob: down");
 
@@ -112,5 +112,14 @@ class SyncRunTest {
       interrupted.set(true);
       return ran.add(name);
     };
+  }
+
+  @Test
+  void theSummarySaysHowManyEntriesWereMatched() {
+    SyncRun.Summary summary = new SyncRun.Summary();
+
+    summary.transactions(2, 1, 0);
+
+    assertThat(summary.results()).containsExactly("Transactions: 2 created, 1 matched, 0 failed");
   }
 }

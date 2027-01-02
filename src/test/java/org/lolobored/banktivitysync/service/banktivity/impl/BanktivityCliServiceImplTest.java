@@ -43,7 +43,7 @@ class BanktivityCliServiceImplTest {
          {"accountAmount":-500,"accountName":"ocbc-savings","id":88617},
          {"accountAmount":500,"accountName":"uob-checking","id":88618}]},
        {"date":"2026-12-26","id":2,"title":"7 eleven","lineItems":[
-         {"accountAmount":-18.56,"accountName":"ocbc-savings","id":88700},
+         {"accountAmount":-18.56,"accountName":"ocbc-savings","cleared":true,"id":88700},
          {"accountAmount":18.56,"accountName":"Groceries","id":88701}]}]
       """;
 
@@ -168,9 +168,16 @@ class BanktivityCliServiceImplTest {
                 LocalDate.of(2026, 12, 28),
                 new BigDecimal("-500.00"),
                 "transfer",
-                "OTHR-Other 4223 to Me-"),
+                "OTHR-Other 4223 to Me-",
+                88617,
+                false),
             new BanktivityEntry(
-                LocalDate.of(2026, 12, 26), new BigDecimal("-18.56"), "7 eleven", null));
+                LocalDate.of(2026, 12, 26),
+                new BigDecimal("-18.56"),
+                "7 eleven",
+                null,
+                88700,
+                true));
   }
 
   @Test
@@ -1002,5 +1009,61 @@ class BanktivityCliServiceImplTest {
     String help = "USAGE: transactions import --file <file>";
     assertThat(recording(help + " A reinvested dividend has").canImportReinvested()).isTrue();
     assertThat(recording(help).canImportReinvested()).isFalse();
+  }
+
+  @Test
+  void matchesAndUnmatchesALine() throws IOException {
+    List<String> files = new ArrayList<>();
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          files.add(Files.readString(fileOf(command)));
+          return "[]";
+        });
+
+    service.match(7, new BigDecimal("-12.50"), LocalDate.of(2026, 11, 23), "ECH \"LOAN\" 1");
+    service.unmatch(7, "ECH \"LOAN\" 1");
+
+    assertThat(calls.get(0)).startsWith("cli", "transactions", "match");
+    assertThat(calls.get(1)).startsWith("cli", "transactions", "unmatch");
+    ObjectMapper json = new ObjectMapper();
+    assertThat(json.readTree(files.get(0)))
+        .isEqualTo(
+            json.readTree(
+                """
+                [{"line_item_id":7,"amount":-12.50,"date":"2026-11-23","details":"ECH \\"LOAN\\" 1"}]
+                """));
+    assertThat(json.readTree(files.get(1)))
+        .isEqualTo(json.readTree("[{\"line_item_id\":7,\"details\":\"ECH \\\"LOAN\\\" 1\"}]"));
+    assertThat(calls).allMatch(BanktivityCliServiceImpl::isWrite);
+    assertThat(calls).noneMatch(c -> Files.exists(fileOf(c)));
+  }
+
+  @Test
+  void knowsWhetherTheCliCanMatch() {
+    assertThat(configured(command -> "[{\"line_item_id\": 1234}]").canMatch()).isTrue();
+    assertThat(configured(command -> "OVERVIEW: Transaction operations").canMatch()).isFalse();
+    assertThat(
+            configured(
+                    command -> {
+                      throw new IOException("exit code 64");
+                    })
+                .canMatch())
+        .isFalse();
+  }
+
+  @Test
+  void descriptionsAreReadAgainOnceALineIsMatched() {
+    BanktivityCliServiceImpl service = service(DETAILS);
+    LocalDate from = LocalDate.of(2026, 12, 20);
+    LocalDate to = LocalDate.of(2026, 12, 31);
+    Set<BigDecimal> amounts = Set.of(new BigDecimal("-500.00"));
+    service.findEntries("ocbc-savings", from, to, amounts);
+    service.match(7, BigDecimal.ONE, from, "ECH LOAN 1");
+    calls.clear();
+
+    service.findEntries("ocbc-savings", from, to, amounts);
+
+    assertThat(calls).hasSize(2);
   }
 }

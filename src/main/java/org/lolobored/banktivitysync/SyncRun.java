@@ -47,8 +47,14 @@ final class SyncRun {
     private final List<String> results = new ArrayList<>();
     private final List<String> problems = new ArrayList<>();
 
-    void transactions(int created, int failed) {
-      results.add("Transactions: " + created + " created, " + failed + " failed");
+    void transactions(int created, int matched, int failed) {
+      results.add(
+          "Transactions: "
+              + created
+              + " created, "
+              + (matched > 0 ? matched + " matched, " : "")
+              + failed
+              + " failed");
     }
 
     /** Says nothing when every credit of a policy was created, or is in Banktivity. */

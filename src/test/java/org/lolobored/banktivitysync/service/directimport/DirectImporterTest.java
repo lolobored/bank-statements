@@ -119,6 +119,35 @@ class DirectImporterTest {
       return ids;
     }
 
+    private final Map<Long, String> matched = new LinkedHashMap<>();
+    private final Map<Long, String> matchFailures = new LinkedHashMap<>();
+    private boolean canMatch = true;
+    private boolean matchThenFail;
+    private final Map<Long, String> unmatchFailures = new LinkedHashMap<>();
+
+    @Override
+    public boolean canMatch() {
+      return canMatch;
+    }
+
+    @Override
+    public void match(long lineId, BigDecimal amount, LocalDate date, String details) {
+      String failure = matchFailures.get(lineId);
+      if (failure != null) throw new BanktivityException(failure, null);
+      matched.put(lineId, amount + " " + date + " " + details);
+      if (matchThenFail) throw new BanktivityException("timed out after 600s", null);
+    }
+
+    @Override
+    public void unmatch(long lineId, String details) {
+      String failure = unmatchFailures.get(lineId);
+      if (failure != null) throw new BanktivityException(failure, null);
+      if (matched.get(lineId) == null || !matched.get(lineId).endsWith(details)) {
+        throw new BanktivityException("Nothing was unmatched: " + NOT_MATCHED, null);
+      }
+      matched.remove(lineId);
+    }
+
     @Override
     public Optional<StoredTransaction> find(long id) {
       return Optional.ofNullable(stored.get(id));
@@ -904,5 +933,161 @@ class DirectImporterTest {
     vault.canImportIncome = false;
     vault.canImportFees = false;
     assertThat(importer.whyNotReady(Set.of(KnownSite.ROYAL_LONDON))).isEmpty();
+  }
+
+  // --- entries the bank confirms ---
+
+  private ImportPlan.Match confirmed(long lineId) {
+    Transaction download = tx(23, "-50.00", "ECH LOAN " + lineId);
+    ImportPlan.Match match =
+        new ImportPlan.Match(OCBC, lineId, LocalDate.of(2026, 12, 24), "loan", download);
+    plan.addMatch(match);
+    return match;
+  }
+
+  @Test
+  void marksAnEntryAndUndoesIt() throws Exception {
+    confirmed(7);
+
+    DirectImporter.Result result = run();
+
+    assertThat(vault.matched).containsEntry(7L, "-50.00 2026-12-23 ECH LOAN 7");
+    assertThat(result.created()).isZero();
+    assertThat(result.matched()).isEqualTo(1);
+    assertThat(result.error()).isNull();
+    assertThat(onlyRun().resolve("Test.bank8/StoreContent/core.sql")).exists();
+
+    DirectImporter.Undo undo = importer.undoLast(imports);
+
+    assertThat(undo.finished()).isTrue();
+    assertThat(undo.report()).contains("Entries no longer matched: 1 of 1");
+    assertThat(vault.matched).isEmpty();
+    assertThat(importer.undoLast(imports).report())
+        .singleElement()
+        .asString()
+        .contains("nothing to undo");
+  }
+
+  @Test
+  void createsAndMarksInOneImport() {
+    plan(CARD, tx(20, "-12.34", "SHOP"), "shop", null);
+    confirmed(7);
+
+    DirectImporter.Result result = run();
+
+    assertThat(result.created()).isEqualTo(1);
+    assertThat(result.matched()).isEqualTo(1);
+    importer.undoLast(imports);
+    assertThat(vault.stored).isEmpty();
+    assertThat(vault.matched).isEmpty();
+  }
+
+  @Test
+  void aRefusedEntryDoesNotStopTheOthers() {
+    vault.matchFailures.put(
+        7L, "Nothing was matched, because of line item 7: It is in a statement");
+    confirmed(7);
+    confirmed(8);
+
+    DirectImporter.Result result = run();
+
+    assertThat(result.matched()).isEqualTo(1);
+    assertThat(result.failed()).singleElement().asString().contains("loan", "in a statement");
+    assertThat(result.error()).isNull();
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.matched).isEmpty();
+  }
+
+  @Test
+  void onlyRefusedEntriesLeaveNoImport() throws Exception {
+    vault.matchFailures.put(
+        7L, "Nothing was matched, because of line item 7: It is in a statement");
+    confirmed(7);
+
+    run();
+
+    assertThat(importer.undoLast(imports).report().get(0)).contains("nothing to undo");
+  }
+
+  @Test
+  void anEntryWhoseWriteTimedOutCanBeUndone() {
+    vault.matchThenFail = true;
+    confirmed(7);
+
+    DirectImporter.Result result = run();
+
+    assertThat(result.error()).contains("timed out");
+    assertThat(vault.matched).containsKey(7L);
+    importer.undoLast(imports);
+    assertThat(vault.matched).isEmpty();
+  }
+
+  @Test
+  void anEntryThatCannotBeUnmatchedIsReported() {
+    confirmed(7);
+    run();
+    vault.unmatchFailures.put(
+        7L, "Nothing was unmatched, because of line item 7: It is in a statement");
+
+    DirectImporter.Undo undo = importer.undoLast(imports);
+
+    assertThat(undo.finished()).isTrue();
+    assertThat(undo.report()).anyMatch(l -> l.contains("loan") && l.contains("in a statement"));
+    assertThat(undo.report()).contains("Entries no longer matched: 0 of 1");
+  }
+
+  @Test
+  void anOlderCliLeavesTheEntriesAlone() {
+    vault.canMatch = false;
+    confirmed(7);
+
+    DirectImporter.Result result = run();
+
+    assertThat(vault.matched).isEmpty();
+    assertThat(result.matched()).isZero();
+    assertThat(result.error()).isNull();
+    assertThat(result.failed()).isEmpty();
+  }
+
+  @Test
+  void aRefusedEntryIsNotPartOfTheUndo() {
+    vault.matchFailures.put(
+        7L, "Nothing was matched, because of line item 7: It is in a statement");
+    confirmed(7);
+    confirmed(8);
+    run();
+    vault.unmatchFailures.put(
+        7L, "Nothing was unmatched, because of line item 7: It is in a statement");
+
+    DirectImporter.Undo undo = importer.undoLast(imports);
+
+    assertThat(undo.report()).contains("Entries no longer matched: 1 of 1");
+    assertThat(undo.report()).noneMatch(l -> l.contains("in a statement"));
+  }
+
+  @Test
+  void anUndoThatStoppedCanBeRunAgain() {
+    confirmed(7);
+    confirmed(8);
+    run();
+    vault.unmatchFailures.put(8L, "timed out after 600s");
+    assertThat(importer.undoLast(imports).finished()).isFalse();
+    assertThat(vault.matched).containsOnlyKeys(8L);
+
+    vault.unmatchFailures.clear();
+
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.matched).isEmpty();
+  }
+
+  @Test
+  void nothingIsMarkedOnceTheRunIsInterrupted() {
+    guard.stop();
+    confirmed(7);
+
+    assertThat(run().error()).isEqualTo(WriteGuard.INTERRUPTED);
+
+    assertThat(vault.matched).isEmpty();
+    assertThat(importer.undoLast(imports).report().get(0)).contains("nothing to undo");
   }
 }

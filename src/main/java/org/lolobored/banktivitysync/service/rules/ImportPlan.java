@@ -48,11 +48,16 @@ public class ImportPlan {
   public record Ready(
       String account, Transaction transaction, NewTransaction toCreate, String category) {}
 
+  /** An uncleared entry to mark as matched, and the download that confirms it. */
+  public record Match(
+      String account, long lineId, LocalDate date, String title, Transaction transaction) {}
+
   /** Banktivity stores a price as a binary float, where 61.63 can be 61.62999…95. */
   private static final MathContext STORED_PRICE = new MathContext(10);
 
   private final List<PriceChange> prices = new ArrayList<>();
   private final List<Ready> ready = new ArrayList<>();
+  private final List<Match> matches = new ArrayList<>();
   private final Map<String, List<String>> notes = new LinkedHashMap<>();
   private final List<Scheduled> scheduled = new ArrayList<>();
   private final Map<String, String> currencyByAccount = new HashMap<>();
@@ -145,6 +150,14 @@ public class ImportPlan {
     return ready;
   }
 
+  public void addMatch(Match match) {
+    matches.add(match);
+  }
+
+  public List<Match> getMatches() {
+    return matches;
+  }
+
   /** Something to check by hand, under a title. */
   public void note(String title, String note) {
     notes.computeIfAbsent(title, t -> new ArrayList<>()).add(note);
@@ -226,6 +239,7 @@ public class ImportPlan {
 
     appendNotes(md);
     appendPrices(md);
+    appendMatches(md);
     appendReady(md);
     appendTransfers(md);
     appendAlreadyThere(md);
@@ -297,6 +311,30 @@ public class ImportPlan {
     return stored.precision() <= STORED_PRICE.getPrecision()
         ? stored.toPlainString()
         : stored.round(STORED_PRICE).stripTrailingZeros().toPlainString();
+  }
+
+  private void appendMatches(StringBuilder md) {
+    if (matches.isEmpty()) return;
+    md.append("\n## Existing entries to mark as matched\n\n");
+    md.append("You entered these before the bank showed them. Each would be cleared and shown as");
+    md.append(" *MATCHED*, and nothing else of it would change.\n\n");
+    md.append("| Date | Amount | Account | Title | Bank date | Bank description |\n");
+    md.append("|---|---:|---|---|---|---|\n");
+    for (Match m : matches) {
+      md.append("| ")
+          .append(m.date())
+          .append(" | ")
+          .append(m.transaction().getAmount().toPlainString())
+          .append(" | ")
+          .append(esc(m.account()))
+          .append(" | ")
+          .append(esc(m.title()))
+          .append(" | ")
+          .append(m.transaction().getDate())
+          .append(" | ")
+          .append(esc(m.transaction().getLabel()))
+          .append(" |\n");
+    }
   }
 
   private void appendReady(StringBuilder md) {

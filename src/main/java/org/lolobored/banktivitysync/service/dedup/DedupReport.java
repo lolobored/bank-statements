@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
@@ -33,6 +34,10 @@ public class DedupReport {
    * @param matchDate also set with a warning: the date of the entry it is about
    */
   public record Row(Transaction tx, LocalDate matchDate, String matchLabel, String warning) {}
+
+  /** An entry the user made before the bank showed it, and the download that confirms it. */
+  public record Confirmed(
+      String banktivityAccount, BanktivityEntry entry, Transaction transaction) {}
 
   public static class AccountSection {
     private final String accountNumber;
@@ -98,6 +103,8 @@ public class DedupReport {
   }
 
   private final List<AccountSection> sections = new ArrayList<>();
+  private final List<Confirmed> confirmed = new ArrayList<>();
+  private final Map<Long, String> unsure = new LinkedHashMap<>();
 
   public synchronized AccountSection section(
       String accountNumber, Mode mode, String banktivityAccount) {
@@ -108,6 +115,25 @@ public class DedupReport {
 
   public List<AccountSection> getSections() {
     return sections;
+  }
+
+  public synchronized void confirmed(Confirmed match) {
+    confirmed.add(match);
+  }
+
+  /** The uncleared entries that can be marked as matched. */
+  public List<Confirmed> getConfirmed() {
+    return confirmed;
+  }
+
+  /** Two statements of one account can match the same entry: it's listed once. */
+  public synchronized void unsure(long lineId, String entry) {
+    unsure.putIfAbsent(lineId, entry);
+  }
+
+  /** The matched uncleared entries to leave as they are, and why. */
+  public List<String> getUnsure() {
+    return List.copyOf(unsure.values());
   }
 
   /** The new transactions that may already be in Banktivity. */
