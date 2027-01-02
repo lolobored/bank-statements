@@ -496,20 +496,37 @@ static List<Site> sitesToOpen(List<Site> sites, Only only);
 
 Needs the user for push approvals and SMS codes. **Ask before each step marked ⚠.** Folder: `~/.perso/banktivity`.
 
-- [ ] **Step 1: ⚠ Write `~/.perso/banktivity/banktivity-sync.json`** from `banks.json` and `quotes.json`, keeping the commented-out accounts as comments. The user checks it. Never show its contents in a commit or a log.
-- [ ] **Step 2: Dry run with the branch's jar**, on a day when the old tools ran:
+- [ ] **Step 1: ⚠ Write `~/.perso/banktivity/banktivity-sync.json`** from `banks.json` and `quotes.json`, keeping the commented-out accounts as comments. Compare each old `connectionUrl` with the site's address in `KnownSite`, Royal London's above all, and set `url` on the site where they differ. The user checks the file. Never show its contents in a commit or a log.
+- [ ] **Step 2: Dry run with the branch's jar**, on a day when the old tools ran. Build the jar first, and run with the Java of `.sdkmanrc` and a Bitwarden session:
 
 ```bash
+source "$HOME/.sdkman/bin/sdkman-init.sh" && sdk use java 25-amzn
+./gradlew bootJar
+export BW_SESSION=$(bw unlock --raw)
 java -jar build/libs/banktivity-sync-*-SNAPSHOT.jar --json="$HOME/.perso/banktivity/banktivity-sync.json" \
   --otp-messages --dedup-report="$HOME/Downloads/dedup-report.md" --import-plan="$HOME/Downloads/import-plan.md"
 ```
 
 Expected: exactly one OCBC push; every price `unchanged` or explained by a price that moved since; no transaction already in Banktivity listed as new.
 
-- [ ] **Step 3: Dry run with `--only=prices`.** Expected: no UOB login, and the OCBC prices are there.
+- [ ] **Step 3: Dry run with `--only=prices`**, in the same terminal and at least 2 minutes after the last SMS code, as an older one could be read again. Keep `--import-plan`, to another file: `--only=prices` alone is a real run.
+
+```bash
+java -jar build/libs/banktivity-sync-*-SNAPSHOT.jar --json="$HOME/.perso/banktivity/banktivity-sync.json" \
+  --otp-messages --only=prices --import-plan="$HOME/Downloads/import-plan-prices.md"
+```
+
+Expected: no UOB login, and the OCBC prices are there.
 - [ ] **Step 4: ⚠ Push the branch and open the pull request.** The user merges it.
-- [ ] **Step 5: ⚠ Rename the GitHub repository** to `banktivity-sync`, then `git remote set-url origin git@github.com:lolobored/banktivity-sync.git`. From here until Step 7, `download-ofx` must not be run.
+- [ ] **Step 5: ⚠ Rename the GitHub repository** to `banktivity-sync`, then `git remote set-url origin git@github.com:lolobored/banktivity-sync.git`. From here on `download-ofx` can't be used any more: it looks for a release that no longer has its jar. To go back, see Step 8.
 - [ ] **Step 6: ⚠ Release** from `main`: `./gradlew release -Prelease.useAutomaticVersion=true`. Expected: the GitHub release holds `banktivity-sync-<version>.jar` and `banktivity-sync`.
-- [ ] **Step 7: ⚠ Install** both files in `~/.perso/banktivity` and make the script executable.
-- [ ] **Step 8: The user does one real run** of `banktivity-sync` with Banktivity closed, then checks transactions, prices and holdings in Banktivity. To go back, run the old jar directly: `java -jar bank-statements-2027.1.9.jar --json=banks.json`.
+- [ ] **Step 7: ⚠ Install.** Wait until the release workflow has ended well (`gh run watch`), as the release only exists then. Put both files in `~/.perso/banktivity` and make the script executable.
+- [ ] **Step 8: The user does one real run** of `banktivity-sync` with Banktivity closed, then checks transactions, prices and holdings in Banktivity. To go back, run the old jar directly, from its folder:
+
+```bash
+source "$HOME/.sdkman/bin/sdkman-init.sh" && sdk use java 25-amzn
+export BW_SESSION=$(bw unlock --raw)
+cd "$HOME/.perso/banktivity" && java -jar bank-statements-2027.1.9.jar --json=banks.json
+```
+
 - [ ] **Step 9: ⚠ Clean up once the user is satisfied.** Remove `download-ofx`, `download-quotes`, their jars, `banks.json` and `quotes.json` from the folder, leaving the `.bak` files to the user, and archive `quote-downloader` on GitHub.
