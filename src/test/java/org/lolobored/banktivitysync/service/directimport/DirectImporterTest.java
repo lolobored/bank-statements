@@ -555,6 +555,41 @@ class DirectImporterTest {
   }
 
   @Test
+  void onlyARunWithPoliciesNeedsTheSupportForFees() {
+    vault.canImportFees = false;
+
+    assertThat(importer.whyNotReady(true))
+        .get()
+        .asString()
+        .contains("banktivity-cli can't import fees paid by selling units");
+    assertThat(importer.whyNotReady(false)).isEmpty();
+  }
+
+  @Test
+  void aFeeWithoutItsCategoryFailsAloneWithoutBeingTried() {
+    Transaction fee = tx(14, "-50.00", "Policy Fee");
+    var security =
+        NewTransaction.Security.paidOut("EXIN", new BigDecimal("40"), new BigDecimal("1.25"));
+    var line = new NewTransaction.Line("policy", fee.getAmount(), "Policy Fee", security);
+    plan.addReady(
+        new ImportPlan.Ready(
+            "policy",
+            fee,
+            new NewTransaction(fee.getDate(), "Policy fee EXIN", null, List.of(line)),
+            "Unknown"));
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+
+    DirectImporter.Result result = run();
+
+    assertThat(result.created()).isEqualTo(1);
+    assertThat(result.failed())
+        .singleElement()
+        .asString()
+        .contains("Policy fee EXIN", "not exactly one category is named Unknown");
+    assertThat(vault.calls).containsExactly(1);
+  }
+
+  @Test
   void possibleDuplicateIsListedToCheck() {
     Transaction shop = plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
     warnings.put(shop, "same amount in Banktivity on 2026-12-19");

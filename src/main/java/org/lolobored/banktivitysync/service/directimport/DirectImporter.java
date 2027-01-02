@@ -110,9 +110,10 @@ public class DirectImporter {
   /**
    * What would keep an import from writing, to find out before the banks are contacted.
    *
-   * @param dividends whether it may create some whose cash goes to another account
+   * @param policies whether it may create dividends paid into another account and fees paid by
+   *     selling units
    */
-  public Optional<String> whyNotReady(boolean dividends) {
+  public Optional<String> whyNotReady(boolean policies) {
     if (writer.isOpen()) return Optional.of("Close Banktivity first, then run again");
     try {
       Path vault = writer.vault();
@@ -123,10 +124,16 @@ public class DirectImporter {
         return Optional.of(
             "banktivity-cli can't import transactions: install the version from " + CLI_SOURCE);
       }
-      if (dividends && !writer.canImportIncome()) {
+      if (policies && !writer.canImportIncome()) {
         return Optional.of(
             "banktivity-cli can't import dividends paid into another account: install the latest"
                 + " version from "
+                + CLI_SOURCE);
+      }
+      if (policies && !writer.canImportFees()) {
+        return Optional.of(
+            "banktivity-cli can't import fees paid by selling units: install the latest version"
+                + " from "
                 + CLI_SOURCE);
       }
       return Optional.empty();
@@ -266,6 +273,11 @@ public class DirectImporter {
       if (r.category() != null) {
         if (categories == null) categories = reader.categories();
         Long id = categoryId(categories, r.category(), r.transaction().getAmount());
+        if (id == null && tx.lines().stream().anyMatch(DirectImporter::isPaidOut)) {
+          // a sale has to be paid out to something
+          result.failed.add(describe(tx) + ": not exactly one category is named " + r.category());
+          continue;
+        }
         if (id == null) reasons.add("no category: not exactly one is named " + r.category());
         tx = new NewTransaction(tx.date(), tx.title(), id, tx.lines());
       }
@@ -293,6 +305,10 @@ public class DirectImporter {
               reasons));
     }
     return jobs;
+  }
+
+  private static boolean isPaidOut(NewTransaction.Line line) {
+    return line.security() != null && line.security().paidOut();
   }
 
   /** All at once, which is fast. If one is refused, one by one, to create the others. */
