@@ -95,7 +95,7 @@ An account can have both.
 | `funds` | `yahoo` only | Banktivity's symbol by ticker |
 | `otp` | no | `sender` and `keyword` of the SMS with the one-time password |
 | `enabled` | no | `false` skips the site: nothing in it is read or checked. Defaults to `true` |
-| `url`, `waitTime` | no | Override the site's login page, and how long in seconds to wait for its pages |
+| `url`, `waitTime` | no | Override the site's login page, and how long in seconds to wait for its pages. The default wait is 120 for `great eastern` and `royal london`, and 60 elsewhere. `yahoo` uses neither |
 | `statementsDirectory` | `revolut` only | Folder with the Revolut CSVs downloaded by hand (files are deleted after processing) |
 | `securityCode`, `securityPin` | no | AMEX card security code, Metro 8-digit PIN. Normally from Bitwarden |
 
@@ -109,7 +109,7 @@ An account can have both.
 | `funds` | `investment` | Banktivity's symbol for each fund, by its full name on the website |
 | `importFrom` | `investment` with a `banktivityAccount` | `yyyy-MM-dd`. Nothing older is imported |
 | `loanAccount` | the same, for OCBC | The name in Banktivity of the loan that finances the funds |
-| `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency. Set this when a bank holds accounts in multiple currencies |
+| `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency for the whole account. Set this when a bank holds accounts in multiple currencies. On an OCBC investment account it covers the cash, the transactions and the prices of all its funds: set it only for an account entirely in that currency. An account mixing currencies isn't supported: funds in the other currency are reported and not priced |
 | `dateTolerance` | no | Days a transaction's date may differ and still be the same one. Defaults to 5. See [Duplicate detection](#duplicate-detection) |
 | `descriptionSimilarity` | no | How similar two descriptions must be, above 0 and at most 1. Defaults to 0.85 |
 
@@ -117,18 +117,21 @@ An account can have both.
 
 Write the `id` exactly as the site shows it. OCBC ignores spaces, hyphens and case when it looks for an account. UOB ignores spaces and hyphens. No two accounts can have the same `id`, even at two sites. Within one site, they can't differ only by spaces, hyphens or case.
 
-Account numbers and types are read from the sites. The `accounts` list says which Banktivity account each one goes to. At OCBC and UOB, only the listed accounts are opened.
+Account numbers and types are read from the sites, except at Westpac. The `accounts` list says which Banktivity account each one goes to. At OCBC and UOB, only the listed accounts are opened.
 
 | Site | `id` | Account type |
 |------|------|--------------|
 | Metrobank | Sort code and account number on the webpage | Detected from the account icon (card = credit) |
 | AMEX | The account in the downloaded CSV | Always `CREDIT CARD` |
 | Revolut | The start of the CSV file name (`Revolut-GBP-Statement*.csv` gives `revolut-gbp`) | Always `DEBIT` |
-| Comm Bank, Westpac | Account number on the webpage | Always `DEBIT` |
+| Comm Bank | Account number on the webpage | Always `DEBIT` |
+| Westpac | Yours to choose: it isn't compared with the site. See below | Always `CREDIT CARD` |
 | Credit Mutuel | The CSV file name | Always `DEBIT` |
 | UOB | Account number or account name on the dashboard | Always `DEBIT` |
 | OCBC | Account name on the dashboard | Set by `type` |
 | Great Eastern, Royal London | Policy number | `investment` |
+
+**Westpac:** one CSV is downloaded, with the last month of every account the export page selects. All of it goes into the first listed account. List one account only.
 
 **UOB:** downloads the *Download as Excel* statement from the account's Transactions section once per account (clicking the Transactions tab first when UOB shows the narrow tabbed layout), using UOB's default period (last 60 days, so it always covers the current and previous month). Approve the push notification on your phone when prompted; the optional "Money lock" promotion is dismissed automatically and a "logged out" page (login detected elsewhere) is handled by logging in again. UOB's login form sometimes fails to load and leaves a blank page; the page is then reloaded automatically (up to 3 attempts).
 
@@ -220,7 +223,7 @@ Then:
 
 `banktivity-sync.json` replaces both files. They aren't read any more, so keep them until the new file is verified. Put the new file next to them. If `banktivity-imports/` or `pending-prices.json` are in another folder, move them next to the new file.
 
-The new file is an object with one entry per site, instead of a list. The key of an entry is the old `name`, in lower case. A site found in both files gets one entry. Any field not listed below is an error.
+The new file is an object with one entry per site, instead of a list. The key of an entry is the old `name`, in lower case. A site found in both files gets one entry. A field that the tables below don't keep, such as `_comment`, is an error.
 
 **`banks.json`, each bank**
 
@@ -240,7 +243,9 @@ The new file is an object with one entry per site, instead of a list. The key of
 | `accountName` | For OCBC, this name is the `id`. Dropped elsewhere |
 | `type` | Unchanged. Any case is accepted |
 | `banktivityAccount`, `funds`, `loanAccount`, `importFrom`, `currency`, `dateTolerance`, `descriptionSimilarity` | Unchanged |
-| `banktivitySuffix`, `dedup` | Dropped |
+| `banktivitySuffix`, `dedup` | Dropped. Entries with the same `accountId`, told apart by `banktivitySuffix`, become one account, as a repeated `id` is an error. Keep the `banktivityAccount` and `currency` to import into |
+
+An account with no `banktivityAccount`, which `bank-statements` refused too, needs one now: only a prices-only investment account goes without.
 
 **`quotes.json`, each provider**
 
@@ -249,7 +254,7 @@ The new file is an object with one entry per site, instead of a list. The key of
 | `name` | The site's key |
 | `bitwardenItemName` | `bitwarden` |
 | `connectionUrl` | Dropped, as above |
-| `username`, `password`, `waitTime`, `enabled` | Unchanged. Without `waitTime`, it was 120 seconds; Royal London's is now 45 |
+| `username`, `password`, `waitTime`, `enabled` | Unchanged. Without `waitTime`, it was 120 seconds for every site. For `ocbc` it's now 60 |
 | `otpSender`, `otpKeyword` | `otp`: `sender` and `keyword` |
 | `funds` | See the next table. It is no longer a list |
 
@@ -257,9 +262,9 @@ The new file is an object with one entry per site, instead of a list. The key of
 
 | Old field | New |
 |-----------|-----|
-| `portfolioName` | The `id` of an account with `"type": "investment"`: the policy number, or for OCBC the whole name on the dashboard. Funds with the same one go in the same account |
+| `portfolioName` | The `id` of an account with `"type": "investment"`: the policy number, or for OCBC the whole name on the dashboard. Funds with the same one go in the same account. If a fund had none, take the number or name from the site |
 | `fundId` | The name in that account's `funds`. Give the full name the site shows: a part of it was enough before. For `yahoo`, the ticker in the site's `funds` |
-| `banktivitySymbol` | The symbol in `funds`. Leave out a fund that has none |
+| `banktivitySymbol` | The symbol in `funds`. Leave out a fund that has none. Leave out an account left without a fund, and a site left with nothing |
 | `fundName`, `currency` | Dropped |
 
 So a provider of `quotes.json` becomes:
@@ -277,16 +282,19 @@ So a provider of `quotes.json` becomes:
 **OCBC**, when it is in both files:
 
 - Keep one set of credentials and one `waitTime`.
-- Put the funds of `quotes.json` in the investment account of `banks.json`, each by its full name.
+- Add the funds of `quotes.json` to the investment account of `banks.json`, each by its full name. Add only those it doesn't list yet: a repeated fund is an error.
 - If `banks.json` has no investment account, add one with `id`, `type` and `funds` only. It writes prices and imports nothing.
-- For a fund priced in a currency other than SGD, set the account's `currency` (see [Fund prices](#fund-prices)).
+- `enabled` is for the whole site. If only one file had `false`, leave the site enabled:
+  - for a disabled `banks.json` entry, leave out its debit and credit accounts. Keep its investment accounts with `id`, `type` and `funds` only, so that nothing is imported
+  - for a disabled `quotes.json` entry, add none of its funds. An investment account of `banks.json` has its own `funds`, and their prices are written too
+- Prices are read in SGD. Set `currency` only for an account entirely in another currency (see [Account fields](#account-fields)).
 
 ## Fund prices
 
 Prices go into the price history of a Banktivity security, dated the day of the run.
 
 - **`yahoo`** needs no login. `funds` gives Banktivity's symbol by ticker. Each ticker's public page is read, always in headless Chrome.
-- **`ocbc`**: the funds of an `investment` account, at the *Last price (SGD)* of its Holdings tab, or in the account's `currency` when it has one. A fund whose last price is shown in another currency only is reported. A fund you have sold is reported as not on the page: remove it from `funds`.
+- **`ocbc`**: the funds of an `investment` account, at the *Last price (SGD)* of its Holdings tab, or in the account's `currency` when it has one (see [Account fields](#account-fields)). A fund whose last price is shown in another currency only is reported and not priced. A fund you have sold is reported as not on the page: remove it from `funds`.
 - **`great eastern`** and **`royal london`**: each account is a policy, with `"type": "investment"`, the policy number as `id`, and `funds`. Royal London shows prices in pence: they are written in pounds.
 
 A price is written in the currency of the Banktivity security: choose the symbol of a security in the currency the site shows.

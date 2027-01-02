@@ -28,15 +28,15 @@
 
   "amex": {
     "bitwarden": "Amex",
-    "accounts": [ { "id": "XXX-16241", "banktivityAccount": "amex card" } ]
+    "accounts": [ { "id": "XXX-00000", "banktivityAccount": "amex card" } ]
   },
 
   "credit mutuel": {
     "bitwarden": "Credit Mutuel",
     "accounts": [
-      { "id": "4352432423", "banktivityAccount": "cm eur" },
-      { "id": "3534643234", "currency": "CHF", "banktivityAccount": "cm chf" },
-      { "id": "325346573",  "currency": "GBP", "banktivityAccount": "cm gbp" }
+      { "id": "0000000001", "banktivityAccount": "cm eur" },
+      { "id": "0000000002", "currency": "CHF", "banktivityAccount": "cm chf" },
+      { "id": "000000003",  "currency": "GBP", "banktivityAccount": "cm gbp" }
     ]
   },
 
