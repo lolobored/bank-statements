@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -67,6 +69,7 @@ import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.SiteService;
 import org.lolobored.banktivitysync.service.sites.prices.YahooService;
 import org.lolobored.banktivitysync.utils.AccountUtils;
+import org.mockito.InOrder;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.WebDriver;
@@ -303,6 +306,40 @@ class BanktivitySyncApplicationTest {
     // the checks before the run read from it: only the writes matter
     verify(writer, never()).importAll(any());
     assertThat(directory.resolve("banktivity-imports")).doesNotExist();
+  }
+
+  @Test
+  void aDryRunWithSomethingToImportWritesNothingAtAll() throws Exception {
+    PendingPrice pending = new PendingPrice("othr", LocalDate.of(2026, 12, 30), BigDecimal.TEN);
+    new PendingPrices(pendingFile()).save(List.of(pending));
+    byte[] before = Files.readAllBytes(pendingFile());
+    Path earlier = Files.createDirectories(directory.resolve("banktivity-imports/an earlier one"));
+
+    importOneTransaction(
+        new AtomicBoolean(),
+        () -> {},
+        List.of(examplePrice()),
+        "--import-plan=" + directory.resolve("plan.md"));
+
+    // both would have been written by a real run
+    assertThat(Files.readString(directory.resolve("plan.md")))
+        .contains("SHOP", "| exgr | 2027-01-01 |", "| othr | 2026-12-30 |");
+    verify(writer, never()).importAll(any());
+    verify(writer, never()).importPrices(any(), any());
+    verify(writer, never()).delete(anyLong());
+    assertThat(pendingFile()).hasBinaryContent(before);
+    assertThat(earlier.getParent().toFile().list()).containsExactly("an earlier one");
+  }
+
+  @Test
+  void aFullRunWritesTheTransactionsBeforeThePrices() throws Exception {
+    when(writer.importPrices(any(), any())).thenReturn(new ImportResult(1, 0, 0));
+
+    importOneTransaction(new AtomicBoolean(), () -> {}, List.of(examplePrice()));
+
+    InOrder order = inOrder(writer);
+    order.verify(writer).importAll(any());
+    order.verify(writer).importPrices(eq("exgr"), any());
   }
 
   private BanktivityWriter importOneTransaction(AtomicBoolean interrupted) throws Exception {
