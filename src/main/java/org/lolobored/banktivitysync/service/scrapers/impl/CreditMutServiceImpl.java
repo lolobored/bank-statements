@@ -2,6 +2,7 @@ package org.lolobored.banktivitysync.service.scrapers.impl;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -54,7 +55,9 @@ public class CreditMutServiceImpl implements CreditMutService {
 
       String filename = FileUtility.getDownloadedFilename(downloads, site.getWaitTime());
       String accountNumber = filename.replace(".csv", "");
-      String csv = FileUtility.readDownloadedFile(downloads, site.getWaitTime());
+      String csv =
+          FileUtility.readDownloadedFile(
+              downloads, site.getWaitTime(), StandardCharsets.ISO_8859_1);
       statements.add(
           creditMutCSVConversionService.convertTableToTransactions(
               accountNumber, Statement.DEBIT_ACCOUNT, csv));
@@ -63,6 +66,9 @@ public class CreditMutServiceImpl implements CreditMutService {
       i++;
     }
 
+    if (statements.isEmpty()) {
+      throw new IOException("Credit Mutuel's download page doesn't list any account");
+    }
     return statements;
   }
 }

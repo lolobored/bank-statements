@@ -34,9 +34,9 @@
   "credit mutuel": {
     "bitwarden": "Credit Mutuel",
     "accounts": [
-      { "id": "0000000001", "banktivityAccount": "cm eur" },
-      { "id": "0000000002", "currency": "CHF", "banktivityAccount": "cm chf" },
-      { "id": "000000003",  "currency": "GBP", "banktivityAccount": "cm gbp" }
+      { "id": "00000000001", "banktivityAccount": "cm eur" },
+      { "id": "00000000002", "currency": "CHF", "banktivityAccount": "cm chf" },
+      { "id": "00000000003", "currency": "GBP", "banktivityAccount": "cm gbp" }
     ]
   },
 

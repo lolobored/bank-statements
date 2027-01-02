@@ -12,9 +12,9 @@ public class CreditMutDownloadPage {
 
   private static final String DOWNLOAD_URL =
       "https://www.creditmutuel.fr/fr/banque/compte/telechargement.cgi";
-  private static final By CSV_RADIO = By.id("csv:DataEntry");
-  private static final By DOWNLOAD_BUTTON = By.id("B3");
-  private static final String ACCOUNT_CHECKBOX_FMT = "F_%d.accountCheckbox:DataEntry";
+  private static final By CSV_RADIO = By.cssSelector("input[id$='csv:DataEntry']");
+  private static final By DOWNLOAD_BUTTON = By.cssSelector("a.ei_btn_typ_download");
+  private static final String ACCOUNT_CHECKBOX_FMT = "input[id$='F_%d.accountCheckbox:DataEntry']";
 
   private final WebDriver driver;
   private final WebDriverWait wait;
@@ -29,13 +29,13 @@ public class CreditMutDownloadPage {
   }
 
   public void selectCsvFormat() {
-    driver.findElement(CSV_RADIO).click();
+    wait.until(ExpectedConditions.elementToBeClickable(CSV_RADIO)).click();
   }
 
   /** Returns the checkbox element for the given index, or null when no more accounts exist. */
   public WebElement findAccountCheckbox(int index) {
     try {
-      return driver.findElement(By.id(String.format(ACCOUNT_CHECKBOX_FMT, index)));
+      return driver.findElement(By.cssSelector(String.format(ACCOUNT_CHECKBOX_FMT, index)));
     } catch (NoSuchElementException e) {
       return null;
     }

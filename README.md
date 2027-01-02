@@ -128,12 +128,14 @@ Account numbers and types are read from the sites, except at Westpac. The `accou
 | Revolut | The start of the CSV file name (`Revolut-GBP-Statement*.csv` gives `revolut-gbp`) | Always `DEBIT` |
 | Comm Bank | Account number on the webpage | Always `DEBIT` |
 | Westpac | Yours to choose: it isn't compared with the site. See below | Always `CREDIT CARD` |
-| Credit Mutuel | The CSV file name | Always `DEBIT` |
+| Credit Mutuel | The CSV file name: the last 11 digits of the number on the download page, without spaces | Always `DEBIT` |
 | UOB | Account number or account name on the dashboard | Always `DEBIT` |
 | OCBC | Account name on the dashboard | Set by `type` |
 | Great Eastern, Royal London | Policy number | `investment` |
 
 **Westpac:** one CSV is downloaded, with the last month of every account the export page selects. All of it goes into the first listed account. List one account only.
+
+**Credit Mutuel:** downloads one CSV per account of the site's download page, with every transaction the site still has. Approve the login in the mobile app when prompted. Transfers between accounts in different currencies aren't paired (see [Payees, categories and transfers](#payees-categories-and-transfers)): enter those by hand.
 
 **UOB:** downloads the *Download as Excel* statement from the account's Transactions section once per account (clicking the Transactions tab first when UOB shows the narrow tabbed layout), using UOB's default period (last 60 days, so it always covers the current and previous month). Approve the push notification on your phone when prompted; the optional "Money lock" promotion is dismissed automatically and a "logged out" page (login detected elsewhere) is handled by logging in again. UOB's login form sometimes fails to load and leaves a blank page; the page is then reloaded automatically (up to 3 attempts).
 
