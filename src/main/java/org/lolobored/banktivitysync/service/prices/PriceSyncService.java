@@ -9,7 +9,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.banktivity.PendingPrice;
 import org.lolobored.banktivitysync.model.banktivity.StoredPrice;
@@ -62,9 +65,19 @@ public class PriceSyncService {
   /**
    * Imports the pending prices and the new ones, one CLI call per symbol, leaving out those equal
    * to the security's latest price at their date. When Banktivity is open, asks to quit it; prices
-   * that can't be imported stay in the pending file.
+   * that can't be imported stay in the pending file. Two different new prices for one symbol and
+   * day are reported, and neither is written.
    */
   public SyncSummary sync(List<FundPrice> prices) {
+    conflicts(prices)
+        .forEach((day, values) ->
+            logger.error(
+                "Two different prices for [{}] on {}: {} — neither is written",
+                day.symbol(),
+                day.date(),
+                values.stream()
+                    .map(BigDecimal::toPlainString)
+                    .collect(Collectors.joining(" and "))));
     Map<String, Map<LocalDate, BigDecimal>> bySymbol = merged(prices);
     // in the file until they are written: the program may be stopped in the middle
     save(bySymbol);
@@ -115,10 +128,36 @@ public class PriceSyncService {
     for (PendingPrice p : pending.load()) {
       bySymbol.computeIfAbsent(p.symbol(), k -> new TreeMap<>()).put(p.date(), p.price());
     }
+    Set<Day> conflicting = conflicts(prices).keySet();
     for (FundPrice p : prices) {
+      if (conflicting.stream().anyMatch(day -> day.isOf(p))) continue;
       bySymbol.computeIfAbsent(p.symbol(), k -> new TreeMap<>()).put(p.date(), p.price());
     }
     return bySymbol;
+  }
+
+  /** A symbol, as first spelled, on a day. */
+  private record Day(String symbol, LocalDate date) {
+    /** Banktivity finds a symbol whatever its case. */
+    boolean isOf(FundPrice price) {
+      return symbol.equalsIgnoreCase(price.symbol()) && date.equals(price.date());
+    }
+  }
+
+  /** The days given more than one price, with those prices. */
+  private static Map<Day, Set<BigDecimal>> conflicts(List<FundPrice> prices) {
+    Map<Day, Set<BigDecimal>> byDay = new LinkedHashMap<>();
+    for (FundPrice p : prices) {
+      Day day =
+          byDay.keySet().stream()
+              .filter(d -> d.isOf(p))
+              .findFirst()
+              .orElseGet(() -> new Day(p.symbol(), p.date()));
+      // 1.5 and 1.50 are the same price
+      byDay.computeIfAbsent(day, k -> new TreeSet<>()).add(p.price());
+    }
+    byDay.values().removeIf(values -> values.size() < 2);
+    return byDay;
   }
 
   /** Doesn't fail: the prices can still be written into Banktivity. */

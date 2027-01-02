@@ -32,8 +32,7 @@ final class PolicyPrices {
       if (account.getFunds().isEmpty()) continue;
       logger.info("Fetching {} funds of policy [{}]", account.getFunds().size(), account.getId());
       FundMatcher.Result result =
-          FundMatcher.match(
-              account.getFunds(), policies.read(account.getId()), true, LocalDate.now());
+          FundMatcher.match(account.getFunds(), policies.read(account.getId()), LocalDate.now());
       result.prices().forEach(p -> logger.info("  {} {}", p.fund(), p.price().toPlainString()));
       prices.addAll(result.prices());
       problems.addAll(result.problems());

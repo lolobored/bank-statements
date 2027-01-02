@@ -75,13 +75,18 @@ public class YahooService implements SiteService {
         prices.add(new FundPrice(fund.getValue(), ticker, price, LocalDate.now()));
       } catch (RuntimeException e) {
         logger.warn("Could not read [{}]", ticker, e);
-        problems.add(ticker + ": " + e.getMessage());
+        problems.add(ticker + ": " + firstLine(e));
       }
     }
     if (prices.isEmpty() && !problems.isEmpty()) {
       throw new IllegalStateException("No price could be read: " + String.join("; ", problems));
     }
     return new SiteResult(List.of(), prices, problems);
+  }
+
+  /** Selenium's messages go on with the build, the system and the browser. */
+  private static String firstLine(Exception e) {
+    return String.valueOf(e.getMessage()).lines().findFirst().orElse("");
   }
 
   /**

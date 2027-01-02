@@ -323,8 +323,8 @@ public record FundRow(String name, BigDecimal price) {}
 
 public final class FundMatcher {
   public record Result(List<FundPrice> prices, List<String> problems) {}
-  /** @param partial whether a configured name may be only a part of the site's */
-  public static Result match(Map<String, String> funds, List<FundRow> rows, boolean partial, LocalDate date);
+  /** A configured name is the site's full name, case and spacing aside. */
+  public static Result match(Map<String, String> funds, List<FundRow> rows, LocalDate date);
   /** "1,234.50" as a number; null for anything that isn't one. */
   public static BigDecimal price(String text);
 }
@@ -340,22 +340,22 @@ public record SyncSummary(int imported, int updated, int unchanged, int pending)
 
 - [ ] **Step 1: Write `FundMatcherTest`**, with funds `{"Example Growth": "exgr"}` unless stated:
 
-| Rows | Partial | Expected |
-|---|---|---|
-| `EXAMPLE  growth` 1.5 | no | `exgr` 1.5 |
-| `RLP Example Growth` 1.5 | yes | `exgr` 1.5 |
-| `RLP Example Growth` 1.5 | no | a problem naming the fund and the names on the page |
-| `Example Growth` 1.5, `Example Growth Plus` 2 | yes | 1.5: an exact name wins |
-| `A Example Growth` 1.5, `B Example Growth` 2 | yes | a problem, no price |
-| `Example Growth` 1.5 twice | no | 1.5, once |
-| `Example Growth` null, or 0 | no | a problem, no price |
-| one of two funds missing | no | the other's price, and one problem |
+| Rows | Expected |
+|---|---|
+| `EXAMPLE  growth` 1.5 | `exgr` 1.5 |
+| `RLP Example Growth` 1.5 | a problem naming the fund and the names on the page, those containing it first |
+| `Example Growth Plus` 2, with `Example Growth Plus` also configured | its price; `Example Growth` is a problem |
+| `Example Growth` 1.5 twice | 1.5, once |
+| `Example Growth` 1.5 and 2 | a problem, no price |
+| `Example Growth` null, or 0 | a problem, no price |
+| one of two funds missing | the other's price, and one problem |
+| two configured names equal once normalized, with different symbols | a problem, no price |
 
 and `price("1,234.50")` is `1234.50`; `price("-")`, `price("N/A")`, `price("")` and `price(null)` are null.
 
 - [ ] **Step 2: Move the `QT` tests** `PriceSyncServiceTest`, `PendingPricesTest`, `OtpGateTest`, `MessagesOtpReaderTest` and `YahooFinanceServiceImplTest`. Symbol validation tests go, as Task 3 covers them, and so do those for funds without a symbol, which can't exist any more. Add to `PriceSyncServiceTest`: the same symbol from two accounts on the same day is imported once.
 - [ ] **Step 3: Run `./gradlew test --tests '*prices*' --tests '*otp*'`.** Expected: compilation fails.
-- [ ] **Step 4: Implement.** Yahoo receives its browser from the factory rather than creating one; a ticker that fails is a problem and the others go on, and the site only fails when every ticker did. Great Eastern and Royal London loop over accounts, `id` being the policy number, and match with `partial = true`. Add the `sqlite-jdbc` dependency.
+- [ ] **Step 4: Implement.** Yahoo receives its browser from the factory rather than creating one; a ticker that fails is a problem and the others go on, and the site only fails when every ticker did. Great Eastern and Royal London loop over accounts, `id` being the policy number, and match full names. Add the `sqlite-jdbc` dependency.
 - [ ] **Step 5: Wire it.** Register the three services, remove Task 3's "not available yet" skip, and add `--otp-messages` and `--otp-file` with the 180 s timeout and 2 s polling they have today. The script always passes `--otp-messages`. Call `sync` after the import. In a dry run it isn't called; Task 7 adds the preview.
 - [ ] **Step 6: Move the README parts** on OTP codes, price sync and the three sites from `../quote-downloader/README.md`, with the new field names.
 - [ ] **Step 7: Run `./gradlew test`.** Expected: PASS.
@@ -413,7 +413,7 @@ static SiteResult collect(Site site, Wanted wanted, Parts parts) throws Exceptio
   - `nothingReadAtAllIsAFailure`: everything throws → `collect` throws, so the site counts as failed
   - `anInterruptionIsNotAProblem`: `InterruptedException` from a part is rethrown
 - [ ] **Step 2: Run `./gradlew test --tests '*OCBC*'`.** Expected: compilation fails.
-- [ ] **Step 3: Implement.** A price is the figure whose label starts with `Last price`, read with `FundMatcher.price` and matched with `partial = false`. Prices are complete before `readTransactions` is called. `OCBCService` extends `SiteService` directly. An investment account without `banktivityAccount` gives no statement.
+- [ ] **Step 3: Implement.** A price is the figure whose label starts with `Last price`, read with `FundMatcher.price` and matched with `FundMatcher.match`. Prices are complete before `readTransactions` is called. `OCBCService` extends `SiteService` directly. An investment account without `banktivityAccount` gives no statement.
 - [ ] **Step 4: Wait for the dashboard.** `OCBCLoginPage.login` logs `OCBC: approve the login on your phone`, then waits up to 300 s for the URL to contain `/cfo/dashboard`, whatever `waitTime` is.
 - [ ] **Step 5: Run `./gradlew test`.** Expected: PASS. Update the README's "Investment accounts".
 - [ ] **Step 6: Commit** `feat: take OCBC fund prices from the Holdings tab, in the same login`

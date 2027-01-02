@@ -186,4 +186,17 @@ class YahooServiceTest {
         .hasMessageContaining("AAA")
         .hasMessageContaining("BBB");
   }
+
+  @Test
+  void onlyTheFirstLineOfSeleniumsMessageIsReported() throws Exception {
+    browser.price("AAA", "10.00");
+
+    SiteResult result = download("BBB", "bbb", "AAA", "aaa");
+
+    assertThat(result.problems())
+        .singleElement()
+        .asString()
+        .startsWith("BBB: Expected condition failed")
+        .doesNotContain("\n", "Build info");
+  }
 }

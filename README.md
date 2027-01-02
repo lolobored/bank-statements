@@ -111,7 +111,7 @@ An account can have both.
 | `id` | yes | The account's number on the website, or for OCBC its name on the dashboard. For `revolut`, the start of the file name, such as `revolut-gbp` |
 | `type` | OCBC and investment accounts | `debit`, `credit` or `investment`, in any case. `investment` only at `ocbc`, `great eastern` and `royal london` |
 | `banktivityAccount` | yes, except for a prices-only investment account | The account's name in Banktivity, where its transactions are created |
-| `funds` | `investment` | Banktivity's symbol for each fund name on the website |
+| `funds` | `investment` | Banktivity's symbol for each fund, by its full name on the website |
 | `importFrom` | `investment` with a `banktivityAccount` | `yyyy-MM-dd`. Nothing older is imported |
 | `loanAccount` | the same, for OCBC | The name in Banktivity of the loan that finances the funds |
 | `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency. Set this when a bank holds accounts in multiple currencies |
@@ -158,7 +158,7 @@ Prices go into the price history of a Banktivity security, dated the day of the 
 
 A price is written in the currency of the Banktivity security: choose the symbol of a security in the currency the site shows.
 
-Fund names are compared without regard to case and spacing, and the name in `funds` may be only a part of the name on the site. A name equal to the site's wins over one that is only a part of it. A fund that isn't on the page, that matches several funds there, or that has no price is reported, and the others are still read. A ticker that can't be read doesn't stop the other tickers. A fund held in two policies is written once.
+**A name in `funds` is the full name the site shows**, case and spacing aside: a part of it isn't enough, as it could match a similar fund once yours is sold. A fund that isn't found is reported with the names the page does show, those containing yours first: copy the full name from there into the config. A fund shown without a price is reported too, and the others are still read. If two accounts or tickers give the same symbol two different prices, it is logged as an error and neither is written. A ticker that can't be read doesn't stop the other tickers. A fund held in two policies is written once.
 
 ### One-time passwords by SMS
 
@@ -262,7 +262,7 @@ Disabled sites (`"enabled": false`) aren't checked, so a half-configured site ca
 | `otpSender`, `otpKeyword` | `otp`: `sender`, `keyword` |
 | `waitTime`, `enabled` | Unchanged |
 | `portfolioName` | The `id` of an account of type `investment` |
-| `fundId` | The name in the account's `funds`, or for `yahoo` the ticker in the site's `funds` |
+| `fundId` | The name in the account's `funds`, or for `yahoo` the ticker in the site's `funds`. `quotes.json` allowed a part of a fund's name: give the full one shown by the site |
 | `banktivitySymbol` | The symbol in `funds`. A fund without one is left out |
 | `fundName`, a fund's `currency` | Removed |
 | The `ocbc` entry | Removed: its funds are listed in the investment account of `ocbc` |

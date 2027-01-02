@@ -35,8 +35,8 @@ class PolicyPricesTest {
             policy -> {
               read.add(policy);
               return List.of(
-                  new FundRow("GL Example Growth", new BigDecimal("1.5")),
-                  new FundRow("GL Example Bond", new BigDecimal("2")));
+                  new FundRow("EXAMPLE GROWTH", new BigDecimal("1.5")),
+                  new FundRow("Example  Bond", new BigDecimal("2")));
             });
 
     assertThat(read).containsExactly("111", "333");

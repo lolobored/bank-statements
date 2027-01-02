@@ -190,11 +190,12 @@ still tried. `quote-downloader`'s OCBC login and fund pages are deleted, not mov
 for the dashboard is kept, with a 300 second budget for the push approval. It is separate from
 `waitTime`, so a broken page doesn't take 5 minutes to fail.
 
-**Fund names.** Compared without regard to case and spacing. Great Eastern and Royal London also
-accept a name contained in the site's, as today. A name that matches several rows is a problem, never
-a guess. A configured fund missing from the page is a problem for that fund only: today it fails the
-whole site, which would happen at OCBC as soon as a fund is sold. A fund held in two accounts is
-written once.
+**Fund names.** A configured name is the full name the site shows, compared without regard to case
+and spacing, at every site: there are no partial matches, as a sold fund's name could match a similar
+one. A configured fund missing from the page is a problem for that fund only, listing the names on
+the page: today it fails the whole site, which would happen at OCBC as soon as a fund is sold. A fund
+held in two accounts is written once; two different prices for a symbol on a day are a problem, and
+neither is written.
 
 **Transactions before prices.** Creating a trade may write its own price for that day, so the scraped
 price has to come last.

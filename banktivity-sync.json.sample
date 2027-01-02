@@ -60,7 +60,9 @@
     ]
   },
 
-  // Prices only (no banktivityAccount). "id" is the policy number
+  // Prices only (no banktivityAccount). "id" is the policy number.
+  // A fund's name is the full one the site shows (case and spacing aside). A name that isn't
+  // found is reported with those the page does show
   "great eastern": {
     "bitwarden": "Great Eastern",
     "otp": { "sender": "GE-LIFE", "keyword": "One-Time Password" },

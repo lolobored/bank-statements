@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -29,9 +30,22 @@ public class PendingPrices {
   private final ObjectMapper objectMapper =
       new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
   private final Path file;
+  private final Writer writer;
+
+  /** Writes the rows to a file. */
+  @FunctionalInterface
+  interface Writer {
+    void write(Path target, Object rows) throws IOException;
+  }
 
   public PendingPrices(Path file) {
     this.file = file;
+    this.writer = (target, rows) -> objectMapper.writeValue(target.toFile(), rows);
+  }
+
+  PendingPrices(Path file, Writer writer) {
+    this.file = file;
+    this.writer = writer;
   }
 
   public Path file() {
@@ -71,7 +85,10 @@ public class PendingPrices {
     }
   }
 
-  /** Replaces the pending prices; an empty list deletes the file. */
+  /**
+   * Replaces the pending prices; an empty list deletes the file. A save that fails or is stopped
+   * leaves the file as it was.
+   */
   public void save(List<PendingPrice> prices) {
     try {
       if (prices.isEmpty()) {
@@ -86,10 +103,27 @@ public class PendingPrices {
         row.put("price", p.price().toPlainString());
         rows.add(row);
       }
-      objectMapper.writeValue(file.toFile(), rows);
+      replace(rows);
     } catch (IOException e) {
       throw new BanktivityException(
           "could not write pending prices to " + file + ": " + e.getMessage(), e);
+    }
+  }
+
+  /** Writes next to the file, then moves over it in one step. */
+  private void replace(Object rows) throws IOException {
+    Path temporary =
+        Files.createTempFile(
+            file.toAbsolutePath().getParent(), file.getFileName().toString(), ".tmp");
+    try {
+      writer.write(temporary, rows);
+      try {
+        Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE);
+      } catch (AtomicMoveNotSupportedException e) {
+        Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING);
+      }
+    } finally {
+      Files.deleteIfExists(temporary);
     }
   }
 }

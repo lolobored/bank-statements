@@ -44,7 +44,8 @@ public class GreatEasternFundPage {
   //   cells[3] = value + units
   //   cells[4] = apportionment rate
   // Regex anchors on the date prefix to avoid capturing the year digits as part of the price.
-  // A row with the date but no number after it is a fund without a price; others aren't funds.
+  // Headers and totals apart, every named row is a fund, without a price when the cell has none:
+  // a fund left out would be reported as missing from the page.
   private static final String EXTRACT_FUNDS_JS =
       "var result = [];"
           + "var rows = document.querySelectorAll('table tr');"
@@ -53,12 +54,12 @@ public class GreatEasternFundPage {
           + "  if (cells.length < 3) continue;"
           + "  var name = cells[0].textContent.trim();"
           + "  var assetClass = cells[1].textContent.trim();"
-          + "  if (!name || assetClass.indexOf('Total') >= 0) continue;"
+          + "  if (!name || /^fund name$/i.test(name) || assetClass.indexOf('Total') >= 0) continue;"
           + "  var priceCellText = cells[2].textContent.trim();"
           + "  var m = priceCellText.match(/\\d{1,2}\\s+\\w+\\s+\\d{4}([\\d,.]+)\\s+([A-Z]{3})/);"
           + "  if (m) {"
           + "    result.push({ name: name, price: m[1].replace(/,/g, ''), currency: m[2] });"
-          + "  } else if (/\\d{1,2}\\s+\\w+\\s+\\d{4}/.test(priceCellText)) {"
+          + "  } else {"
           + "    result.push({ name: name, price: null });"
           + "  }"
           + "}"

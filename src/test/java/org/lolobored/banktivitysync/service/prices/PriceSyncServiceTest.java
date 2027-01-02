@@ -6,9 +6,12 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.StringReader;
 import java.math.BigDecimal;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayDeque;
@@ -19,9 +22,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.banktivity.PendingPrice;
@@ -31,7 +36,10 @@ import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
 import org.lolobored.banktivitysync.service.banktivity.WriteGuard;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class PriceSyncServiceTest {
 
   private static final LocalDate DAY = LocalDate.of(2026, 12, 30);
@@ -192,7 +200,7 @@ class PriceSyncServiceTest {
             new PendingPrice("rdfl", DAY.minusDays(1), new BigDecimal("0.924")),
             new PendingPrice("rdfl", DAY, new BigDecimal("0.900"))));
 
-    service.sync(List.of(price("rdfl", "0.933"), price("rdfl", "0.934")));
+    service.sync(List.of(price("rdfl", "0.934")));
 
     assertThat(runner.imports).containsExactly("2026-12-29=0.924, 2026-12-30=0.934");
   }
@@ -315,5 +323,56 @@ class PriceSyncServiceTest {
         .containsExactly(
             new PendingPrice("rdfl", DAY, new BigDecimal("0.933")),
             new PendingPrice("d05.si", DAY, new BigDecimal("62.17")));
+  }
+
+  @Test
+  void whenKeepingFailsTheSyncStillHasTheOlderAndTheNewPrices() {
+    Path file = dir.resolve("pending-prices.json");
+    new PendingPrices(file)
+        .save(List.of(new PendingPrice("rdfl", DAY.minusDays(1), new BigDecimal("0.924"))));
+    AtomicBoolean failed = new AtomicBoolean();
+    PendingPrices failingOnce =
+        new PendingPrices(
+            file,
+            (target, rows) -> {
+              if (!failed.getAndSet(true)) {
+                Files.writeString(target, "[{");
+                throw new IOException("disk full");
+              }
+              new ObjectMapper().writeValue(target.toFile(), rows);
+            });
+    PriceSyncService service =
+        new PriceSyncService(reader, writer, failingOnce, new BufferedReader(new StringReader("")));
+
+    service.keep(List.of(price("rdfl", "0.933")));
+    service.sync(List.of(price("rdfl", "0.933")));
+
+    assertThat(failed).isTrue();
+    assertThat(runner.imports).containsExactly("2026-12-29=0.924, 2026-12-30=0.933");
+  }
+
+  @Test
+  void twoDifferentPricesForOneDayAreNeitherWrittenNorKept(CapturedOutput output) {
+    PriceSyncService service = service("");
+    List<FundPrice> prices =
+        List.of(price("rdfl", "0.933"), price("d05.si", "62.17"), price("RDFL", "0.940"));
+
+    service.keep(prices);
+    assertThat(pending.load()).extracting(PendingPrice::symbol).containsExactly("d05.si");
+    SyncSummary summary = service.sync(prices);
+
+    assertThat(runner.symbols).containsExactly("d05.si");
+    assertThat(summary).isEqualTo(new SyncSummary(1, 0, 0, 0));
+    assertThat(pending.load()).isEmpty();
+    assertThat(output).containsOnlyOnce("Two different prices for [rdfl] on 2026-12-30");
+    assertThat(output).contains("0.933", "0.940");
+  }
+
+  @Test
+  void theSamePriceWrittenDifferentlyIsNotAConflict(CapturedOutput output) {
+    service("").sync(List.of(price("rdfl", "0.933"), price("rdfl", "0.9330")));
+
+    assertThat(runner.imports).containsExactly("2026-12-30=0.933");
+    assertThat(output).doesNotContain("Two different prices");
   }
 }

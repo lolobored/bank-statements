@@ -30,7 +30,9 @@ public class RoyalLondonFundPage {
   //   [0] Fund manager | [1] Fund name | [2] info-icon | [3] Units | [4] Price(p) | [5] Value(£) |
   // [6] Protected rights(£)
   // Also extracts the "Value as at DD/MM/YYYY" date cell to derive the price date.
-  // A row with units but no number as its price is a fund without a price; others aren't funds.
+  // Headers and totals apart, every named row is a fund, without a price when the cell has none:
+  // a fund left out would be reported as missing from the page. A totals row is named "Total" or
+  // "Totals", or starts so, followed by ":" or "value": funds can have "Total" in their name.
   private static final String EXTRACT_INVESTMENTS_JS =
       "var result = { funds: [], currency: 'GBP' };"
           + "var rows = document.querySelectorAll('table tr');"
@@ -39,10 +41,9 @@ public class RoyalLondonFundPage {
           + "  if (cells.length >= 6) {"
           + "    var name = cells[1].textContent.trim();"
           + "    var price = cells[4].textContent.trim().replace(/,/g, '');"
-          + "    var units = cells[3].textContent.trim().replace(/,/g, '');"
           + "    if (name && /^[\\d.]+$/.test(price)) {"
           + "      result.funds.push({ name: name, price: price });"
-          + "    } else if (name && /^[\\d.]+$/.test(units) && name.indexOf('Total') < 0) {"
+          + "    } else if (name && !/^(fund name$|totals?(\\s*:|\\s+value\\b|$))/i.test(name)) {"
           + "      result.funds.push({ name: name, price: null });"
           + "    }"
           + "  }"
