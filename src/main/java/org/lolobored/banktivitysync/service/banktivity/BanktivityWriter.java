@@ -35,6 +35,9 @@ public interface BanktivityWriter {
   /** Whether it can also import a dividend whose cash goes to another account. */
   boolean canImportIncome();
 
+  /** Whether it can also import a sale that pays a category, such as a fee. */
+  boolean canImportFees();
+
   /**
    * Creates the transactions as Banktivity's own import does: cleared, and shown as new, or as
    * matched for the second side of a transfer. When this fails with {@link #NOTHING_IMPORTED} in

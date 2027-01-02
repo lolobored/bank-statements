@@ -27,6 +27,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityTrade;
 import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.banktivity.ImportRule;
@@ -306,6 +307,11 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     return importHelp().contains("\"income\"");
   }
 
+  @Override
+  public boolean canImportFees() {
+    return importHelp().contains("\"Fees\"");
+  }
+
   /** Empty when the CLI can't be run. */
   private String importHelp() {
     try {
@@ -402,7 +408,23 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     NewTransaction.Security security = transaction.lines().get(0).security();
     if (security == null) return total.signum() < 0 ? "withdrawal" : "deposit";
     if (security.units() == null) return "dividend";
+    if (security.paidOut()) return "sell";
     return total.signum() < 0 ? "buy" : "sell";
+  }
+
+  @Override
+  public List<BanktivityTrade> trades(String accountName, LocalDate from) {
+    List<BanktivityTrade> trades = new ArrayList<>();
+    for (JsonNode trade : call("securities", "trades", "--start-date", from.toString())) {
+      if (!accountName.equals(trade.path("accountName").asText())) continue;
+      trades.add(
+          new BanktivityTrade(
+              LocalDate.parse(trade.path("date").asText()),
+              trade.path("symbol").asText(),
+              trade.path("shares").decimalValue(),
+              normalizeAmount(trade.path("amount").decimalValue())));
+    }
+    return trades;
   }
 
   @Override

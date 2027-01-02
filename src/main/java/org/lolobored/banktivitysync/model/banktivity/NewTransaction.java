@@ -28,12 +28,29 @@ public record NewTransaction(LocalDate date, String title, Long categoryId, List
    * @param units always positive, null for a dividend, as are the price and the fee
    * @param income what a dividend paid into another account, whose line has the cash: this line's
    *     amount is then 0. Null for anything else
+   * @param paidOut whether a sale paid the transaction's category, such as a fee. This line's
+   *     amount is then minus the proceeds, as Banktivity stores it, and the account's cash doesn't
+   *     change
    */
   public record Security(
-      String symbol, BigDecimal units, BigDecimal price, BigDecimal fee, BigDecimal income) {
+      String symbol,
+      BigDecimal units,
+      BigDecimal price,
+      BigDecimal fee,
+      BigDecimal income,
+      boolean paidOut) {
+
+    public Security(
+        String symbol, BigDecimal units, BigDecimal price, BigDecimal fee, BigDecimal income) {
+      this(symbol, units, price, fee, income, false);
+    }
 
     public Security(String symbol, BigDecimal units, BigDecimal price, BigDecimal fee) {
       this(symbol, units, price, fee, null);
+    }
+
+    public static Security paidOut(String symbol, BigDecimal units, BigDecimal price) {
+      return new Security(symbol, units, price, BigDecimal.ZERO, null, true);
     }
   }
 }

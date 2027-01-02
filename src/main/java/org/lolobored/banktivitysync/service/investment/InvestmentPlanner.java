@@ -2,22 +2,31 @@ package org.lolobored.banktivitysync.service.investment;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityTrade;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.service.dividends.DividendService;
+import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Buy;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Categorised;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Dividend;
+import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Fee;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Sell;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Transfer;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
 import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /** Takes an investment account's entries through the steps every download goes through. */
 @Service
 public class InvestmentPlanner {
+
+  private static final Logger logger = LoggerFactory.getLogger(InvestmentPlanner.class);
 
   private final DividendService dividendService;
 
@@ -32,17 +41,59 @@ public class InvestmentPlanner {
     statement.setAccountType(Account.INVESTMENT);
     statement.setCurrency(currency);
     statement.setInvestment(download);
-    for (InvestmentEntry entry : download.entries()) {
-      Transaction tx = new Transaction();
-      tx.setReference(entry.reference());
-      tx.setDate(entry.date());
-      tx.setAmount(entry.amount());
-      tx.setType(entry.amount().signum() < 0 ? Transaction.DEBIT_TYPE : Transaction.CREDIT_TYPE);
-      tx.setLabel(entry.details());
-      tx.setInvestment(entry);
-      statement.addTransaction(tx);
-    }
+    download.entries().forEach(entry -> statement.addTransaction(toTransaction(entry)));
     return statement;
+  }
+
+  private static Transaction toTransaction(InvestmentEntry entry) {
+    Transaction tx = new Transaction();
+    tx.setReference(entry.reference());
+    tx.setDate(entry.date());
+    tx.setAmount(entry.amount());
+    tx.setType(entry.amount().signum() < 0 ? Transaction.DEBIT_TYPE : Transaction.CREDIT_TYPE);
+    tx.setLabel(entry.details());
+    tx.setInvestment(entry);
+    return tx;
+  }
+
+  /**
+   * Adds the purchases and fees of policies that Banktivity doesn't have. They don't go through
+   * duplicate detection, which compares cash: a fee moves none.
+   *
+   * @param existing Banktivity's trades by account, for every account of these trades
+   */
+  public void addTrades(
+      ImportPlan plan, List<PolicyTrade> trades, Map<String, List<BanktivityTrade>> existing) {
+    TradeComparison comparison = TradeComparison.of(trades, existing);
+    for (TradeComparison.Doubt doubt : comparison.unclear()) {
+      PolicyTrade trade = doubt.trade();
+      BanktivityTrade entry = doubt.entry();
+      String note =
+          trade
+              + ": Banktivity has "
+              + entry.units().abs().toPlainString()
+              + " units for "
+              + entry.amount().abs().toPlainString()
+              + " on "
+              + entry.date();
+      plan.note("Not created, to check by hand: " + trade.banktivityAccount(), note);
+      logger.warn("Not created in [{}]: {}", trade.banktivityAccount(), note);
+    }
+    for (PolicyTrade trade : comparison.missing()) {
+      add(plan, trade.banktivityAccount(), toTransaction(entry(trade)), null);
+    }
+  }
+
+  private static InvestmentEntry entry(PolicyTrade t) {
+    BigDecimal amount = t.amount().negate();
+    return switch (t.kind()) {
+      case PURCHASE ->
+          new InvestmentEntry.Buy(
+              null, t.type(), t.date(), amount, t.symbol(), t.units(), t.price());
+      case FEE ->
+          new InvestmentEntry.Fee(
+              null, t.type(), t.date(), amount, t.symbol(), t.units(), t.price());
+    };
   }
 
   /**
@@ -63,6 +114,22 @@ public class InvestmentPlanner {
               "Sell " + s.symbol(),
               null,
               new NewTransaction.Security(s.symbol(), s.units(), s.price(), s.fee()));
+      case Buy b ->
+          ready(
+              plan,
+              account,
+              tx,
+              "Buy " + b.symbol(),
+              null,
+              new NewTransaction.Security(b.symbol(), b.units(), b.price(), BigDecimal.ZERO));
+      case Fee f ->
+          ready(
+              plan,
+              account,
+              tx,
+              "Policy fee " + f.symbol(),
+              "Fees",
+              NewTransaction.Security.paidOut(f.symbol(), f.units(), f.price()));
       case Categorised c -> ready(plan, account, tx, c.type(), c.category(), null);
       case Transfer t when t.otherAccount() != null -> {
         BigDecimal other = t.amount().negate();

@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityTrade;
 import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.ImportRule;
 import org.lolobored.banktivitysync.model.banktivity.InvestmentPosition;
@@ -67,4 +68,7 @@ public interface BanktivityService {
 
   /** The most recent price Banktivity has for a security on or before a date. */
   Optional<StoredPrice> latestPrice(String symbol, LocalDate date);
+
+  /** The account's purchases and sales of units since this date, included. */
+  List<BanktivityTrade> trades(String accountName, LocalDate from);
 }
