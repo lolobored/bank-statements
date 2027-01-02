@@ -1,6 +1,7 @@
 package org.lolobored.banktivitysync.service.browser;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -36,6 +37,12 @@ public class BrowserFactory {
     }
   }
 
+  /**
+   * After that, the site fails and the run goes on. Selenium's own limit is 5 minutes, which one
+   * site that doesn't answer would make the whole run wait.
+   */
+  private static final Duration PAGE_LOAD_LIMIT = Duration.ofMinutes(1);
+
   private final Browser browser;
   private final boolean headed;
   private final String regularUserAgent;
@@ -59,17 +66,24 @@ public class BrowserFactory {
     return switch (used) {
       case CHROME -> new ChromeDriver(chromeOptions(profile, downloads, headed, regularUserAgent));
       case FIREFOX -> new FirefoxDriver(firefoxOptions(profile, downloads));
-      case SAFARI -> new SafariDriver(new SafariOptions());
+      case SAFARI -> {
+        SafariOptions options = new SafariOptions();
+        options.setPageLoadTimeout(PAGE_LOAD_LIMIT);
+        yield new SafariDriver(options);
+      }
     };
   }
 
   static ChromeOptions chromeOptions(
       BrowserProfile profile, Path downloads, boolean headed, String regularUserAgent) {
-    return switch (profile) {
-      case BANK, BOT_PROTECTED -> bankChrome(profile, downloads, headed, regularUserAgent);
-      case PRICES -> pricesChrome(headed);
-      case FAST_PRICES -> fastPricesChrome();
-    };
+    ChromeOptions options =
+        switch (profile) {
+          case BANK, BOT_PROTECTED -> bankChrome(profile, downloads, headed, regularUserAgent);
+          case PRICES -> pricesChrome(headed);
+          case FAST_PRICES -> fastPricesChrome();
+        };
+    options.setPageLoadTimeout(PAGE_LOAD_LIMIT);
+    return options;
   }
 
   private static ChromeOptions bankChrome(
@@ -127,6 +141,7 @@ public class BrowserFactory {
 
   private FirefoxOptions firefoxOptions(BrowserProfile profile, Path downloads) {
     FirefoxOptions options = new FirefoxOptions();
+    options.setPageLoadTimeout(PAGE_LOAD_LIMIT);
     if (!headed && profile != BrowserProfile.BOT_PROTECTED) {
       options.addArguments("--headless");
     }
