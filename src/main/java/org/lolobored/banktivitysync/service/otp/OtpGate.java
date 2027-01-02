@@ -18,23 +18,23 @@ public class OtpGate {
   private static final Logger logger = LoggerFactory.getLogger(OtpGate.class);
 
   // Only one provider at a time may prompt for an OTP on the console, so it is clear which code to
-  // enter. Messages and files are read without it: a provider queuing behind another one could
-  // miss its own SMS, which is only searched MESSAGES_LOOKBACK back.
+  // enter. Messages and files are read without it, as they need no one's attention.
   private final Semaphore consoleSemaphore = new Semaphore(1);
 
   // false = read from stdin (default, bash mode); true = poll a file (claude/automation mode)
   private boolean fileMode = false;
 
-  /**
-   * How far back to look for the SMS: it is usually sent as soon as the credentials are submitted,
-   * which can be a few seconds before the OTP page is detected and the code is requested.
-   */
-  static final Duration MESSAGES_LOOKBACK = Duration.ofMinutes(2);
-
   // When set, codes are read from the macOS Messages database before falling back to stdin/file
   private MessagesOtpReader messagesReader;
   private Duration messagesTimeout;
   private Duration messagesPollInterval;
+
+  /**
+   * Only an SMS received since then counts. It can come before its code is requested, as it is sent
+   * when the credentials are submitted. One of an earlier run, even a minute ago, is refused by the
+   * site.
+   */
+  private Instant messagesSince;
 
   public void setFileMode(boolean fileMode) {
     this.fileMode = fileMode;
@@ -42,12 +42,13 @@ public class OtpGate {
 
   /**
    * Reads codes from the Messages database: polls for up to {@code timeout}, then falls back to the
-   * console or file mode.
+   * console or file mode. To call before any login, as an older SMS is ignored.
    */
   public void setMessagesMode(MessagesOtpReader reader, Duration timeout, Duration pollInterval) {
     this.messagesReader = reader;
     this.messagesTimeout = timeout;
     this.messagesPollInterval = pollInterval;
+    this.messagesSince = Instant.now();
   }
 
   /**
@@ -87,7 +88,6 @@ public class OtpGate {
 
   private Optional<String> readFromMessages(
       String providerName, String smsSender, String smsKeyword) throws InterruptedException {
-    Instant since = Instant.now().minus(MESSAGES_LOOKBACK);
     Instant deadline = Instant.now().plus(messagesTimeout);
     logger.info(
         "[{}] Waiting up to {}s for the OTP SMS from [{}] in Messages...",
@@ -95,7 +95,7 @@ public class OtpGate {
         messagesTimeout.toSeconds(),
         smsSender);
     while (true) {
-      Optional<String> code = messagesReader.findCode(smsSender, smsKeyword, since);
+      Optional<String> code = messagesReader.findCode(smsSender, smsKeyword, messagesSince);
       if (code.isPresent()) {
         logger.info("[{}] OTP code read from Messages", providerName);
         return code;

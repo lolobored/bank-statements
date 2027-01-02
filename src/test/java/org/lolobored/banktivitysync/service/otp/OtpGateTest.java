@@ -74,16 +74,18 @@ class OtpGateTest {
   }
 
   @Test
-  void messagesModeLooksBackForAnSmsThatArrivedBeforeTheRequest() throws Exception {
+  void anSmsCountsOnceTheRunStartedEvenBeforeTheRequest() throws Exception {
     FakeReader reader = new FakeReader(1);
     OtpGate gate = new OtpGate();
-    gate.setMessagesMode(reader, Duration.ofSeconds(5), Duration.ofMillis(10));
     Instant before = Instant.now();
+    gate.setMessagesMode(reader, Duration.ofSeconds(5), Duration.ofMillis(10));
+    Instant started = Instant.now();
+    Thread.sleep(20);
 
     gate.requestOtp("Great Eastern", tempDir.resolve("ge.txt"), "GE-LIFE", null);
 
-    assertThat(reader.sinces.get(0))
-        .isBefore(before.minus(OtpGate.MESSAGES_LOOKBACK).plusSeconds(1));
+    // one of an earlier run, a minute ago, would be refused by the site
+    assertThat(reader.sinces.get(0)).isBetween(before, started);
   }
 
   @Test
