@@ -2,9 +2,11 @@ package org.lolobored.banktivitysync;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.TreeSet;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.commons.text.similarity.LevenshteinDistance;
 
@@ -14,41 +16,39 @@ import org.apache.commons.text.similarity.LevenshteinDistance;
  */
 final class Options {
 
-  /** Given as --name=value. */
-  private static final Set<String> WITH_VALUE =
-      Set.of(
-          "banktivity-cli",
-          "banktivity-vault",
-          "browser",
-          "date",
-          "days",
-          "dedup-report",
-          "import-backups",
-          "import-plan",
-          "json",
-          "only",
-          "rules-report",
-          "rules-since",
-          "screenshots");
+  /** In a {@link #KNOWN} option, that it takes no value. */
+  private static final String NO_VALUE = "";
 
-  /** Without a value. --dry-run is the script's, and has its own message when it gets here. */
-  private static final Set<String> ALONE =
-      Set.of(
-          "dry-run",
-          "headed",
-          "month",
-          "monthly",
-          "otp-file",
-          "otp-messages",
-          "sequential",
-          "undo-import");
+  /** The script's option, which has a message of its own when it gets here. */
+  private static final String DRY_RUN = "dry-run";
 
-  static final Set<String> KNOWN = new TreeSet<>();
+  /** Every option, with how its value is written. */
+  static final Map<String, String> KNOWN =
+      new TreeMap<>(
+          Map.ofEntries(
+              Map.entry("banktivity-cli", "<path>"),
+              Map.entry("banktivity-vault", "<path>"),
+              Map.entry("browser", "<name>"),
+              Map.entry("date", "<yyyy-MM-dd>"),
+              Map.entry("days", "<n>"),
+              Map.entry("dedup-report", "<file>"),
+              Map.entry(DRY_RUN, NO_VALUE),
+              Map.entry("headed", NO_VALUE),
+              Map.entry("import-backups", "<dir>"),
+              Map.entry("import-plan", "<file>"),
+              Map.entry("json", "<path>"),
+              Map.entry("month", NO_VALUE),
+              Map.entry("monthly", NO_VALUE),
+              Map.entry("only", "prices or --only=transactions"),
+              Map.entry("otp-file", NO_VALUE),
+              Map.entry("otp-messages", NO_VALUE),
+              Map.entry("rules-report", "<file>"),
+              Map.entry("rules-since", "<yyyy-MM-dd>"),
+              Map.entry("screenshots", "<dir>"),
+              Map.entry("sequential", NO_VALUE),
+              Map.entry("undo-import", NO_VALUE)));
 
-  static {
-    KNOWN.addAll(WITH_VALUE);
-    KNOWN.addAll(ALONE);
-  }
+  private static final Pattern DASHES_AND_NAME = Pattern.compile("(-+)([A-Za-z0-9-]*)");
 
   /** How many letters a mistyped option may differ by to be recognised. */
   private static final int MAX_TYPOS = 2;
@@ -56,44 +56,58 @@ final class Options {
   private Options() {}
 
   /**
-   * What is wrong with the first argument that isn't a known option, if there is one. A value is
-   * never shown, as it may be a secret.
+   * What is wrong with the first argument that can't be accepted, if there is one. Only names of
+   * options are shown: anything else may be a secret.
    */
   static Optional<String> problem(List<String> args) {
-    String valueFor = null;
-    for (String arg : args) {
-      String written = arg.split("=", 2)[0];
-      if (!arg.startsWith("-") && valueFor != null) {
-        return refusal(
-            "--" + valueFor + " is followed by a space. Write --" + valueFor + "=<value>.");
+    String previous = null;
+    for (int i = 0; i < args.size(); i++) {
+      String arg = args.get(i);
+      Matcher matcher = DASHES_AND_NAME.matcher(arg);
+      if (!matcher.lookingAt()) {
+        String after = previous == null ? "" : ", after --" + previous + ",";
+        return refusal("argument " + (i + 1) + after + " is not an option.");
       }
-      if (!arg.startsWith("-")) {
-        return refusal("[" + written + "] is not an option.");
+      String name = matcher.group(2);
+      String value = KNOWN.get(name);
+      if (!matcher.group(1).equals("--") || value == null) {
+        return refusal("unknown option " + matcher.group() + "." + suggestion(name));
       }
-      String name = written.replaceFirst("^-+", "");
-      if (!arg.startsWith("--") || !KNOWN.contains(written.substring(2))) {
-        return refusal("unknown option " + written + "." + suggestion(name));
+      if (name.equals(DRY_RUN)) {
+        return Optional.of(
+            "--dry-run is an option of the banktivity-sync script, which takes it without a value."
+                + " The jar takes --import-plan=<file> instead");
       }
-      valueFor = WITH_VALUE.contains(name) && !arg.contains("=") ? name : null;
+      String rest = arg.substring(matcher.end());
+      if (value.equals(NO_VALUE)) {
+        if (!rest.isEmpty()) return Optional.of("--" + name + " takes no value");
+      } else if (!rest.startsWith("=") || rest.substring(1).isBlank()) {
+        return Optional.of("--" + name + " needs a value: " + written(name) + ", without a space");
+      }
+      previous = name;
     }
     return Optional.empty();
   }
 
   private static Optional<String> refusal(String problem) {
-    String options =
-        KNOWN.stream()
-            .map(name ->
-                "--"
-                    + name
-                    + (WITH_VALUE.contains(name) ? "=<value>" : "")
-                    + (name.equals("dry-run") ? " (with the banktivity-sync script)" : ""))
-            .collect(Collectors.joining(", "));
-    return Optional.of(problem + " The options are: " + options);
+    return Optional.of(
+        problem
+            + " The options are: "
+            + KNOWN.keySet().stream()
+                .map(name ->
+                    written(name)
+                        + (name.equals(DRY_RUN) ? " (with the banktivity-sync script)" : ""))
+                .collect(Collectors.joining(", ")));
+  }
+
+  private static String written(String name) {
+    String value = KNOWN.get(name);
+    return "--" + name + (value.equals(NO_VALUE) ? "" : "=" + value);
   }
 
   private static String suggestion(String name) {
     LevenshteinDistance distance = LevenshteinDistance.getDefaultInstance();
-    return KNOWN.stream()
+    return KNOWN.keySet().stream()
         .min(Comparator.comparing(known -> distance.apply(known, name)))
         .filter(known -> distance.apply(known, name) <= MAX_TYPOS)
         .map(known -> " Did you mean --" + known + "?")

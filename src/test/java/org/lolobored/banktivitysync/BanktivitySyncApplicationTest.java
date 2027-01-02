@@ -75,6 +75,10 @@ class BanktivitySyncApplicationTest {
   @TempDir Path directory;
 
   private boolean cleanupFails;
+
+  /** Runs once the sites are read and their files deleted. */
+  private Runnable beforeKeeping = () -> {};
+
   private Consumer<DedupReport> dedupDecides = report -> {};
 
   /** Ends the run in place of the JVM. */
@@ -94,6 +98,7 @@ class BanktivitySyncApplicationTest {
         @Override
         void delete(Path folder) throws IOException {
           super.delete(folder);
+          beforeKeeping.run();
           if (cleanupFails) throw new IOException("busy");
         }
       };
@@ -637,37 +642,57 @@ class BanktivitySyncApplicationTest {
         "--dry-run=true",
         "--undo-import --dry-run",
         "--dry-run=true --undo-import",
-        "--rules-report=rules.md --dry-run"
-      })
-  void theScriptsDryRunOptionIsRefused(String options, CapturedOutput output) {
-    failOnAnyImporterCall();
-
-    assertThatThrownBy(() -> run(UOB_AND_YAHOO, options.split(" "))).hasMessage("exit code 1");
-
-    assertThat(output)
-        .contains("--dry-run is an option of the banktivity-sync script", "--import-plan=<file>");
-    verifyNoInteractions(banktivity, writer, bitwarden, openBrowsers);
-  }
-
-  @ParameterizedTest
-  @ValueSource(
-      strings = {
         "--dry-runn",
         "--undo-import --dry-runn",
-        "--dry-runn --undo-import",
-        "--rules-report=rules.md --dry-runn",
         "-dry-run",
         "--undo-import -dry-run",
         "--undo-import prices",
-        "--undo-import --only prices"
+        "--undo-import --only prices",
+        "--undo-import=false",
+        "--json",
+        "--logging.file.name=run.log",
+        "--spring.config.location=elsewhere",
+        "--=hunter2"
       })
-  void anythingButAKnownOptionEndsTheRun(String options, CapturedOutput output) {
-    failOnAnyImporterCall();
+  void aRefusedArgumentEndsTheProgramBeforeSpringStarts(String options, CapturedOutput output) {
+    int code =
+        BanktivitySyncApplication.start(
+            options.split(" "), args -> fail("The program was started"));
 
-    assertThatThrownBy(() -> run(UOB_AND_YAHOO, options.split(" "))).hasMessage("exit code 1");
+    assertThat(code).isEqualTo(1);
+    assertThat(output).containsOnlyOnce("Nothing was done: ");
+    assertThat(output).doesNotContain("hunter2", "Exception", "\tat ");
+  }
 
-    assertThat(output).contains("Nothing was done", "The options are");
-    verifyNoInteractions(banktivity, writer, bitwarden, openBrowsers);
+  @Test
+  void theProgramStartsWithItsArguments() {
+    List<String> started = new ArrayList<>();
+    String[] options = {"--json=a folder/config.json", "--only=prices", "--headed"};
+
+    int code = BanktivitySyncApplication.start(options, args -> started.addAll(List.of(args)));
+
+    assertThat(code).isZero();
+    assertThat(started).containsExactly(options);
+  }
+
+  @Test
+  void pricesThatCannotBeKeptBeforeTheImportAreStillWritten(CapturedOutput output)
+      throws Exception {
+    when(writer.importPrices(any(), any())).thenReturn(new ImportResult(1, 0, 0));
+    Path imports = Files.createDirectories(directory.resolve("elsewhere"));
+    beforeKeeping = () -> directory.toFile().setWritable(false);
+
+    try {
+      importOneTransaction(
+          new AtomicBoolean(), () -> {}, List.of(examplePrice()), "--import-backups=" + imports);
+    } finally {
+      directory.toFile().setWritable(true);
+    }
+
+    assertThat(output).contains("could not write pending prices");
+    verify(writer).importAll(any());
+    verify(writer).importPrices(eq("exgr"), any());
+    assertThat(output).contains("Transactions: 1 created, 0 failed", "Prices: 1 imported");
   }
 
   private void failOnAnyImporterCall() {
@@ -729,15 +754,7 @@ class BanktivitySyncApplicationTest {
   }
 
   @ParameterizedTest
-  @ValueSource(
-      strings = {
-        "--rules-since=yesterday",
-        "--rules-since",
-        "--import-plan",
-        "--import-plan=",
-        "--dedup-report",
-        "--dedup-report="
-      })
+  @ValueSource(strings = {"--rules-since=yesterday", "--rules-since=2027-13-01"})
   void optionMistakesAreFoundBeforeTheCredentialsAreRead(String option, CapturedOutput output) {
     importer();
 

@@ -12,6 +12,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.IdentityHashMap;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.apache.commons.io.FileUtils;
@@ -104,13 +105,29 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   private final Logger logger = LoggerFactory.getLogger(BanktivitySyncApplication.class);
 
   public static void main(String[] args) {
-    SpringApplication.run(BanktivitySyncApplication.class, args);
+    int code = start(args, a -> SpringApplication.run(BanktivitySyncApplication.class, a));
+    if (code != 0) System.exit(code);
+  }
+
+  /**
+   * Starts the program, unless an argument is refused: Spring would already act on some of them,
+   * such as --logging.file.name.
+   *
+   * @return the exit code
+   */
+  static int start(String[] args, Consumer<String[]> program) {
+    Optional<String> problem = Options.problem(List.of(args));
+    if (problem.isPresent()) {
+      System.err.println("Nothing was done: " + problem.get());
+      return 1;
+    }
+    program.accept(args);
+    return 0;
   }
 
   @Override
   public void run(ApplicationArguments args) throws Exception {
-    Optional<String> refusal =
-        Options.problem(List.of(args.getSourceArgs())).or(() -> refusedOptions(args));
+    Optional<String> refusal = refusedCombination(args);
     if (refusal.isPresent()) {
       logger.error("Nothing was done: {}", refusal.get());
       exit(1);
@@ -136,14 +153,9 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
   /**
    * An undo deletes from the vault at once, and a report reads everything: what would limit either
-   * must not be silently ignored. Nor must --dry-run, which the script replaces.
+   * must not be silently ignored.
    */
-  private static Optional<String> refusedOptions(ApplicationArguments args) {
-    if (args.containsOption("dry-run")) {
-      return Optional.of(
-          "--dry-run is an option of the banktivity-sync script, which takes it without a value."
-              + " The jar takes --import-plan=<file> instead");
-    }
+  private static Optional<String> refusedCombination(ApplicationArguments args) {
     if (args.containsOption("undo-import")) {
       if (args.containsOption("import-plan")) {
         return Optional.of(
@@ -185,7 +197,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     boolean dryRun = args.containsOption("import-plan");
     LocalDate startingDate = startingDate(args);
     Browser browser = browser(args);
-    checkReportOptions(args);
+    // only to refuse a wrong date now, rather than after the logins
+    rulesSince(args);
     setUpOneTimePasswords(args);
 
     if (only == Only.EVERYTHING) {
@@ -332,19 +345,6 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       }
     }
     return startingDate;
-  }
-
-  /** A mistake here would otherwise only show after the logins. */
-  private void checkReportOptions(ApplicationArguments args) {
-    for (String option : List.of("import-plan", "dedup-report")) {
-      if (!args.containsOption(option)) continue;
-      List<String> values = args.getOptionValues(option);
-      if (values.isEmpty() || StringUtils.isBlank(values.get(0))) {
-        logger.error("--{} needs a file: --{}=<file>", option, option);
-        exit(1);
-      }
-    }
-    rulesSince(args);
   }
 
   private static Browser browser(ApplicationArguments args) throws Exception {
@@ -846,9 +846,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
   private LocalDate rulesSince(ApplicationArguments args) {
     if (args.containsOption("rules-since")) {
-      List<String> values = args.getOptionValues("rules-since");
       try {
-        return LocalDate.parse(values.isEmpty() ? "" : values.get(0));
+        return LocalDate.parse(args.getOptionValues("rules-since").get(0));
       } catch (DateTimeParseException e) {
         logger.error("--rules-since needs a date: --rules-since=yyyy-MM-dd");
         exit(1);

@@ -19,13 +19,47 @@ import org.junit.jupiter.params.provider.ValueSource;
 class OptionsTest {
 
   @Test
-  void everyKnownOptionIsAccepted() {
-    assertThat(Options.KNOWN).isNotEmpty();
-    for (String option : Options.KNOWN) {
-      assertThat(problem("--" + option)).as(option).isEmpty();
-      assertThat(problem("--" + option + "=value")).as(option).isEmpty();
-    }
+  void everyKnownOptionIsAcceptedAsItIsMeant() {
+    assertThat(Options.KNOWN).containsKeys("json", "headed");
+    Options.KNOWN.forEach((option, value) -> {
+      if (option.equals("dry-run")) return;
+      String written = "--" + option + (value.isEmpty() ? "" : "=a folder/with = signs");
+      assertThat(problem(written)).as(option).isEmpty();
+    });
     assertThat(problem()).isEmpty();
+  }
+
+  @Test
+  void anOptionWithoutAValueIsRefusedWithAny() {
+    Options.KNOWN.forEach((option, value) -> {
+      if (!value.isEmpty() || option.equals("dry-run")) return;
+      for (String given : List.of("=false", "=true", "=", ":x")) {
+        assertThat(problem("--" + option + given))
+            .startsWith("--" + option + " takes no value")
+            .doesNotContain("--" + option + given);
+      }
+    });
+    assertThat(problem("--undo-import=false")).contains("takes no value");
+  }
+
+  @Test
+  void anOptionThatNeedsAValueIsRefusedWithoutOne() {
+    Options.KNOWN.forEach((option, value) -> {
+      if (value.isEmpty()) return;
+      for (String given : List.of("", "=", "= ")) {
+        assertThat(problem("--" + option + given))
+            .startsWith("--" + option + " needs a value: --" + option + "=" + value);
+      }
+    });
+    assertThat(problem("--only")).contains("--only=prices or --only=transactions");
+  }
+
+  @Test
+  void theScriptsDryRunOptionHasItsOwnMessage() {
+    for (String form : List.of("--dry-run", "--dry-run=true", "--dry-run=")) {
+      assertThat(problem(form))
+          .contains("--dry-run is an option of the banktivity-sync script", "--import-plan=<file>");
+    }
   }
 
   @ParameterizedTest
@@ -48,25 +82,38 @@ class OptionsTest {
   }
 
   @Test
-  void aWordThatIsNoOptionIsNamed() {
-    assertThat(problem("prices")).contains("[prices]", "--only");
-    // the script puts --otp-messages, which takes no value, before the user's options
-    assertThat(problem("--otp-messages", "prices")).contains("[prices]");
+  void aWordThatIsNoOptionIsToldByItsPosition() {
+    assertThat(problem("hunter2")).startsWith("argument 1 is not an option");
+    assertThat(problem("--json=a", "--otp-messages", "hunter2"))
+        .startsWith("argument 3, after --otp-messages, is not an option")
+        .doesNotContain("hunter2");
   }
 
   @Test
   void aValueAfterASpaceIsToldByItsOption() {
-    assertThat(problem("--only", "prices")).contains("--only=<value>").doesNotContain("[prices]");
+    assertThat(problem("--json=a", "--only", "hunter2"))
+        .startsWith("--only needs a value: --only=prices or --only=transactions")
+        .doesNotContain("hunter2");
   }
 
   @ParameterizedTest
   @ValueSource(
       strings = {
         "--password=hunter2",
+        "--password:hunter2",
+        "--password.hunter2",
         "--password hunter2",
         "-password=hunter2",
         "password=hunter2",
-        "--json hunter2"
+        "password:hunter2",
+        "--=hunter2",
+        "-- hunter2",
+        "=hunter2",
+        "--json hunter2",
+        "--json:hunter2",
+        "--headed=hunter2",
+        "--headed hunter2",
+        "--dry-run=hunter2"
       })
   void aValueIsNeverShown(String commandLine) {
     assertThat(problem(commandLine.split(" "))).isNotEmpty().doesNotContain("hunter2");
@@ -83,7 +130,10 @@ class OptionsTest {
       }
     }
 
-    assertThat(Options.KNOWN).containsExactlyInAnyOrderElementsOf(read);
+    // refused before anything reads it
+    read.add("dry-run");
+
+    assertThat(Options.KNOWN.keySet()).containsExactlyInAnyOrderElementsOf(read);
   }
 
   @Test
@@ -95,7 +145,7 @@ class OptionsTest {
 
     assertThat(found("--([a-z-]+)", passing))
         .contains("json", "otp-messages", "import-plan", "dedup-report")
-        .isSubsetOf(Options.KNOWN)
+        .isSubsetOf(Options.KNOWN.keySet())
         .doesNotContain("dry-run");
   }
 
