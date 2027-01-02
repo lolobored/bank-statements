@@ -41,11 +41,11 @@ import org.lolobored.banktivitysync.service.directimport.DirectImporter;
 import org.lolobored.banktivitysync.service.dividends.DividendMatches;
 import org.lolobored.banktivitysync.service.dividends.DividendService;
 import org.lolobored.banktivitysync.service.dividends.DividendTable;
-import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
 import org.lolobored.banktivitysync.service.investment.HoldingsComparison;
 import org.lolobored.banktivitysync.service.investment.InvestmentDownload;
 import org.lolobored.banktivitysync.service.investment.InvestmentPlanner;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
 import org.lolobored.banktivitysync.service.otp.MessagesOtpReader;
 import org.lolobored.banktivitysync.service.otp.OtpGate;
 import org.lolobored.banktivitysync.service.prices.PendingPrices;
@@ -261,8 +261,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                             args,
                             withTransactions,
                             policies(withTransactions, config.disabledPolicies()),
-                            outcome.statements(),
-                            outcome.dividends(),
+                            outcome,
                             startingDate,
                             plan,
                             importedFiles,
@@ -285,6 +284,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                   return true;
                 }));
     summary.dividends(plan.getHeldCredits());
+    summary.policyTrades(plan.getHeldTrades());
     if (openBrowsers.isClosing()) summary.problem("The run was interrupted before its end");
     else deleteFiles(importedFiles);
 
@@ -429,7 +429,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
    *
    * @param sites those read for their transactions
    * @param policies those whose dividends' credits are recognised
-   * @param dividends those read for these policies
+   * @param outcome what was read, with the dividends and trades of these policies
    * @param importedFiles gets the files downloaded by hand of which nothing is left to import
    * @return whether all went well
    */
@@ -437,15 +437,15 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       ApplicationArguments args,
       List<Site> sites,
       List<Account> policies,
-      List<Statement> statements,
-      List<PolicyDividend> dividends,
+      SiteRunner.Outcome outcome,
       LocalDate startingDate,
       ImportPlan plan,
       List<Path> importedFiles,
       SyncRun.Summary summary)
       throws IOException {
     boolean dryRun = args.containsOption("import-plan");
-    List<Statement> downloaded = statements;
+    List<Statement> downloaded = outcome.statements();
+    List<Statement> statements = downloaded;
     Map<String, Account> accountSettings = accountSettings(sites);
 
     // Apply per-account currency overrides
@@ -456,7 +456,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
     // with every credit, so that the dividend of one Banktivity has isn't taken for another's
     DividendMatches matches =
-        dividendService.match(policies, dividends, statements, LocalDate.now());
+        dividendService.match(policies, outcome.dividends(), statements, LocalDate.now());
 
     // by Banktivity account; the steps below only keep the transactions
     Map<String, InvestmentDownload> investments = new LinkedHashMap<>();
@@ -483,6 +483,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 + accountSettings.get(id).getBanktivityAccount()
                 + "] could not be read in Banktivity: nothing is imported into it"));
 
+    boolean tradesCompared = planTrades(plan, outcome, startingDate, summary);
     fill(
         plan,
         args,
@@ -512,7 +513,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
               differences.forEach(d ->
                   plan.note(
                       "The bank's holdings and Banktivity, before this import: " + account, d)));
-      return plan.getErrors().isEmpty() && unreadable.isEmpty();
+      return plan.getErrors().isEmpty() && unreadable.isEmpty() && tradesCompared;
     }
     if (openBrowsers.isClosing()) return false;
     Set<String> waiting = new HashSet<>(plan.getHeldAccounts());
@@ -525,7 +526,56 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         .filter(s -> s.getSource() != null)
         .filter(s -> nothingLeft(s, accountSettings, startingDate, waiting))
         .forEach(s -> importedFiles.add(s.getSource()));
-    return true;
+    return tradesCompared;
+  }
+
+  /**
+   * Adds the purchases and fees of policies that Banktivity doesn't have. They don't depend on any
+   * bank.
+   *
+   * @return whether Banktivity's could be read for every policy's account
+   */
+  private boolean planTrades(
+      ImportPlan plan,
+      SiteRunner.Outcome outcome,
+      LocalDate startingDate,
+      SyncRun.Summary summary) {
+    outcome
+        .toCheck()
+        .forEach((account, notes) ->
+            notes.forEach(note -> {
+              plan.holdTrade(account, note);
+              logger.warn("Not created in [{}]: {}", account, note);
+            }));
+    Map<String, List<PolicyTrade>> byAccount =
+        outcome.trades().stream()
+            .filter(trade -> !trade.date().isBefore(startingDate))
+            .collect(
+                Collectors.groupingBy(
+                    PolicyTrade::banktivityAccount, LinkedHashMap::new, Collectors.toList()));
+    boolean compared = true;
+    for (var account : byAccount.entrySet()) {
+      List<PolicyTrade> trades = account.getValue();
+      LocalDate from =
+          trades.stream()
+              .map(trade -> trade.date().minusDays(trade.dateTolerance()))
+              .min(Comparator.naturalOrder())
+              .orElseThrow();
+      try {
+        investmentPlanner.addTrades(
+            plan,
+            trades,
+            Map.of(account.getKey(), banktivityService.trades(account.getKey(), from)));
+      } catch (BanktivityException e) {
+        summary.problem(
+            "["
+                + account.getKey()
+                + "] could not be read in Banktivity, so no purchase or fee is created in it: "
+                + e.getMessage());
+        compared = false;
+      }
+    }
+    return compared;
   }
 
   /** Whether Banktivity now has every transaction of a statement, in a run that succeeded. */
@@ -737,7 +787,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       }
     }
     if (banktivityAccountOf.isEmpty()) {
-      logger.warn("Nothing to import");
+      if (plan.getReady().isEmpty()) logger.warn("Nothing to import");
     } else {
       LocalDate since = rulesSince(args);
       try {
@@ -805,7 +855,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   /** The Banktivity accounts the sites' transactions go to. */
   static List<String> banktivityAccounts(List<Site> sites) {
     return sites.stream()
-        // a policy's account only gets dividends, paid into a bank account
+        // a policy's account gets no bank transaction, nor the other side of a transfer
         .filter(site -> !paysDividendsElsewhere(site))
         .flatMap(site -> site.getAccounts().stream())
         .map(Account::getBanktivityAccount)

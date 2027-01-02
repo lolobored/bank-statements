@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.lolobored.banktivitysync.service.dividends.DividendRow;
+import org.lolobored.banktivitysync.service.investment.policy.FundTransactionRow;
 import org.lolobored.banktivitysync.service.prices.FundMatcher;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.openqa.selenium.By;
@@ -67,18 +68,20 @@ public class GreatEasternFundPage {
           + "}"
           + "return result;";
 
-  // The rows of every table with a header row that has the three titles, each in a cell of its own:
-  // a table used for the page's layout has them all in one.
-  // Only a screenshot of this table was seen (January 2027), not its HTML, so:
+  // The rows of every table with a header row that has all the titles, each in a cell of its own: a
+  // table used for the page's layout has them all in one. Arguments: the titles, the names their
+  // texts are returned under, and a text that only the cells of a real row have. Each row also has
+  // the number of its "table".
+  // Only screenshots of these tables were seen (January 2027), not their HTML, so:
   // - titles are compared without spaces and case, in th or td cells
   // - textContent is read, as the section may be collapsed
-  // - columns are counted with colSpan and rowSpan. A fund may span rows, but a method or payment
+  // - columns are counted with colSpan and rowSpan. The first title's cell may span rows. Another
   //   that does is left blank, which is reported: whose it is isn't sure
   // - a row with a single cell is a message such as "No records found"
   // Empty only when such a message is all there is. Null when nothing is understood: no such table,
   // or titles without any row, which may be in another table.
-  private static final String EXTRACT_DIVIDENDS_JS =
-      "var titles = ['fundname', 'disbursementmethod', 'paymentamount'];"
+  private static final String EXTRACT_ROWS_JS =
+      "var titles = arguments[0]; var keys = arguments[1]; var marker = arguments[2];"
           + "function plain(text) { return text.replace(/\\s+/g, '').toLowerCase(); }"
           + "var tables = document.querySelectorAll('table');"
           + "var result = []; var message = false; var titlesOnly = false;"
@@ -117,29 +120,48 @@ public class GreatEasternFundPage {
           + "    if (onlyTitles || names.join('|') === header || names.join('') === '') continue;"
           + "    understood = true;"
           + "    if (row.cells.length === 1 && spanned.length === 0) {"
-          + "      if (names.join('').indexOf('directcredit') < 0) { message = true; continue; }"
-          + "      result.push({ fund: cells.join(''), method: '', payment: '' });"
-          + "      continue;"
+          + "      if (names.join('').indexOf(marker) < 0) { message = true; continue; }"
+          + "      cells = [cells.join('')]; columns.forEach(function(x, i) { if (i) spanned[x] = true; });"
+          + "      cells[columns[0]] = cells[0];"
           + "    }"
-          + "    result.push({ fund: cells[columns[0]] || '',"
-          + "      method: spanned[columns[1]] ? '' : cells[columns[1]] || '',"
-          + "      payment: spanned[columns[2]] ? '' : cells[columns[2]] || '' });"
+          + "    var texts = { table: String(t) };"
+          + "    columns.forEach(function(x, i) {"
+          + "      texts[keys[i]] = i > 0 && spanned[x] ? '' : cells[x] || '';"
+          + "    });"
+          + "    result.push(texts);"
           + "  }"
           + "  if (columns && !understood) titlesOnly = true;"
           + "}"
           + "return result.length || (message && !titlesOnly) ? result : null;";
 
-  private static final int MAX_DIVIDENDS_WAIT_SECONDS = 10;
+  /** A table of the page, whose rows are returned under these names. */
+  private record Table(String name, List<String> titles, List<String> keys, String marker) {}
+
+  private static final Table DIVIDENDS =
+      new Table(
+          "Dividend/Coupon Information",
+          List.of("fundname", "disbursementmethod", "paymentamount"),
+          List.of("fund", "method", "payment"),
+          "directcredit");
+
+  private static final Table FUND_TRANSACTIONS =
+      new Table(
+          "Fund Transaction Records",
+          List.of("transactiontype", "priceeffectivedate", "transactionunits", "transactionamount"),
+          List.of("typeAndFund", "date", "priceAndUnits", "amount"),
+          "--");
+
+  private static final int MAX_TABLE_WAIT_SECONDS = 10;
 
   private final WebDriver driver;
   private final WebDriverWait wait;
-  private final Duration dividendsWait;
+  private final Duration tableWait;
   private final String dashboardUrl;
 
   public GreatEasternFundPage(WebDriver driver, int waitSeconds, String dashboardUrl) {
     this.driver = driver;
     this.wait = new WebDriverWait(driver, Duration.ofSeconds(waitSeconds));
-    this.dividendsWait = Duration.ofSeconds(Math.min(waitSeconds, MAX_DIVIDENDS_WAIT_SECONDS));
+    this.tableWait = Duration.ofSeconds(Math.min(waitSeconds, MAX_TABLE_WAIT_SECONDS));
     this.dashboardUrl = dashboardUrl;
   }
 
@@ -154,37 +176,55 @@ public class GreatEasternFundPage {
    * @throws RuntimeException when it has no table of them, or one that isn't understood
    */
   public List<DividendRow> readDividends() {
-    List<Map<String, String>> rows;
-    try {
-      // the rows too, as they may come after the titles
-      rows =
-          new WebDriverWait(driver, dividendsWait)
-              .until(d -> {
-                List<Map<String, String>> shown = extractDividends();
-                return shown == null || shown.isEmpty() ? null : shown;
-              });
-    } catch (TimeoutException e) {
-      rows = extractDividends();
-    }
-    if (rows == null) {
-      throw new RuntimeException(
-          "The \"Dividend/Coupon Information\" table is missing or can't be understood: page"
-              + " structure may have changed.");
-    }
-    if (rows.isEmpty()) {
-      logger.warn(
-          "The dividend table shows no dividend after {} seconds", dividendsWait.toSeconds());
-    }
-    logger.info("Found {} dividend rows", rows.size());
-    return rows.stream()
+    return rows(DIVIDENDS, "dividend").stream()
         .map(row -> new DividendRow(row.get("fund"), row.get("method"), row.get("payment")))
         .toList();
   }
 
+  /** The purchases, fees and bonuses on that page, in the same way. */
+  public List<FundTransactionRow> readFundTransactions() {
+    return rows(FUND_TRANSACTIONS, "fund transaction").stream()
+        .map(row ->
+            new FundTransactionRow(
+                Integer.parseInt(row.get("table")),
+                row.get("typeAndFund"),
+                row.get("date"),
+                row.get("priceAndUnits"),
+                row.get("amount")))
+        .toList();
+  }
+
+  private List<Map<String, String>> rows(Table table, String what) {
+    List<Map<String, String>> rows;
+    try {
+      // the rows too, as they may come after the titles
+      rows =
+          new WebDriverWait(driver, tableWait)
+              .until(d -> {
+                List<Map<String, String>> shown = extract(table);
+                return shown == null || shown.isEmpty() ? null : shown;
+              });
+    } catch (TimeoutException e) {
+      rows = extract(table);
+    }
+    if (rows == null) {
+      throw new RuntimeException(
+          "The \""
+              + table.name()
+              + "\" table is missing or can't be understood: page structure may have changed.");
+    }
+    if (rows.isEmpty()) {
+      logger.warn("The page shows no {} after {} seconds", what, tableWait.toSeconds());
+    }
+    logger.info("Found {} {} rows", rows.size(), what);
+    return rows;
+  }
+
   @SuppressWarnings("unchecked")
-  private List<Map<String, String>> extractDividends() {
+  private List<Map<String, String>> extract(Table table) {
     return (List<Map<String, String>>)
-        ((JavascriptExecutor) driver).executeScript(EXTRACT_DIVIDENDS_JS);
+        ((JavascriptExecutor) driver)
+            .executeScript(EXTRACT_ROWS_JS, table.titles(), table.keys(), table.marker());
   }
 
   private void navigateToPolicyDetails(String policyNumber) {

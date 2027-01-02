@@ -890,4 +890,80 @@ class BanktivityCliServiceImplTest {
 
     assertThat(output).contains("Could not delete the temporary file");
   }
+
+  @Test
+  void importsAPurchaseAndAFeePaidBySellingUnits() throws IOException {
+    BigDecimal price = new BigDecimal("1.25");
+    LocalDate day = LocalDate.of(2026, 12, 14);
+    NewTransaction purchase =
+        new NewTransaction(
+            day,
+            "Buy EXIN",
+            null,
+            List.of(
+                new NewTransaction.Line(
+                    "policy",
+                    new BigDecimal("-2000"),
+                    "Net Investment Premium",
+                    new NewTransaction.Security(
+                        "EXIN", new BigDecimal("1600"), price, BigDecimal.ZERO))));
+    NewTransaction fee =
+        new NewTransaction(
+            day,
+            "Policy fee EXIN",
+            12L,
+            List.of(
+                new NewTransaction.Line(
+                    "policy",
+                    new BigDecimal("-50"),
+                    "Policy Fee",
+                    NewTransaction.Security.paidOut("EXIN", new BigDecimal("40"), price))));
+
+    JsonNode file = imported(List.of(purchase, fee), "[{\"id\":7},{\"id\":8}]", new ArrayList<>());
+
+    assertThat(file)
+        .isEqualTo(
+            new ObjectMapper()
+                .readTree(
+                    """
+                    [{"date":"2026-12-14","title":"Buy EXIN","transaction_type":"buy",
+                      "line_items":[{"account_name":"policy","amount":-2000,"cleared":true,
+                        "details":"Net Investment Premium","match":"new",
+                        "security":{"symbol":"EXIN","shares":1600,"price_per_share":1.25,"fee":0}}]},
+                     {"date":"2026-12-14","title":"Policy fee EXIN","transaction_type":"sell",
+                      "line_items":[{"account_name":"policy","amount":-50,"cleared":true,
+                        "details":"Policy Fee","match":"new",
+                        "security":{"symbol":"EXIN","shares":40,"price_per_share":1.25,"fee":0}},
+                       {"account_id":12,"amount":50}]}]
+                    """));
+  }
+
+  @Test
+  void knowsWhetherTheCliCanImportFees() {
+    String help = "USAGE: transactions import --file <file>";
+    assertThat(recording(help + " {\"account_name\": \"Fees\"}").canImportFees()).isTrue();
+    assertThat(recording(help + " Shares and Fees are positive").canImportFees()).isFalse();
+  }
+
+  @Test
+  void readsTheTradesOfOneAccount() {
+    BanktivityCliServiceImpl service =
+        recording(
+            """
+            [{"id":3,"accountName":"policy","amount":-2000,"date":"2026-12-16","shares":1600.0,
+              "symbol":"EXIN","type":"Buy"},
+             {"id":4,"accountName":"funds","amount":50,"date":"2026-12-14","shares":-40,
+              "symbol":"EXIN","type":"Sell"}]
+            """);
+
+    assertThat(service.trades("policy", LocalDate.of(2026, 11, 1)))
+        .singleElement()
+        .satisfies(t -> {
+          assertThat(t.date()).isEqualTo("2026-12-16");
+          assertThat(t.symbol()).isEqualTo("EXIN");
+          assertThat(t.units()).isEqualByComparingTo("1600");
+          assertThat(t.amount()).isEqualByComparingTo("-2000");
+        });
+    assertThat(calls.get(0)).containsSequence("securities", "trades", "--start-date", "2026-11-01");
+  }
 }

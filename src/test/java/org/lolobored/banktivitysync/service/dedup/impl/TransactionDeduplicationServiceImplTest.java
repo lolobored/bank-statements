@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityTrade;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
@@ -464,6 +465,11 @@ class TransactionDeduplicationServiceImplTest {
   }
 
   private static class FakeBanktivity implements BanktivityService {
+
+    @Override
+    public List<BanktivityTrade> trades(String accountName, LocalDate from) {
+      throw new UnsupportedOperationException();
+    }
 
     @Override
     public List<org.lolobored.banktivitysync.model.banktivity.Security> securities() {

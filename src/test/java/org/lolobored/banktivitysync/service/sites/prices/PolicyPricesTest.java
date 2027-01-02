@@ -12,8 +12,11 @@ import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
@@ -24,6 +27,8 @@ import org.lolobored.banktivitysync.service.browser.OpenBrowsers;
 import org.lolobored.banktivitysync.service.config.ConfigReader;
 import org.lolobored.banktivitysync.service.dividends.DividendRow;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
+import org.lolobored.banktivitysync.service.investment.policy.FundTransactionRow;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
@@ -90,6 +95,16 @@ class PolicyPricesTest {
       PolicyPrices.PolicyFunds policies,
       Supplier<List<DividendRow>> dividends)
       throws Exception {
+    return read(site, wanted, policies, dividends, null);
+  }
+
+  private SiteResult read(
+      Site site,
+      Wanted wanted,
+      PolicyPrices.PolicyFunds policies,
+      Supplier<List<DividendRow>> dividends,
+      Supplier<List<FundTransactionRow>> transactions)
+      throws Exception {
     return PolicyPrices.read(
         site,
         wanted,
@@ -98,6 +113,7 @@ class PolicyPricesTest {
           return policies.read(policy);
         },
         dividends,
+        transactions,
         stopped::get,
         () -> pages.add(opened.get(opened.size() - 1)));
   }
@@ -209,20 +225,23 @@ class PolicyPricesTest {
         };
 
     assertThatThrownBy(() ->
-            PolicyPrices.read(twoPolicies(), PRICES, failing, null, driver, browsers, arguments))
+            PolicyPrices.read(
+                twoPolicies(), PRICES, failing, null, null, driver, browsers, arguments))
         .hasMessageContaining("could not be read: down");
     assertThat(folder.toFile().list()).anyMatch(name -> name.startsWith("error-great eastern-"));
 
     when(browsers.isClosing()).thenReturn(true);
     assertThatThrownBy(() ->
-            PolicyPrices.read(twoPolicies(), PRICES, failing, null, driver, browsers, arguments))
+            PolicyPrices.read(
+                twoPolicies(), PRICES, failing, null, null, driver, browsers, arguments))
         .hasMessage("down");
 
     when(browsers.isClosing()).thenReturn(false);
     Thread.currentThread().interrupt();
     try {
       assertThatThrownBy(() ->
-              PolicyPrices.read(twoPolicies(), PRICES, failing, null, driver, browsers, arguments))
+              PolicyPrices.read(
+                  twoPolicies(), PRICES, failing, null, null, driver, browsers, arguments))
           .hasMessage("down");
     } finally {
       assertThat(Thread.interrupted()).isTrue();
@@ -356,5 +375,111 @@ class PolicyPricesTest {
                 }))
         .isSameAs(closed);
     assertThat(pages).isEmpty();
+  }
+
+  /** Fee, unknown type and unreadable row. */
+  private List<FundTransactionRow> transactionsOfTheOpenPolicy() {
+    String date = LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM uuuu", Locale.ENGLISH));
+    return List.of(
+        new FundTransactionRow(
+            0, "1-Policy Fee--Example Growth", date, "1.250 SGD40.00", "50.00 SGD"),
+        new FundTransactionRow(
+            0, "1-Fund Switch--Example Growth", date, "1.250 SGD40.00", "50.00 SGD"),
+        new FundTransactionRow(0, "1-Policy Fee--Example Growth", date, "unknown", "50.00 SGD"));
+  }
+
+  @Test
+  void fundTransactionsAreReadForPoliciesWithABanktivityAccount(CapturedOutput output)
+      throws Exception {
+    SiteResult result =
+        read(
+            policyWithDividends(),
+            new Wanted(true, true),
+            policy -> bondAndGrowth(),
+            List::of,
+            this::transactionsOfTheOpenPolicy);
+
+    assertThat(result.prices()).hasSize(2);
+    assertThat(result.trades()).singleElement().extracting(PolicyTrade::symbol).isEqualTo("exgr");
+    assertThat(result.toCheck()).containsOnlyKeys("life insurance");
+    assertThat(result.toCheck().get("life insurance"))
+        .singleElement()
+        .asString()
+        .contains("Fund Switch");
+    assertThat(result.problems()).singleElement().asString().contains("[unknown]");
+    assertThat(output).contains("Policy Fee of 50.00").doesNotContain("P-11", "P-22");
+  }
+
+  @Test
+  void fundTransactionsAreNotReadWhenOnlyPricesAreWanted() throws Exception {
+    SiteResult result =
+        read(
+            policyWithDividends(),
+            PRICES,
+            policy -> bondAndGrowth(),
+            List::of,
+            () -> {
+              throw new AssertionError("fund transactions were read");
+            });
+
+    assertThat(result.trades()).isEmpty();
+    assertThat(result.problems()).isEmpty();
+  }
+
+  @Test
+  void fundTransactionsThatCannotBeReadKeepTheRest() throws Exception {
+    SiteResult result =
+        read(
+            policyWithDividends(),
+            new Wanted(true, true),
+            policy -> bondAndGrowth(),
+            () -> dividendsOfTheOpenPolicy().subList(0, 1),
+            () -> {
+              throw new IllegalStateException("no table for P-22");
+            });
+
+    assertThat(result.prices()).hasSize(2);
+    assertThat(result.dividends()).containsExactly(DIVIDEND);
+    assertThat(result.problems())
+        .containsExactly(
+            "the fund transactions of investment account [life insurance] could not be read: no"
+                + " table for ***");
+  }
+
+  @Test
+  void dividendsThatCannotBeReadKeepTheFundTransactions() throws Exception {
+    SiteResult result =
+        read(
+            policyWithDividends(),
+            new Wanted(true, true),
+            policy -> bondAndGrowth(),
+            () -> {
+              throw new IllegalStateException("no table");
+            },
+            () -> transactionsOfTheOpenPolicy().subList(0, 1));
+
+    assertThat(result.trades()).hasSize(1);
+    assertThat(result.problems()).hasSize(1);
+  }
+
+  @Test
+  void policiesOfOneAccountKeepTheirEqualTransactions() throws Exception {
+    Site site = twoPolicies();
+    site.getAccounts()
+        .forEach(account -> {
+          account.setBanktivityAccount("life insurance");
+          account.setFunds(Map.of("Example Growth", "exgr"));
+        });
+
+    SiteResult result =
+        read(
+            site,
+            new Wanted(true, false),
+            policy -> bondAndGrowth(),
+            List::of,
+            () -> transactionsOfTheOpenPolicy().subList(0, 2));
+
+    assertThat(result.trades()).hasSize(2);
+    assertThat(result.toCheck().get("life insurance")).hasSize(2);
   }
 }

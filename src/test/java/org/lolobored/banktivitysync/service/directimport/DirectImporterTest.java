@@ -52,6 +52,7 @@ class DirectImporterTest {
     private final List<Integer> calls = new ArrayList<>();
     private boolean canImport = true;
     private boolean canImportIncome = true;
+    private boolean canImportFees = true;
     private boolean open;
     private long nextId = 100;
     private Runnable duringImport = () -> {};
@@ -79,6 +80,11 @@ class DirectImporterTest {
     @Override
     public boolean canImportIncome() {
       return canImportIncome;
+    }
+
+    @Override
+    public boolean canImportFees() {
+      return canImportFees;
     }
 
     @Override
@@ -549,6 +555,41 @@ class DirectImporterTest {
   }
 
   @Test
+  void onlyARunWithPoliciesNeedsTheSupportForFees() {
+    vault.canImportFees = false;
+
+    assertThat(importer.whyNotReady(true))
+        .get()
+        .asString()
+        .contains("banktivity-cli can't import fees paid by selling units");
+    assertThat(importer.whyNotReady(false)).isEmpty();
+  }
+
+  @Test
+  void aFeeWithoutItsCategoryFailsAloneWithoutBeingTried() {
+    Transaction fee = tx(14, "-50.00", "Policy Fee");
+    var security =
+        NewTransaction.Security.paidOut("EXIN", new BigDecimal("40"), new BigDecimal("1.25"));
+    var line = new NewTransaction.Line("policy", fee.getAmount(), "Policy Fee", security);
+    plan.addReady(
+        new ImportPlan.Ready(
+            "policy",
+            fee,
+            new NewTransaction(fee.getDate(), "Policy fee EXIN", null, List.of(line)),
+            "Unknown"));
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+
+    DirectImporter.Result result = run();
+
+    assertThat(result.created()).isEqualTo(1);
+    assertThat(result.failed())
+        .singleElement()
+        .asString()
+        .contains("Policy fee EXIN", "not exactly one category is named Unknown");
+    assertThat(vault.calls).containsExactly(1);
+  }
+
+  @Test
   void possibleDuplicateIsListedToCheck() {
     Transaction shop = plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
     warnings.put(shop, "same amount in Banktivity on 2026-12-19");
@@ -727,5 +768,61 @@ class DirectImporterTest {
           .contains("my notes", "2026-11-12_100000", "2026-11-11_100000")
           .doesNotContain("2026-11-10_100000");
     }
+  }
+
+  private void planFee() {
+    Transaction fee = tx(14, "-50.00", "Policy Fee");
+    var security =
+        NewTransaction.Security.paidOut("EXIN", new BigDecimal("40"), new BigDecimal("1.25"));
+    plan.addReady(
+        new ImportPlan.Ready(
+            "policy",
+            fee,
+            new NewTransaction(
+                fee.getDate(),
+                "Policy fee EXIN",
+                null,
+                List.of(
+                    new NewTransaction.Line("policy", fee.getAmount(), "Policy Fee", security))),
+            "Rent"));
+  }
+
+  @Test
+  void createsAndUndoesAFeePaidBySellingUnits() {
+    planFee();
+
+    assertThat(run().created()).isEqualTo(1);
+    // the expense, although an income has the same name
+    assertThat(vault.created.values())
+        .singleElement()
+        .extracting(NewTransaction::categoryId)
+        .isEqualTo(2L);
+
+    // as Banktivity returns it
+    NewTransaction created = vault.created.get(100L);
+    vault.stored.put(
+        100L,
+        new StoredTransaction(
+            100L,
+            created.date(),
+            created.title(),
+            List.of(
+                new NewTransaction.Line("policy", new BigDecimal("-50.00"), null),
+                new NewTransaction.Line("Rent", new BigDecimal("50.00"), null))));
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.stored).isEmpty();
+  }
+
+  @Test
+  void undoesAnImportOfAVersionWithoutFees() throws Exception {
+    planFee();
+    run();
+    Path created = onlyRun().resolve("created.jsonl");
+    String line = Files.readString(created);
+    assertThat(line).contains(",\"paidOut\":true");
+    Files.writeString(created, line.replace(",\"paidOut\":true", ""));
+
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.stored).isEmpty();
   }
 }

@@ -8,11 +8,14 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityTrade;
 import org.lolobored.banktivitysync.model.banktivity.InvestmentPosition;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.service.dividends.impl.DividendServiceImpl;
 import org.lolobored.banktivitysync.service.investment.ocbc.WealthMapper;
 import org.lolobored.banktivitysync.service.investment.ocbc.WealthRow;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade.Kind;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
 import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
 import org.lolobored.banktivitysync.service.rules.TransferPairer;
@@ -161,5 +164,184 @@ class InvestmentPlannerTest {
 
   private static BigDecimal dec(String value) {
     return new BigDecimal(value);
+  }
+
+  private static final String POLICY = "Example Policy";
+  private static final String TO_CHECK = "Not created, to check by hand: " + POLICY;
+
+  private static PolicyTrade trade(
+      Kind kind, LocalDate date, String units, String price, String amount) {
+    String type = kind == Kind.FEE ? "Policy Fee" : "Net Investment Premium";
+    return new PolicyTrade(
+        POLICY, kind, type, "EXIN", date, dec(units), dec(price), dec(amount), 5);
+  }
+
+  private static PolicyTrade purchase() {
+    return trade(Kind.PURCHASE, DAY, "1600.00", "1.250", "2000.00");
+  }
+
+  private static PolicyTrade fee() {
+    return trade(Kind.FEE, DAY, "40.00", "1.250", "50.00");
+  }
+
+  private static BanktivityTrade existing(int daysAway, String units, String amount) {
+    return new BanktivityTrade(DAY.plusDays(daysAway), "exin", dec(units), dec(amount));
+  }
+
+  private void compared(List<PolicyTrade> trades, BanktivityTrade... existing) {
+    planner.addTrades(plan, trades, Map.of(POLICY, List.of(existing)));
+  }
+
+  private List<String> created() {
+    return plan.getReady().stream().map(r -> r.toCreate().title()).toList();
+  }
+
+  @Test
+  void aPurchaseIsPaidWithTheAccountsCash() {
+    compared(List.of(purchase()));
+
+    assertThat(plan.getReady())
+        .singleElement()
+        .satisfies(r -> {
+          assertThat(r.account()).isEqualTo(POLICY);
+          assertThat(r.category()).isNull();
+          assertThat(r.toCreate())
+              .isEqualTo(
+                  new NewTransaction(
+                      DAY,
+                      "Buy EXIN",
+                      null,
+                      List.of(
+                          new NewTransaction.Line(
+                              POLICY,
+                              dec("-2000.00"),
+                              "Net Investment Premium",
+                              new NewTransaction.Security(
+                                  "EXIN", dec("1600.00"), dec("1.250"), BigDecimal.ZERO)))));
+        });
+  }
+
+  @Test
+  void aFeeIsASalePaidOutToItsCategory() {
+    compared(List.of(fee()));
+
+    assertThat(plan.getReady())
+        .singleElement()
+        .satisfies(r -> {
+          assertThat(r.category()).isEqualTo("Fees");
+          // chooses the expense when a category of income has the same name
+          assertThat(r.transaction().getAmount()).isEqualTo("-50.00");
+          assertThat(r.toCreate())
+              .isEqualTo(
+                  new NewTransaction(
+                      DAY,
+                      "Policy fee EXIN",
+                      null,
+                      List.of(
+                          new NewTransaction.Line(
+                              POLICY,
+                              dec("-50.00"),
+                              "Policy Fee",
+                              NewTransaction.Security.paidOut(
+                                  "EXIN", dec("40.00"), dec("1.250"))))));
+        });
+    assertThat(plan.toMarkdown())
+        .contains("| -50.00 | Example Policy | Policy fee EXIN | 40.00 | 1.250 | 0 | Fees |");
+  }
+
+  @Test
+  void whatBanktivityHasIsNotCreated() {
+    compared(
+        List.of(purchase(), fee()),
+        existing(5, "1600.0000001", "-2000"),
+        existing(-5, "-39.9999999", "50"));
+
+    assertThat(plan.getReady()).isEmpty();
+    assertThat(plan.getNotes()).isEmpty();
+  }
+
+  @Test
+  void anEntryTooFarAwayIsAnotherOne() {
+    compared(List.of(purchase()), existing(6, "1600", "-2000"));
+
+    assertThat(created()).containsExactly("Buy EXIN");
+  }
+
+  @Test
+  void anEntryWithOneOtherFigureIsToCheck() {
+    compared(List.of(purchase()), existing(1, "1600", "-2001"));
+    compared(List.of(purchase()), existing(1, "1599", "-2000"));
+
+    assertThat(plan.getReady()).isEmpty();
+    assertThat(plan.getNotes()).containsOnlyKeys(TO_CHECK);
+    assertThat(plan.getNotes().get(TO_CHECK))
+        .hasSize(2)
+        .allSatisfy(
+            note -> assertThat(note).contains("Net Investment Premium", "2000.00", "2027-01-16"));
+  }
+
+  @Test
+  void theNoteShowsUnitsWithoutTheErrorOfTheirStorage() {
+    compared(List.of(fee()), existing(0, "-39.999999999999998", "50.01"));
+
+    assertThat(plan.getNotes().get(TO_CHECK))
+        .singleElement()
+        .asString()
+        .endsWith("Banktivity has 40 units for 50.01 on " + DAY);
+  }
+
+  @Test
+  void aBonusOfTheSameDayDoesNotHideThePremium() {
+    compared(List.of(purchase()), existing(0, "480", "-600"));
+
+    assertThat(created()).containsExactly("Buy EXIN");
+    assertThat(plan.getNotes()).isEmpty();
+  }
+
+  @Test
+  void anEntrySettlesOneRowOnly() {
+    compared(List.of(purchase(), purchase()), existing(0, "1600", "-2000"));
+
+    assertThat(created()).containsExactly("Buy EXIN");
+    assertThat(plan.getNotes()).isEmpty();
+  }
+
+  @Test
+  void aPurchaseDoesNotSettleAFee() {
+    compared(List.of(fee()), existing(0, "40", "-50"));
+
+    assertThat(created()).containsExactly("Policy fee EXIN");
+  }
+
+  @Test
+  void anotherFundDoesNotSettleAFee() {
+    compared(List.of(fee()), new BanktivityTrade(DAY, "EXGR", dec("-40"), dec("50")));
+
+    assertThat(created()).containsExactly("Policy fee EXIN");
+  }
+
+  @Test
+  void anExactEntryCountsBeforeANearerAlmostEqualOne() {
+    compared(List.of(purchase()), existing(0, "1600", "-2001"), existing(3, "1600", "-2000"));
+
+    assertThat(plan.getReady()).isEmpty();
+    assertThat(plan.getNotes()).isEmpty();
+  }
+
+  @Test
+  void theNearestEqualEntriesAreMatchedFirst() {
+    PolicyTrade later = trade(Kind.FEE, DAY.plusDays(4), "40.00", "1.250", "50.00");
+
+    // the first row could take either
+    compared(List.of(fee(), later), existing(4, "-40", "50"), existing(-5, "-40", "50"));
+
+    assertThat(plan.getReady()).isEmpty();
+  }
+
+  @Test
+  void entriesAreCreatedInTheOrderOfTheirDates() {
+    compared(List.of(purchase(), trade(Kind.FEE, DAY.minusDays(2), "40", "1.25", "50")));
+
+    assertThat(created()).containsExactly("Policy fee EXIN", "Buy EXIN");
   }
 }

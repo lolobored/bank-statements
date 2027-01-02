@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityTrade;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.config.ConfigException;
@@ -538,6 +539,11 @@ class ConfigValidationServiceImplTest {
     Set<String> symbols = Set.of("EXMPL", "GLEX", "D05.SI", "RLEX");
     BanktivityException securitiesFailure;
     int securitiesCalls;
+
+    @Override
+    public List<BanktivityTrade> trades(String accountName, LocalDate from) {
+      throw new UnsupportedOperationException();
+    }
 
     @Override
     public List<org.lolobored.banktivitysync.model.banktivity.Security> securities() {

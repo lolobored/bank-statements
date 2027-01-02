@@ -48,6 +48,36 @@ public sealed interface InvestmentEntry {
   }
 
   /**
+   * @param units always positive
+   * @param amount the cash spent, negative
+   */
+  record Buy(
+      String reference,
+      String type,
+      LocalDate date,
+      BigDecimal amount,
+      String symbol,
+      BigDecimal units,
+      BigDecimal price)
+      implements InvestmentEntry {}
+
+  /**
+   * A fee paid by selling units.
+   *
+   * @param units always positive
+   * @param amount what the units were worth, negative
+   */
+  record Fee(
+      String reference,
+      String type,
+      LocalDate date,
+      BigDecimal amount,
+      String symbol,
+      BigDecimal units,
+      BigDecimal price)
+      implements InvestmentEntry {}
+
+  /**
    * @param otherAccount null when it has to be found among the other downloads
    */
   record Transfer(

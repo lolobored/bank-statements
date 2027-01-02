@@ -3,6 +3,7 @@ package org.lolobored.banktivitysync;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -41,6 +42,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityTrade;
 import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
@@ -67,6 +69,8 @@ import org.lolobored.banktivitysync.service.dividends.impl.DividendServiceImpl;
 import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
 import org.lolobored.banktivitysync.service.filter.impl.StatementsFilterServiceImpl;
 import org.lolobored.banktivitysync.service.investment.InvestmentPlanner;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade.Kind;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.prices.PendingPrices;
 import org.lolobored.banktivitysync.service.rules.CategorizationService;
@@ -437,6 +441,7 @@ class BanktivitySyncApplicationTest {
     when(writer.vault()).thenReturn(vault);
     when(writer.canImport()).thenReturn(true);
     when(writer.canImportIncome()).thenReturn(true);
+    when(writer.canImportFees()).thenReturn(true);
     when(writer.importAll(any()))
         .thenAnswer(i -> {
           whenImporting.run();
@@ -1140,7 +1145,9 @@ class BanktivitySyncApplicationTest {
         });
     when(banktivity.categories())
         .thenReturn(
-            List.of(new Category(9, "Investment Income", "Investment Income", "I", "income")));
+            List.of(
+                new Category(9, "Investment Income", "Investment Income", "I", "income"),
+                new Category(12, "Fees", "Fees", "F", "expense")));
     importInto(dedup);
     List<String> all = new ArrayList<>(List.of(options));
     all.add("--only=transactions");
@@ -1386,6 +1393,147 @@ class BanktivitySyncApplicationTest {
     verify(importer).whyNotReady(false);
 
     verifyNoInteractions(bitwarden, openBrowsers);
+  }
+
+  private PolicyTrade trade(Kind kind, LocalDate date, String units, String amount) {
+    String type = kind == Kind.FEE ? "Policy Fee" : "Net Investment Premium";
+    return new PolicyTrade(
+        "life insurance",
+        kind,
+        type,
+        "glsif",
+        date,
+        new BigDecimal(units),
+        new BigDecimal("1.25"),
+        new BigDecimal(amount),
+        5);
+  }
+
+  private final PolicyTrade purchase = trade(Kind.PURCHASE, credited, "1600", "2000.00");
+  private final PolicyTrade fee = trade(Kind.FEE, credited.minusDays(2), "40", "50.00");
+
+  private void greatEasternGivesTrades(Map<String, List<String>> toCheck, PolicyTrade... trades)
+      throws Exception {
+    when(greatEasternService.download(any(), any(), any(), any()))
+        .thenReturn(
+            new SiteResult(List.of(), List.of(), List.of(), List.of(trades), toCheck, List.of()));
+  }
+
+  @Test
+  void purchasesAndFeesAreCreatedWithABanksTransactions(CapturedOutput output) throws Exception {
+    gives(ocbcService, debit("360 Account", transaction("-1", "SHOP")));
+    greatEasternGivesTrades(Map.of(), purchase, fee);
+
+    runSites(List.of(OCBC, GREAT_EASTERN));
+
+    assertThat(created())
+        .extracting(NewTransaction::title, NewTransaction::categoryId)
+        .containsExactlyInAnyOrder(
+            tuple("shop", null), tuple("Buy glsif", null), tuple("Policy fee glsif", 12L));
+    // once, from the oldest date an entry may have
+    verify(banktivity).trades("life insurance", fee.date().minusDays(5));
+    assertThat(output)
+        .contains("Transactions: 3 created, 0 failed")
+        .doesNotContain("Purchases and fees:");
+  }
+
+  @Test
+  void purchasesAndFeesDoNotNeedABank(CapturedOutput output) throws Exception {
+    greatEasternGivesTrades(Map.of(), purchase, fee);
+
+    runSites(List.of(GREAT_EASTERN));
+
+    assertThat(created())
+        .extracting(NewTransaction::title)
+        .containsExactly("Policy fee glsif", "Buy glsif");
+    assertThat(output).doesNotContain("Nothing to import");
+  }
+
+  @Test
+  void purchasesAreCreatedWhenTheBankFails() throws Exception {
+    fails(ocbcService);
+    greatEasternGivesTrades(Map.of(), purchase);
+
+    runSites(List.of(OCBC, GREAT_EASTERN));
+
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("Buy glsif");
+  }
+
+  @Test
+  void whatBanktivityHasIsNotCreatedAgain() throws Exception {
+    greatEasternGivesTrades(Map.of(), purchase, fee);
+    when(banktivity.trades(eq("life insurance"), any()))
+        .thenReturn(
+            List.of(
+                new BanktivityTrade(
+                    credited, "GLSIF", new BigDecimal("1600"), new BigDecimal("-2000")),
+                new BanktivityTrade(
+                    credited, "GLSIF", new BigDecimal("-40"), new BigDecimal("50"))));
+
+    runSites(List.of(GREAT_EASTERN));
+
+    verify(writer, never()).importAll(any());
+  }
+
+  @Test
+  void aDryRunListsPurchasesFeesAndRowsToCheck() throws Exception {
+    greatEasternGivesTrades(
+        Map.of("life insurance", List.of("2027-01-01 Fund Switch of [glsif]")), purchase, fee);
+
+    assertThat(planOf(GREAT_EASTERN))
+        .contains("| life insurance | Buy glsif |", "| life insurance | Policy fee glsif |")
+        .contains(
+            "## Not created, to check by hand: life insurance\n\n"
+                + "- 2027-01-01 Fund Switch of [glsif]");
+    verify(writer, never()).importAll(any());
+  }
+
+  @Test
+  void theSummaryCountsThePurchasesAndFeesNotCreated(CapturedOutput output) throws Exception {
+    greatEasternGivesTrades(
+        Map.of("life insurance", List.of("2027-01-01 Fund Switch of [glsif]")), purchase, fee);
+    when(banktivity.trades(eq("life insurance"), any()))
+        .thenReturn(
+            List.of(
+                new BanktivityTrade(
+                    credited, "GLSIF", new BigDecimal("1600"), new BigDecimal("-2001"))));
+
+    runSites(List.of(GREAT_EASTERN));
+
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("Policy fee glsif");
+    assertThat(output).contains("  Purchases and fees: 2 not created, to check by hand");
+  }
+
+  @Test
+  void aRowBeforeTheAskedDateIsLeftOut() throws Exception {
+    greatEasternGivesTrades(Map.of(), purchase, fee);
+
+    runSites(List.of(GREAT_EASTERN), "--date=" + credited);
+
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("Buy glsif");
+  }
+
+  @Test
+  void noPurchaseIsCreatedWhenBanktivitysAreUnknown(CapturedOutput output) throws Exception {
+    gives(ocbcService, debit("360 Account", transaction("-1", "SHOP")));
+    greatEasternGivesTrades(Map.of(), purchase, fee);
+    when(banktivity.trades(any(), any())).thenThrow(new BanktivityException("locked", null));
+
+    assertThatThrownBy(() -> runSites(List.of(OCBC, GREAT_EASTERN))).hasMessage("exit code 1");
+
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("shop");
+    assertThat(output)
+        .containsOnlyOnce("Problem: [life insurance] could not be read in Banktivity");
+  }
+
+  @Test
+  void withoutAPolicysAccountNoTradeIsRead() throws Exception {
+    gives(ocbcService, debit("360 Account", transaction("-1", "SHOP")));
+
+    runSites(List.of(OCBC));
+
+    verify(banktivity, never()).trades(any(), any());
+    verify(writer, never()).canImportFees();
   }
 
   private static FundPrice examplePrice() {
