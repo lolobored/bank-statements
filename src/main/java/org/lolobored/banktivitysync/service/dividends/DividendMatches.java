@@ -14,4 +14,17 @@ import org.lolobored.banktivitysync.model.Transaction;
 public record DividendMatches(
     Map<Transaction, PolicyDividend> matched,
     Map<Transaction, String> unclear,
-    List<PolicyDividend> expected) {}
+    List<PolicyDividend> expected) {
+
+  /** Only counts: the credits' texts have the policies' numbers. */
+  @Override
+  public String toString() {
+    return "DividendMatches[matched="
+        + matched.size()
+        + ", unclear="
+        + unclear.size()
+        + ", expected="
+        + expected.size()
+        + "]";
+  }
+}

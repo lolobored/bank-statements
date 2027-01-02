@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -18,7 +20,10 @@ import org.lolobored.banktivitysync.service.dividends.DividendService;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class DividendServiceImplTest {
 
   private static final String NUMBER = "0123456789";
@@ -109,7 +114,7 @@ class DividendServiceImplTest {
 
     DividendMatches matches = match(List.of(dividend()), bank(credit));
 
-    assertUnclear(matches, "no dividend of this amount", credit);
+    assertUnclear(matches, "no matching dividend", credit);
     assertThat(matches.expected()).containsExactly(dividend());
   }
 
@@ -125,7 +130,7 @@ class DividendServiceImplTest {
     DividendMatches matches =
         match(List.of(dividend()), statement(Statement.DEBIT_ACCOUNT, currency, credit));
 
-    assertUnclear(matches, "no dividend of this amount", credit);
+    assertUnclear(matches, "no matching dividend", credit);
     assertThat(matches.expected()).containsExactly(dividend());
   }
 
@@ -214,7 +219,7 @@ class DividendServiceImplTest {
   void aCreditWithoutADividendIsUnclear() {
     Transaction credit = credit();
 
-    assertUnclear(match(List.of(), bank(credit)), "no dividend of this amount", credit);
+    assertUnclear(match(List.of(), bank(credit)), "no matching dividend", credit);
   }
 
   @Test
@@ -283,5 +288,112 @@ class DividendServiceImplTest {
                             "REF1 Dividends",
                             new NewTransaction.Security("exmpl", null, null, null)))),
                 "Investment Income"));
+  }
+
+  /** It may be the credit of either, so the ordinary one isn't certain any more. */
+  @Test
+  void aCreditOfTwoPoliciesMakesAnotherOneUnclear() {
+    Transaction ordinary = credit();
+    Transaction ofBoth = credit("50.25", PAID.plusDays(9), NUMBER + " " + OTHER_NUMBER);
+
+    DividendMatches matches = match(List.of(dividend()), bank(ordinary, ofBoth));
+
+    assertUnclear(matches, "several possible", ordinary, ofBoth);
+    assertThat(matches.expected()).isEmpty();
+  }
+
+  @Test
+  void aMatchedCreditIsPlanned() {
+    Transaction credit = credit();
+    DividendMatches matches = match(List.of(dividend()), bank(credit));
+
+    assertThat(service.plan(plan, "ocbc savings", credit, matches)).isTrue();
+
+    var fund = new NewTransaction.Security("glsif", null, null, null, new BigDecimal("50.25"));
+    assertThat(plan.getReady())
+        .containsExactly(
+            new ImportPlan.Ready(
+                "ocbc savings",
+                credit,
+                new NewTransaction(
+                    credit.getDate(),
+                    "Dividend glsif",
+                    null,
+                    List.of(
+                        new NewTransaction.Line("ocbc savings", new BigDecimal("50.25"), TEXT),
+                        new NewTransaction.Line("life insurance", BigDecimal.ZERO, null, fund))),
+                "Investment Income"));
+    assertThat(plan.getNotes()).isEmpty();
+    assertThat(plan.getHeldAccounts()).isEmpty();
+  }
+
+  @Test
+  void anUnclearCreditIsHeldWithANoteAndAWarning(CapturedOutput output) {
+    Transaction credit = credit();
+    DividendMatches matches = match(List.of(), bank(credit));
+
+    assertThat(service.plan(plan, "ocbc savings", credit, matches)).isTrue();
+
+    String note = "2026-12-31 50.25, credit of a policy: no matching dividend";
+    assertThat(plan.getReady()).isEmpty();
+    assertThat(plan.getNotes())
+        .isEqualTo(Map.of("Not created, to check by hand: ocbc savings", List.of(note)));
+    assertThat(plan.getHeldAccounts()).containsExactly("ocbc savings");
+    assertThat(output).contains("WARN").contains("Not created in [ocbc savings]: " + note);
+  }
+
+  @Test
+  void anotherCreditIsNotPlanned() {
+    Transaction salary = credit("50.25", PAID, "SALARY");
+    // equal to the matched one, but not the one that was matched
+    Transaction equal = credit();
+    DividendMatches matches = match(List.of(dividend()), bank(credit(), salary));
+
+    assertThat(service.plan(plan, "ocbc savings", salary, matches)).isFalse();
+    assertThat(service.plan(plan, "ocbc savings", equal, matches)).isFalse();
+
+    assertThat(plan.getReady()).isEmpty();
+    assertThat(plan.getNotes()).isEmpty();
+    assertThat(plan.getHeldAccounts()).isEmpty();
+  }
+
+  @Test
+  void dividendsWithoutACreditAreNoted(CapturedOutput output) {
+    plan.account("ocbc savings", "SGD");
+
+    service.noteExpected(plan, match(List.of(dividend()), bank()));
+
+    String note = "2026-12-21 50.25 SGD of [glsif] in [life insurance]";
+    assertThat(plan.getNotes()).isEqualTo(Map.of("Dividends expected", List.of(note)));
+    assertThat(output).contains("Dividend expected: " + note);
+  }
+
+  @Test
+  void noDividendIsExpectedWhenAnAccountWasNotDownloaded() {
+    plan.account("uob current", "SGD");
+    plan.notDownloaded("ocbc savings");
+
+    service.noteExpected(plan, match(List.of(dividend()), bank()));
+
+    assertThat(plan.getNotes()).isEmpty();
+  }
+
+  @Test
+  void nothingWrittenHereShowsAPolicysNumber(CapturedOutput output) {
+    Transaction matched = credit();
+    Transaction unclear = credit("12.34", PAID, TEXT);
+    PolicyDividend expected = dividend(OTHER_NUMBER, "glsgf", "70.00", PAID);
+    DividendMatches matches = match(List.of(dividend(), expected), bank(matched, unclear));
+    service.plan(plan, "ocbc savings", matched, matches);
+    service.plan(plan, "ocbc savings", unclear, matches);
+    service.noteExpected(plan, matches);
+
+    assertThat(plan.getReady()).hasSize(1);
+    assertThat(plan.getNotes()).hasSize(2);
+    assertThat(plan.getReady().get(0).toCreate().title()).isEqualTo("Dividend glsif");
+    assertThat(matches).hasToString("DividendMatches[matched=1, unclear=1, expected=1]");
+    for (String text : List.of(plan.getNotes().toString(), output.getAll(), matches.toString())) {
+      assertThat(text).doesNotContain(NUMBER, OTHER_NUMBER);
+    }
   }
 }

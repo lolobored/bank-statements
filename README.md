@@ -187,6 +187,21 @@ Dividends are read from the policy's *Dividend/Coupon Information* table. Only `
 - a row or a payment that can't be understood
 - a table that is missing or can't be understood. The policy's prices are still written
 
+Great Eastern pays into a bank account, usually 9 to 13 days later. The dividend is created once that credit is in a bank's download, as one transaction dated the day of the credit:
+
+| Line | Amount | |
+|------|-------:|---|
+| The bank account | 50.25 | The credit, with the bank's text |
+| The policy's `banktivityAccount` | 0 | The fund, with an income of 50.25 |
+| Investment Income | -50.25 | The category |
+
+A credit is a policy's when the bank's text has the policy number. It is matched with the dividend of the same policy, amount and currency that was paid 0 to 21 days before it. Nothing is guessed:
+
+- **No dividend, or several possible dividends or credits:** the credit isn't created. It's logged as a warning, and listed in the import plan under *Not created, to check by hand*. That also happens when Great Eastern can't be read. The run doesn't fail, and the next one finds the credit again: enter it by hand if it isn't a dividend.
+- **No credit yet:** nothing is created. A dividend at most 21 days old is logged, and listed under *Dividends expected*, unless an account of a bank wasn't downloaded in this run.
+
+These credits never go through the import rules, schedules or transfer pairing. Without a `banktivityAccount` on any policy, they're imported like any other transaction.
+
 ### Currency defaults
 
 Each bank has a hardcoded default currency. Override it per account with the `currency` field.
@@ -436,7 +451,7 @@ Summary
 The exit code is 1 when:
 
 - an option or the configuration is wrong, or Bitwarden can't give the credentials
-- transactions are wanted and Banktivity is open, its vault can't be read, or `banktivity-cli` can't import
+- transactions are wanted and Banktivity is open, its vault can't be read, or `banktivity-cli` can't import. With a `banktivityAccount` on a Great Eastern policy, it also has to support dividends paid into another account
 - writing the transactions failed, such as a transaction Banktivity refused, or an account that can't be read in Banktivity. In a dry run, the plan couldn't be prepared or written
 - the list of pending prices couldn't be updated
 - an undo stopped before its end, or the last import ended unclear (see [Import](#import)). Having nothing to undo is fine
@@ -565,6 +580,7 @@ Each run that isn't a dry run:
 1. Copies the vault to `banktivity-imports/<date and time>/`, next to `banktivity-sync.json`. The last 3 imports are kept. Without a copy, nothing is written.
 2. Creates each new transaction with its payee and category, marked as cleared, and with the import record Banktivity keeps for its own imports. That record holds the bank's description, where duplicate detection finds it on the next run, and gives the line Banktivity's *NEW* badge.
 3. Creates a transfer between two downloaded accounts as one transaction, *NEW* on the first account and *MATCHED* on the second. One from the last 3 days whose other side isn't there yet, or whose other bank failed in this run, is left for a later run. After that it's created on its own, without a category.
+4. Creates a Great Eastern dividend with a line in the bank account, *NEW*, and a cleared one in the policy's account (see [Investment accounts](#investment-accounts)). `--undo-import` deletes it as a whole.
 
 **Ctrl-C during an import** lets the write in progress finish and be recorded, so that `--undo-import` can delete it, then stops without writing anything else. It waits 2 minutes at most, and says so if it has to give up: check Banktivity then. An interrupted `--undo-import` can be run again.
 
@@ -572,7 +588,7 @@ Each run that isn't a dry run:
 
 **Nothing is lost when something fails.** What wasn't created is still missing in Banktivity, so the next run finds it again, as long as the bank still shows it. A transaction Banktivity refuses doesn't stop the others. An account whose existing transactions can't be read isn't imported, as that could double them.
 
-**Revolut CSVs downloaded by hand** are only read while the run goes on. At its end, a file is deleted if the import succeeded and Banktivity has all of its transactions. It stays after a dry run, a failed or interrupted import, when it can't be read, when its account isn't in the config, when a date option left some of its transactions out, and while a recent transfer of its account waits for its other side. The next run reads it again and skips what is already in Banktivity. Two files of the same account may cover the same days: what they share is imported once.
+**Revolut CSVs downloaded by hand** are only read while the run goes on. At its end, a file is deleted if the import succeeded and Banktivity has all of its transactions. It stays after a dry run, a failed or interrupted import, when it can't be read, when its account isn't in the config, when a date option left some of its transactions out, while a recent transfer of its account waits for its other side, and while a policy's credit in it wasn't created. The next run reads it again and skips what is already in Banktivity. Two files of the same account may cover the same days: what they share is imported once.
 
 Good to know:
 
@@ -681,7 +697,7 @@ A run goes through the packages below, under `org.lolobored.banktivitysync`. `Ba
 | `service/rules` | Payees, categories, transfers, schedules and the rules report |
 | `service/directimport` | Creates transactions, and undoes an import |
 | `service/prices` | Matches fund names, keeps pending prices and writes prices |
-| `service/dividends` | `DividendService` makes the dividends of every site. Also reads and matches those of Great Eastern policies |
+| `service/dividends` | `DividendService` makes the dividends of every site. Also reads those of Great Eastern policies and finds their bank credits |
 | `service/banktivity` | All access to Banktivity, through `banktivity-cli` |
 | `service/bitwarden`, `service/otp` | Credentials and one-time passwords |
 

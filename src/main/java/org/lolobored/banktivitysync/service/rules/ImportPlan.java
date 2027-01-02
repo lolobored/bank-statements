@@ -40,7 +40,8 @@ public class ImportPlan {
       String account, Transaction transaction, String title, List<Long> scheduleIds) {}
 
   /**
-   * An investment account's entry, which needs no rules or pairing.
+   * An investment account's entry, or a dividend paid into a bank account, which needs no rules or
+   * pairing.
    *
    * @param category a category name, or null when it has none
    */
@@ -60,6 +61,7 @@ public class ImportPlan {
   private final Map<String, List<Item>> itemsByAccount = new LinkedHashMap<>();
   private final Map<String, String> errors = new LinkedHashMap<>();
   private final Set<String> notDownloaded = new HashSet<>();
+  private final Set<String> heldAccounts = new HashSet<>();
 
   public void add(String banktivityAccount, Transaction tx, ImportSuggestion suggestion) {
     itemsByAccount
@@ -75,6 +77,19 @@ public class ImportPlan {
   /** An account of an enabled bank that this run has nothing for, such as when its bank failed. */
   public void notDownloaded(String banktivityAccount) {
     notDownloaded.add(banktivityAccount);
+  }
+
+  public Set<String> getNotDownloaded() {
+    return notDownloaded;
+  }
+
+  /** A credit was left out of this account, to check by hand. */
+  public void hold(String banktivityAccount) {
+    heldAccounts.add(banktivityAccount);
+  }
+
+  public Set<String> getHeldAccounts() {
+    return heldAccounts;
   }
 
   /** The accounts a later run can bring the other side of a transfer from. */
@@ -272,10 +287,15 @@ public class ImportPlan {
       List<NewTransaction.Line> lines = r.toCreate().lines();
       NewTransaction.Security security = lines.get(0).security();
       boolean trade = security != null && security.units() != null;
-      String other =
-          lines.size() > 1
-              ? "→ transfer to " + lines.get(1).account()
-              : r.category() != null ? r.category() : "";
+      String other = r.category() != null ? r.category() : "";
+      if (lines.size() > 1) {
+        String account = lines.get(1).account();
+        // the second line is the fund's when a dividend's cash goes to another account
+        other =
+            lines.get(1).security() != null
+                ? other + ", fund in " + account
+                : "→ transfer to " + account;
+      }
       md.append("| ")
           .append(r.toCreate().date())
           .append(" | ")

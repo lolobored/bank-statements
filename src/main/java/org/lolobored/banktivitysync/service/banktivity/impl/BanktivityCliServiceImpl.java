@@ -298,10 +298,20 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
 
   @Override
   public boolean canImport() {
+    return importHelp().contains("--file");
+  }
+
+  @Override
+  public boolean canImportIncome() {
+    return importHelp().contains("\"income\"");
+  }
+
+  /** Empty when the CLI can't be run. */
+  private String importHelp() {
     try {
-      return runner.run(List.of(cliPath, "transactions", "import", "--help")).contains("--file");
+      return runner.run(List.of(cliPath, "transactions", "import", "--help"));
     } catch (IOException e) {
-      return false;
+      return "";
     }
   }
 
@@ -354,6 +364,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
             .put("transaction_type", type)
             .putArray("line_items");
     for (NewTransaction.Line line : transaction.lines()) {
+      NewTransaction.Security security = line.security();
       // like Banktivity, which matches the second download to the transfer the first one created
       String match = lines.isEmpty() ? "new" : "matched";
       ObjectNode node =
@@ -361,9 +372,8 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
               .addObject()
               .put("account_name", line.account())
               .put("amount", line.amount())
-              .put("cleared", line.memo() != null);
+              .put("cleared", line.memo() != null || hasIncome(security));
       if (line.memo() != null) node.put("details", line.memo()).put("match", match);
-      NewTransaction.Security security = line.security();
       if (security == null) continue;
       ObjectNode securityNode = node.putObject("security").put("symbol", security.symbol());
       if (security.units() != null) {
@@ -372,13 +382,22 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
             .put("price_per_share", security.price())
             .put("fee", security.fee());
       }
+      if (hasIncome(security)) securityNode.put("income", security.income());
     }
     if (transaction.categoryId() != null) {
       lines.addObject().put("account_id", transaction.categoryId()).put("amount", total.negate());
     }
   }
 
+  /** Whether it is a dividend whose cash went to another account. */
+  private static boolean hasIncome(NewTransaction.Security security) {
+    return security != null && security.income() != null;
+  }
+
   private static String typeOf(NewTransaction transaction, BigDecimal total) {
+    if (transaction.lines().stream().anyMatch(line -> hasIncome(line.security()))) {
+      return "dividend";
+    }
     if (transaction.lines().size() > 1) return "transfer";
     NewTransaction.Security security = transaction.lines().get(0).security();
     if (security == null) return total.signum() < 0 ? "withdrawal" : "deposit";

@@ -506,6 +506,48 @@ class BanktivityCliServiceImplTest {
   }
 
   @Test
+  void importsADividendPaidIntoAnotherAccount() throws IOException {
+    var fund = new NewTransaction.Security("glsif", null, null, null, new BigDecimal("50.25"));
+    NewTransaction dividend =
+        new NewTransaction(
+            LocalDate.of(2026, 12, 31),
+            "Dividend glsif",
+            38L,
+            List.of(
+                new NewTransaction.Line(
+                    "ocbc savings", new BigDecimal("50.25"), "GIRO 0123456789 GREAT EASTERN LIFE"),
+                new NewTransaction.Line("life insurance", BigDecimal.ZERO, null, fund)));
+
+    JsonNode file = imported(List.of(dividend), "[{\"id\":7}]", new ArrayList<>());
+
+    assertThat(file)
+        .isEqualTo(
+            new ObjectMapper()
+                .readTree(
+                    """
+                    [{"date":"2026-12-31","title":"Dividend glsif","transaction_type":"dividend",
+                      "line_items":[{"account_name":"ocbc savings","amount":50.25,"cleared":true,
+                        "details":"GIRO 0123456789 GREAT EASTERN LIFE","match":"new"},
+                       {"account_name":"life insurance","amount":0,"cleared":true,
+                        "security":{"symbol":"glsif","income":50.25}},
+                       {"account_id":38,"amount":-50.25}]}]
+                    """));
+  }
+
+  @Test
+  void knowsWhetherTheCliCanImportIncome() {
+    String help = "USAGE: transactions import --file <file>";
+    assertThat(recording(help + " {\"symbol\": \"ABC\", \"income\": 50.25}").canImportIncome())
+        .isTrue();
+    assertThat(recording(help + " Income only has a symbol").canImportIncome()).isFalse();
+    BanktivityCliServiceImpl missing =
+        configured(command -> {
+          throw new IOException("no such file");
+        });
+    assertThat(missing.canImportIncome()).isFalse();
+  }
+
+  @Test
   void knowsWhetherTheCliCanImport() {
     assertThat(recording("USAGE: transactions import --file <file>").canImport()).isTrue();
     // an older version shows the help of the group instead

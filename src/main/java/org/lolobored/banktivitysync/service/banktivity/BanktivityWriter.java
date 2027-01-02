@@ -32,6 +32,9 @@ public interface BanktivityWriter {
   /** Whether the installed banktivity-cli has the import command. */
   boolean canImport();
 
+  /** Whether it can also import a dividend whose cash goes to another account. */
+  boolean canImportIncome();
+
   /**
    * Creates the transactions as Banktivity's own import does: cleared, and shown as new, or as
    * matched for the second side of a transfer. When this fails with {@link #NOTHING_IMPORTED} in

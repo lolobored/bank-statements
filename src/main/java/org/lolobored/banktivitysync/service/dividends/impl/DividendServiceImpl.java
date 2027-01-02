@@ -1,5 +1,6 @@
 package org.lolobored.banktivitysync.service.dividends.impl;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -20,12 +21,16 @@ import org.lolobored.banktivitysync.service.dividends.DividendTable;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 @Service
 public class DividendServiceImpl implements DividendService {
 
   private static final String CATEGORY = "Investment Income";
+
+  private final Logger logger = LoggerFactory.getLogger(DividendServiceImpl.class);
 
   /**
    * A credit of one or more policies.
@@ -60,7 +65,7 @@ public class DividendServiceImpl implements DividendService {
     for (Credit credit : credits) {
       List<PolicyDividend> candidates = credit.dividends();
       if (candidates.isEmpty()) {
-        unclear.put(credit.transaction(), "no dividend of this amount");
+        unclear.put(credit.transaction(), "no matching dividend");
       } else if (credit.policies().size() == 1
           && candidates.size() == 1
           && possible.get(candidates.get(0)) == 1) {
@@ -70,7 +75,8 @@ public class DividendServiceImpl implements DividendService {
       }
     }
 
-    // without a bank's download, a missing credit says nothing
+    // without a bank's download, a missing credit says nothing; see noteExpected for a bank that
+    // failed
     boolean banks =
         statements.stream().anyMatch(s -> Statement.DEBIT_ACCOUNT.equals(s.getAccountType()));
     LocalDate oldest = today.minusDays(DividendTable.MAX_DAYS);
@@ -82,6 +88,59 @@ public class DividendServiceImpl implements DividendService {
                 .toList()
             : List.of();
     return new DividendMatches(matched, unclear, expected);
+  }
+
+  @Override
+  public boolean plan(
+      ImportPlan plan, String cashAccount, Transaction credit, DividendMatches matches) {
+    PolicyDividend dividend = matches.matched().get(credit);
+    if (dividend != null) {
+      NewTransaction.Security fund =
+          new NewTransaction.Security(dividend.symbol(), null, null, null, dividend.amount());
+      addReady(
+          plan,
+          cashAccount,
+          credit,
+          dividend.symbol(),
+          List.of(
+              new NewTransaction.Line(cashAccount, credit.getAmount(), credit.getLabel()),
+              // no cash goes through the policy's account
+              new NewTransaction.Line(dividend.banktivityAccount(), BigDecimal.ZERO, null, fund)));
+      return true;
+    }
+    String reason = matches.unclear().get(credit);
+    if (reason == null) return false;
+    // without the bank's text, which has the policy's number
+    String note =
+        credit.getDate()
+            + " "
+            + credit.getAmount().toPlainString()
+            + ", credit of a policy: "
+            + reason;
+    plan.note("Not created, to check by hand: " + cashAccount, note);
+    plan.hold(cashAccount);
+    logger.warn("Not created in [{}]: {}", cashAccount, note);
+    return true;
+  }
+
+  @Override
+  public void noteExpected(ImportPlan plan, DividendMatches matches) {
+    if (!plan.getNotDownloaded().isEmpty()) return;
+    for (PolicyDividend dividend : matches.expected()) {
+      String note =
+          dividend.paid()
+              + " "
+              + dividend.amount().toPlainString()
+              + " "
+              + dividend.currency()
+              + " of ["
+              + dividend.symbol()
+              + "] in ["
+              + dividend.banktivityAccount()
+              + "]";
+      plan.note("Dividends expected", note);
+      logger.info("Dividend expected: {}", note);
+    }
   }
 
   @Override

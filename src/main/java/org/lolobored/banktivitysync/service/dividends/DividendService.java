@@ -21,6 +21,21 @@ public interface DividendService {
       List<Statement> statements,
       LocalDate today);
 
+  /**
+   * Adds the credit to the plan, or holds it with a note when its dividend isn't clear. Nothing is
+   * created then, and the next run finds it again.
+   *
+   * @param cashAccount the Banktivity account it was paid into
+   * @return false when it isn't a policy's credit: nothing was done
+   */
+  boolean plan(ImportPlan plan, String cashAccount, Transaction credit, DividendMatches matches);
+
+  /**
+   * Notes the dividends that aren't credited yet. None when an account of the plan wasn't
+   * downloaded: the credits may be there.
+   */
+  void noteExpected(ImportPlan plan, DividendMatches matches);
+
   /** Adds a dividend whose cash stays in the investment account, such as OCBC's. */
   void planReceived(
       ImportPlan plan, String account, Transaction tx, InvestmentEntry.Dividend dividend);

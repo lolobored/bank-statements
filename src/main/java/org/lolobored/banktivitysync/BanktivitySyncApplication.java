@@ -39,6 +39,9 @@ import org.lolobored.banktivitysync.service.config.ConfigValidationService;
 import org.lolobored.banktivitysync.service.dedup.DedupReport;
 import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationService;
 import org.lolobored.banktivitysync.service.directimport.DirectImporter;
+import org.lolobored.banktivitysync.service.dividends.DividendMatches;
+import org.lolobored.banktivitysync.service.dividends.DividendService;
+import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
 import org.lolobored.banktivitysync.service.investment.HoldingsComparison;
 import org.lolobored.banktivitysync.service.investment.InvestmentDownload;
@@ -83,6 +86,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   @Autowired private CategorizationService categorizationService;
   @Autowired private DirectImporter directImporter;
   @Autowired private InvestmentPlanner investmentPlanner;
+  @Autowired private DividendService dividendService;
   @Autowired private MetroService metroService;
   @Autowired private AmexService amexService;
   @Autowired private CreditMutService creditMutService;
@@ -214,7 +218,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         opened.stream().filter(site -> Wanted.of(site, only).transactions()).toList();
 
     if (!withTransactions.isEmpty() && !dryRun) {
-      Optional<String> notReady = directImporter.whyNotReady();
+      Optional<String> notReady = directImporter.whyNotReady(!policies(withTransactions).isEmpty());
       if (notReady.isPresent()) {
         logger.error("Not run, nothing was downloaded: {}", notReady.get());
         return 1;
@@ -255,6 +259,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                             args,
                             withTransactions,
                             outcome.statements(),
+                            outcome.dividends(),
                             startingDate,
                             plan,
                             importedFiles,
@@ -419,6 +424,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
    * dry run.
    *
    * @param sites those read for their transactions
+   * @param dividends those of the sites' policies
    * @param importedFiles gets the files downloaded by hand of which nothing is left to import
    * @return whether all went well
    */
@@ -426,6 +432,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       ApplicationArguments args,
       List<Site> sites,
       List<Statement> statements,
+      List<PolicyDividend> dividends,
       LocalDate startingDate,
       ImportPlan plan,
       List<Path> importedFiles,
@@ -440,6 +447,10 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       Account account = accountSettings.get(s.getAccountNumber());
       if (account != null && account.getCurrency() != null) s.setCurrency(account.getCurrency());
     });
+
+    // with every credit, so that the dividend of one Banktivity has isn't taken for another's
+    DividendMatches matches =
+        dividendService.match(policies(sites), dividends, statements, LocalDate.now());
 
     // by Banktivity account; the steps below only keep the transactions
     Map<String, InvestmentDownload> investments = new LinkedHashMap<>();
@@ -466,7 +477,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 + accountSettings.get(id).getBanktivityAccount()
                 + "] could not be read in Banktivity: nothing is imported into it"));
 
-    fill(plan, args, statements, accountSettings, unreadable, cashAccounts(sites), summary);
+    fill(
+        plan, args, statements, accountSettings, unreadable, cashAccounts(sites), matches, summary);
     investments.forEach((account, download) ->
         download
             .toReport()
@@ -477,6 +489,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     banktivityAccounts(sites).stream()
         .filter(a -> !plan.getItemsByAccount().containsKey(a))
         .forEach(plan::notDownloaded);
+    dividendService.noteExpected(plan, matches);
 
     if (dryRun) {
       compareHoldings(investments, funds)
@@ -487,7 +500,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       return plan.getErrors().isEmpty() && unreadable.isEmpty();
     }
     if (openBrowsers.isClosing()) return false;
-    Set<String> waiting = new HashSet<>();
+    Set<String> waiting = new HashSet<>(plan.getHeldAccounts());
     boolean imported =
         importIntoBanktivity(
             plan, accountSettings, dedupReport, importDirectory(args), waiting, summary);
@@ -710,6 +723,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       Map<String, Account> accountSettings,
       Set<String> excludedAccounts,
       Map<String, String> cashAccounts,
+      DividendMatches matches,
       SyncRun.Summary summary) {
     Map<Statement, String> banktivityAccountOf = new LinkedHashMap<>();
     for (Statement statement : statements) {
@@ -748,7 +762,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 if (tx.getInvestment() != null) {
                   investmentPlanner.add(
                       plan, banktivityAccount, tx, cashAccounts.get(banktivityAccount));
-                } else {
+                } else if (!dividendService.plan(plan, banktivityAccount, tx, matches)) {
                   plan.add(banktivityAccount, tx, categorizer.suggest(tx.getLabel()));
                 }
               });
@@ -770,13 +784,25 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   static List<String> banktivityAccounts(List<Site> sites) {
     return sites.stream()
         // a policy's account only gets dividends, paid into a bank account
-        .filter(site ->
-            !KnownSite.find(site.getName()).map(KnownSite::paysDividendsElsewhere).orElse(false))
+        .filter(site -> !paysDividendsElsewhere(site))
         .flatMap(site -> site.getAccounts().stream())
         .map(Account::getBanktivityAccount)
         .filter(a -> a != null && !a.isBlank())
         .distinct()
         .toList();
+  }
+
+  /** The policies whose dividends are imported. */
+  private static List<Account> policies(List<Site> sites) {
+    return sites.stream()
+        .filter(BanktivitySyncApplication::paysDividendsElsewhere)
+        .flatMap(site -> site.getAccounts().stream())
+        .filter(Account::importsTransactions)
+        .toList();
+  }
+
+  private static boolean paysDividendsElsewhere(Site site) {
+    return KnownSite.find(site.getName()).map(KnownSite::paysDividendsElsewhere).orElse(false);
   }
 
   /** What the config says about each account whose transactions are imported, by its id. */

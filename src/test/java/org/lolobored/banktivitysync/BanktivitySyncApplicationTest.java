@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
@@ -37,7 +39,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
+import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.banktivity.PendingPrice;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.KnownSite;
@@ -55,20 +59,27 @@ import org.lolobored.banktivitysync.service.conversion.impl.RevolutCSVConversion
 import org.lolobored.banktivitysync.service.dedup.DedupReport;
 import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationService;
 import org.lolobored.banktivitysync.service.directimport.DirectImporter;
+import org.lolobored.banktivitysync.service.dividends.DividendService;
+import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
+import org.lolobored.banktivitysync.service.dividends.impl.DividendServiceImpl;
 import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
 import org.lolobored.banktivitysync.service.filter.impl.StatementsFilterServiceImpl;
+import org.lolobored.banktivitysync.service.investment.InvestmentPlanner;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.prices.PendingPrices;
 import org.lolobored.banktivitysync.service.rules.CategorizationService;
 import org.lolobored.banktivitysync.service.rules.Categorizer;
 import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
+import org.lolobored.banktivitysync.service.scrapers.OCBCService;
 import org.lolobored.banktivitysync.service.scrapers.UOBService;
 import org.lolobored.banktivitysync.service.scrapers.impl.RevolutServiceImpl;
 import org.lolobored.banktivitysync.service.sites.Only;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.SiteService;
+import org.lolobored.banktivitysync.service.sites.prices.GreatEasternService;
 import org.lolobored.banktivitysync.service.sites.prices.YahooService;
 import org.lolobored.banktivitysync.utils.AccountUtils;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
@@ -125,6 +136,9 @@ class BanktivitySyncApplicationTest {
   private final StatementsFilterService filter = mock(StatementsFilterService.class);
   private final BanktivityService banktivity = mock(BanktivityService.class);
   private final BanktivityWriter writer = mock(BanktivityWriter.class);
+  private final Categorizer categorizer = mock(Categorizer.class);
+  private final OCBCService ocbcService = mock(OCBCService.class);
+  private final GreatEasternService greatEasternService = mock(GreatEasternService.class);
   private final BitwardenService bitwarden = mock(BitwardenService.class);
   private final WebDriver driver =
       mock(WebDriver.class, withSettings().extraInterfaces(TakesScreenshot.class));
@@ -412,7 +426,6 @@ class BanktivitySyncApplicationTest {
 
   /** A real importer writing to {@link #writer}, with what it needs to import anything. */
   private void importInto(TransactionDeduplicationService dedup) throws Exception {
-    Categorizer categorizer = mock(Categorizer.class);
     when(categorizer.suggest(any())).thenReturn(suggestion);
     CategorizationService categorization = mock(CategorizationService.class);
     when(categorization.load(any(), any())).thenReturn(categorizer);
@@ -421,11 +434,13 @@ class BanktivitySyncApplicationTest {
     Files.writeString(vault.resolve("core.sql"), "original");
     when(writer.vault()).thenReturn(vault);
     when(writer.canImport()).thenReturn(true);
+    when(writer.canImportIncome()).thenReturn(true);
     when(writer.importAll(any()))
         .thenAnswer(i -> {
           whenImporting.run();
           if (importFails != null) throw importFails;
-          return List.of(1L);
+          List<NewTransaction> created = i.getArgument(0);
+          return LongStream.rangeClosed(1, created.size()).boxed().toList();
         });
 
     ReflectionTestUtils.setField(application, "transactionDeduplicationService", dedup);
@@ -459,10 +474,16 @@ class BanktivitySyncApplicationTest {
   private void run(String json, String... options) throws Exception {
     Path config = Files.writeString(directory.resolve("banktivity-sync.json"), json);
     when(openBrowsers.open(any())).thenReturn(driver);
+    DividendService dividends = new DividendServiceImpl();
+    ReflectionTestUtils.setField(application, "dividendService", dividends);
+    ReflectionTestUtils.setField(
+        application, "investmentPlanner", new InvestmentPlanner(dividends));
     Map<String, Object> collaborators =
         Map.of(
             "uobService", uobService,
+            "ocbcService", ocbcService,
             "yahooService", yahooService,
+            "greatEasternService", greatEasternService,
             "openBrowsers", openBrowsers,
             "statementsFilterService", filter,
             "banktivityService", banktivity,
@@ -539,7 +560,7 @@ class BanktivitySyncApplicationTest {
 
   private DirectImporter importer() {
     DirectImporter importer = mock(DirectImporter.class);
-    when(importer.whyNotReady()).thenReturn(Optional.empty());
+    when(importer.whyNotReady(anyBoolean())).thenReturn(Optional.empty());
     ReflectionTestUtils.setField(application, "directImporter", importer);
     return importer;
   }
@@ -562,7 +583,7 @@ class BanktivitySyncApplicationTest {
   @Test
   void openBanktivityStopsARunThatWantsTransactions() {
     DirectImporter importer = importer();
-    when(importer.whyNotReady()).thenReturn(Optional.of("Close Banktivity first"));
+    when(importer.whyNotReady(anyBoolean())).thenReturn(Optional.of("Close Banktivity first"));
 
     assertThatThrownBy(() -> run(UOB_AND_YAHOO)).hasMessage("exit code 1");
 
@@ -1037,6 +1058,256 @@ class BanktivitySyncApplicationTest {
     }
 
     assertThat(output).contains("Could not delete [" + file);
+  }
+
+  private static final String POLICY = "0123456789";
+  private static final String CREDIT_TEXT = "GIRO 0123456789 GREAT EASTERN LIFE";
+  private static final String OCBC =
+      """
+      "ocbc": {"accounts": [
+          {"id": "360 Account", "type": "debit", "banktivityAccount": "ocbc savings"}]}
+      """;
+  private static final String UOB =
+      """
+      "uob": {"accounts": [{"id": "1", "banktivityAccount": "uob current"}]}
+      """;
+  private static final String GREAT_EASTERN =
+      """
+      "great eastern": {"accounts": [
+          {"id": "0123456789", "type": "investment", "banktivityAccount": "life insurance",
+           "funds": {"GreatLink Sample Income Fund": "glsif"}}]}
+      """;
+
+  private final LocalDate credited = LocalDate.now().minusDays(1);
+  private final PolicyDividend dividend =
+      new PolicyDividend(
+          POLICY,
+          "life insurance",
+          "glsif",
+          new BigDecimal("50.25"),
+          "SGD",
+          credited.minusDays(10));
+
+  /** What duplicate detection finds in Banktivity. */
+  private final List<Transaction> known = new ArrayList<>();
+
+  private Transaction transaction(String amount, String label) {
+    Transaction tx = new Transaction();
+    tx.setDate(credited);
+    tx.setAmount(new BigDecimal(amount));
+    tx.setLabel(label);
+    return tx;
+  }
+
+  private static Statement debit(String account, Transaction... transactions) {
+    Statement statement = new Statement();
+    statement.setAccountNumber(account);
+    statement.setAccountType(Statement.DEBIT_ACCOUNT);
+    statement.setCurrency("SGD");
+    List.of(transactions).forEach(statement::addTransaction);
+    return statement;
+  }
+
+  private static void gives(SiteService service, Statement... statements) throws Exception {
+    when(service.download(any(), any(), any(), any()))
+        .thenReturn(new SiteResult(List.of(statements), List.of(), List.of()));
+  }
+
+  private static void fails(SiteService service) throws Exception {
+    when(service.download(any(), any(), any(), any())).thenThrow(new IOException("down"));
+  }
+
+  private void greatEasternGives(PolicyDividend... dividends) throws Exception {
+    when(greatEasternService.download(any(), any(), any(), any()))
+        .thenReturn(new SiteResult(List.of(), List.of(), List.of(dividends), List.of()));
+  }
+
+  /** A run without prices of the sites, with the real filter, matching and importer. */
+  private void runSites(List<String> sites, String... options) throws Exception {
+    when(filter.filterStatements(any(), any()))
+        .thenAnswer(i ->
+            new StatementsFilterServiceImpl().filterStatements(i.getArgument(0), i.getArgument(1)));
+    TransactionDeduplicationService dedup = mock(TransactionDeduplicationService.class);
+    when(dedup.dropKnown(any(), any(), any()))
+        .thenAnswer(i -> {
+          dedupDecides.accept(i.getArgument(2));
+          List<Statement> statements = i.getArgument(0);
+          statements.forEach(
+              s -> s.getTransactions().removeIf(tx -> known.stream().anyMatch(k -> k == tx)));
+          return statements;
+        });
+    when(banktivity.categories())
+        .thenReturn(
+            List.of(new Category(9, "Investment Income", "Investment Income", "I", "income")));
+    importInto(dedup);
+    List<String> all = new ArrayList<>(List.of(options));
+    all.add("--only=transactions");
+    // without looking for the installed Chrome
+    all.add("--headed");
+    run("{" + String.join(",", sites) + "}", all.toArray(String[]::new));
+  }
+
+  private String planOf(String... sites) throws Exception {
+    Path file = directory.resolve("plan.md");
+    runSites(List.of(sites), "--import-plan=" + file);
+    return Files.readString(file);
+  }
+
+  private List<NewTransaction> created() {
+    ArgumentCaptor<List<NewTransaction>> created = ArgumentCaptor.captor();
+    verify(writer).importAll(created.capture());
+    return created.getValue();
+  }
+
+  private Statement withSource(Statement statement) throws IOException {
+    statement.setSource(Files.writeString(directory.resolve("statement.csv"), "downloaded"));
+    return statement;
+  }
+
+  @Test
+  void aMatchedCreditIsCreatedOnceWithoutTheRules(CapturedOutput output) throws Exception {
+    Statement statement =
+        withSource(
+            debit("360 Account", transaction("50.25", CREDIT_TEXT), transaction("-1", "SHOP")));
+    gives(ocbcService, statement);
+    greatEasternGives(dividend);
+
+    runSites(List.of(OCBC, GREAT_EASTERN));
+
+    var fund = new NewTransaction.Security("glsif", null, null, null, new BigDecimal("50.25"));
+    assertThat(created())
+        .hasSize(2)
+        .filteredOn(tx -> !tx.title().equals("shop"))
+        .containsExactly(
+            new NewTransaction(
+                credited,
+                "Dividend glsif",
+                9L,
+                List.of(
+                    new NewTransaction.Line("ocbc savings", new BigDecimal("50.25"), CREDIT_TEXT),
+                    new NewTransaction.Line("life insurance", BigDecimal.ZERO, null, fund))));
+    verify(categorizer).suggest("SHOP");
+    verify(categorizer, never()).suggest(CREDIT_TEXT);
+    assertThat(statement.getSource()).doesNotExist();
+    assertThat(output)
+        .contains("Transactions: 2 created, 0 failed")
+        .doesNotContain("Not created", "Dividend expected", POLICY);
+  }
+
+  @Test
+  void anUnclearCreditIsNotedAndKeepsItsFileWithoutFailing(CapturedOutput output) throws Exception {
+    Statement statement =
+        withSource(
+            debit("360 Account", transaction("50.26", CREDIT_TEXT), transaction("-1", "SHOP")));
+    gives(ocbcService, statement);
+    greatEasternGives(dividend);
+
+    runSites(List.of(OCBC, GREAT_EASTERN));
+
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("shop");
+    verify(categorizer, never()).suggest(CREDIT_TEXT);
+    assertThat(statement.getSource()).exists();
+    assertThat(output)
+        .contains("Not created in [ocbc savings]: " + credited + " 50.26")
+        .doesNotContain("Problem:", POLICY);
+  }
+
+  @Test
+  void aDryRunListsUnclearCreditsAndExpectedDividends(CapturedOutput output) throws Exception {
+    gives(ocbcService, debit("360 Account", transaction("50.26", CREDIT_TEXT)));
+    greatEasternGives(dividend);
+
+    String plan = planOf(OCBC, GREAT_EASTERN);
+
+    assertThat(plan)
+        .contains("## Not created, to check by hand: ocbc savings\n\n- " + credited + " 50.26")
+        .contains("## Dividends expected\n\n- " + dividend.paid() + " 50.25 SGD of [glsif]")
+        .doesNotContain("Investment entries", POLICY);
+    assertThat(output).doesNotContain(POLICY);
+  }
+
+  @Test
+  void aCreditBanktivityHasIsNeitherCreatedNorNotedNorExpected() throws Exception {
+    Transaction credit = transaction("50.25", CREDIT_TEXT);
+    known.add(credit);
+    gives(ocbcService, debit("360 Account", credit));
+    greatEasternGives(dividend);
+
+    assertThat(planOf(OCBC, GREAT_EASTERN))
+        .contains("| ocbc savings | 0 | 0 | 0 |")
+        .doesNotContain("Investment entries", "Not created", "Dividends expected");
+  }
+
+  @Test
+  void creditsAreUnclearWhenGreatEasternFails(CapturedOutput output) throws Exception {
+    gives(
+        ocbcService,
+        debit("360 Account", transaction("50.25", CREDIT_TEXT), transaction("-1", "SHOP")));
+    fails(greatEasternService);
+
+    runSites(List.of(OCBC, GREAT_EASTERN));
+
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("shop");
+    assertThat(output).contains("great eastern: down", "Not created in [ocbc savings]: ");
+  }
+
+  /** The bank that answered says nothing about the one that pays the dividends. */
+  @Test
+  void noDividendIsExpectedWhenOneOfTheBanksFails() throws Exception {
+    gives(uobService, debit("1"));
+    fails(ocbcService);
+    greatEasternGives(dividend);
+
+    assertThat(planOf(OCBC, UOB, GREAT_EASTERN)).doesNotContain("Dividends expected");
+  }
+
+  @Test
+  void aDividendIsExpectedWhenEveryBankAnswers() throws Exception {
+    gives(uobService, debit("1"));
+    gives(ocbcService, debit("360 Account"));
+    greatEasternGives(dividend);
+
+    assertThat(planOf(OCBC, UOB, GREAT_EASTERN)).contains("## Dividends expected");
+  }
+
+  @Test
+  void aCreditInAnAccountThatCannotBeReadIsLeftAlone() throws Exception {
+    gives(ocbcService, debit("360 Account", transaction("50.25", CREDIT_TEXT)));
+    greatEasternGives(dividend);
+    dedupDecides =
+        report ->
+            report.section("360 Account", DedupReport.Mode.BANKTIVITY_UNREADABLE, "ocbc savings");
+
+    assertThatThrownBy(() -> planOf(OCBC, GREAT_EASTERN)).hasMessage("exit code 1");
+
+    assertThat(Files.readString(directory.resolve("plan.md")))
+        .contains("[ocbc savings] could not be read in Banktivity")
+        .doesNotContain("Dividend glsif", "Not created");
+  }
+
+  @Test
+  void withoutAPolicysAccountItsCreditsGoThroughTheRules() throws Exception {
+    gives(ocbcService, debit("360 Account", transaction("50.25", CREDIT_TEXT)));
+    String pricesOnly = GREAT_EASTERN.replace("\"banktivityAccount\": \"life insurance\",", "");
+    assertThat(pricesOnly).isNotEqualTo(GREAT_EASTERN);
+
+    runSites(List.of(OCBC, pricesOnly));
+
+    verify(categorizer).suggest(CREDIT_TEXT);
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("shop");
+  }
+
+  @Test
+  void onlyARunWithAPolicysAccountNeedsTheSupportForDividends() throws Exception {
+    DirectImporter importer = importer();
+    when(importer.whyNotReady(anyBoolean())).thenReturn(Optional.of("not ready"));
+
+    assertThatThrownBy(() -> run("{" + OCBC + "," + GREAT_EASTERN + "}")).hasMessage("exit code 1");
+    verify(importer).whyNotReady(true);
+    assertThatThrownBy(() -> run("{" + OCBC + "}")).hasMessage("exit code 1");
+    verify(importer).whyNotReady(false);
+
+    verifyNoInteractions(bitwarden, openBrowsers);
   }
 
   private static FundPrice examplePrice() {
