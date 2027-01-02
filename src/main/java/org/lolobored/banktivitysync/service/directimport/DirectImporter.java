@@ -228,6 +228,7 @@ public class DirectImporter {
       logger.info("Marked as matched: {}", entry);
     } catch (BanktivityException e) {
       if (!e.getMessage().contains(BanktivityWriter.NOTHING_MATCHED)) throw e;
+      folder.forgetLastMatch();
       result.failed.add(entry + ": " + e.getMessage());
     }
   }
@@ -302,9 +303,9 @@ public class DirectImporter {
         undone++;
       } catch (BanktivityException e) {
         if (!e.getMessage().contains(BanktivityWriter.NOTHING_UNMATCHED)) throw e;
-        // refused when it was to be marked, or undone before the last undo stopped
+        // never marked as the write failed, or undone before the last undo stopped
         if (e.getMessage().contains(BanktivityWriter.NOT_MATCHED)) continue;
-        report.add("Entry left as matched: " + m.date() + " " + m.title() + ": " + e.getMessage());
+        report.add("Entry left as it is: " + m.date() + " " + m.title() + ": " + e.getMessage());
       }
     }
     report.add("Entries no longer matched: " + undone + " of " + matched.size());

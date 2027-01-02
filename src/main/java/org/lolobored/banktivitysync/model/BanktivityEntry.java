@@ -22,9 +22,9 @@ public record BanktivityEntry(
     long lineId,
     boolean cleared) {
 
-  /** Whether the user entered it, and no bank has confirmed it yet. */
-  public boolean awaitsBank() {
-    return !cleared && (rawDetails == null || rawDetails.isBlank());
+  /** Whether it has no text of its own: neither a memo nor a bank's description. */
+  public boolean hasNoDetails() {
+    return rawDetails == null || rawDetails.isBlank();
   }
 
   /** The best label to compare a bank download against: the raw import text when there is one. */

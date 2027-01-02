@@ -123,7 +123,7 @@ class DirectImporterTest {
     private final Map<Long, String> matchFailures = new LinkedHashMap<>();
     private boolean canMatch = true;
     private boolean matchThenFail;
-    private String unmatchFailure;
+    private final Map<Long, String> unmatchFailures = new LinkedHashMap<>();
 
     @Override
     public boolean canMatch() {
@@ -140,7 +140,8 @@ class DirectImporterTest {
 
     @Override
     public void unmatch(long lineId, String details) {
-      if (unmatchFailure != null) throw new BanktivityException(unmatchFailure, null);
+      String failure = unmatchFailures.get(lineId);
+      if (failure != null) throw new BanktivityException(failure, null);
       if (matched.get(lineId) == null || !matched.get(lineId).endsWith(details)) {
         throw new BanktivityException("Nothing was unmatched: " + NOT_MATCHED, null);
       }
@@ -1025,7 +1026,8 @@ class DirectImporterTest {
   void anEntryThatCannotBeUnmatchedIsReported() {
     confirmed(7);
     run();
-    vault.unmatchFailure = "Nothing was unmatched, because of line item 7: It is in a statement";
+    vault.unmatchFailures.put(
+        7L, "Nothing was unmatched, because of line item 7: It is in a statement");
 
     DirectImporter.Undo undo = importer.undoLast(imports);
 
@@ -1045,5 +1047,47 @@ class DirectImporterTest {
     assertThat(result.matched()).isZero();
     assertThat(result.error()).isNull();
     assertThat(result.failed()).isEmpty();
+  }
+
+  @Test
+  void aRefusedEntryIsNotPartOfTheUndo() {
+    vault.matchFailures.put(
+        7L, "Nothing was matched, because of line item 7: It is in a statement");
+    confirmed(7);
+    confirmed(8);
+    run();
+    vault.unmatchFailures.put(
+        7L, "Nothing was unmatched, because of line item 7: It is in a statement");
+
+    DirectImporter.Undo undo = importer.undoLast(imports);
+
+    assertThat(undo.report()).contains("Entries no longer matched: 1 of 1");
+    assertThat(undo.report()).noneMatch(l -> l.contains("in a statement"));
+  }
+
+  @Test
+  void anUndoThatStoppedCanBeRunAgain() {
+    confirmed(7);
+    confirmed(8);
+    run();
+    vault.unmatchFailures.put(8L, "timed out after 600s");
+    assertThat(importer.undoLast(imports).finished()).isFalse();
+    assertThat(vault.matched).containsOnlyKeys(8L);
+
+    vault.unmatchFailures.clear();
+
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.matched).isEmpty();
+  }
+
+  @Test
+  void nothingIsMarkedOnceTheRunIsInterrupted() {
+    guard.stop();
+    confirmed(7);
+
+    assertThat(run().error()).isEqualTo(WriteGuard.INTERRUPTED);
+
+    assertThat(vault.matched).isEmpty();
+    assertThat(importer.undoLast(imports).report().get(0)).contains("nothing to undo");
   }
 }

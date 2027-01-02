@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,14 +39,23 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
   @Override
   public List<Statement> dropKnown(
       List<Statement> statements, Map<String, Account> accountSettings, DedupReport report) {
+    // a site can give one account's transactions in several statements
+    Map<String, List<Transaction>> downloads = new HashMap<>();
+    for (Statement statement : statements) {
+      downloads
+          .computeIfAbsent(statement.getAccountNumber(), a -> new ArrayList<>())
+          .addAll(statement.getTransactions());
+    }
     List<Statement> result = new ArrayList<>();
     for (Statement statement : statements) {
-      result.add(dropKnown(statement, accountSettings.get(statement.getAccountNumber()), report));
+      String number = statement.getAccountNumber();
+      result.add(dropKnown(statement, accountSettings.get(number), downloads.get(number), report));
     }
     return result;
   }
 
-  private Statement dropKnown(Statement statement, Account account, DedupReport report) {
+  private Statement dropKnown(
+      Statement statement, Account account, List<Transaction> downloads, DedupReport report) {
     String banktivityAccount = account.getBanktivityAccount();
     int dateTolerance = TransactionDeduplicationService.dateTolerance(account);
     double similarityThreshold =
@@ -114,11 +124,13 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
             match.date(),
             match.matchLabel());
         section.matched(tx, match.date(), match.matchLabel());
-        if (match.awaitsBank() && tx.getInvestment() == null) {
-          if (isOnlyCandidate(tx, match, transactions, entries, candidates, dateTolerance)) {
+        if (!match.cleared() && tx.getInvestment() == null) {
+          String doubt = doubt(tx, match, downloads, entries, candidates, dateTolerance);
+          if (doubt == null) {
             report.confirmed(new DedupReport.Confirmed(banktivityAccount, match, tx));
           } else {
             report.unsure(
+                match.lineId(),
                 match.date()
                     + " "
                     + match.amount().toPlainString()
@@ -126,7 +138,8 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
                     + match.title()
                     + " ("
                     + banktivityAccount
-                    + "): another one nearby has the same amount");
+                    + "): "
+                    + doubt);
           }
         }
       } else {
@@ -152,19 +165,25 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
   }
 
   /**
-   * Whether the match is sure enough to change the user's entry: nothing else with the same amount
-   * is near, be it another download, another entry waiting for the bank, or one that no download
+   * Why the match isn't sure enough to change the user's entry, or null. Nothing else with the same
+   * amount may be near, be it another download, another uncleared entry, or one that no download
    * matched.
+   *
+   * @param downloads all those of the account, from every statement
    */
-  private static boolean isOnlyCandidate(
+  private static String doubt(
       Transaction tx,
       BanktivityEntry match,
-      List<Transaction> transactions,
+      List<Transaction> downloads,
       List<BanktivityEntry> entries,
       List<BanktivityEntry> unmatched,
       int dateTolerance) {
+    if (!match.hasNoDetails()) return "it already has a memo or import record";
+    if (tx.getLabel() == null || tx.getLabel().isBlank()) {
+      return "the bank gives no description";
+    }
     boolean otherDownload =
-        transactions.stream()
+        downloads.stream()
             .filter(other -> other != tx)
             .filter(other -> other.getAmount().compareTo(match.amount()) == 0)
             .anyMatch(other -> isNear(other.getDate(), match.date(), dateTolerance));
@@ -173,8 +192,8 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
             .filter(other -> other != match)
             .filter(other -> other.amount().compareTo(tx.getAmount()) == 0)
             .filter(other -> isNear(other.date(), tx.getDate(), dateTolerance))
-            .anyMatch(other -> other.awaitsBank() || unmatched.stream().anyMatch(u -> u == other));
-    return !otherDownload && !otherEntry;
+            .anyMatch(other -> !other.cleared() || unmatched.stream().anyMatch(u -> u == other));
+    return otherDownload || otherEntry ? "another one nearby has the same amount" : null;
   }
 
   private static boolean isNear(LocalDate one, LocalDate other, int days) {

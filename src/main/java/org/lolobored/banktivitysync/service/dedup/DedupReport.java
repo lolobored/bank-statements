@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
@@ -103,7 +104,7 @@ public class DedupReport {
 
   private final List<AccountSection> sections = new ArrayList<>();
   private final List<Confirmed> confirmed = new ArrayList<>();
-  private final List<String> unsure = new ArrayList<>();
+  private final Map<Long, String> unsure = new LinkedHashMap<>();
 
   public synchronized AccountSection section(
       String accountNumber, Mode mode, String banktivityAccount) {
@@ -116,11 +117,8 @@ public class DedupReport {
     return sections;
   }
 
-  /** Two statements of the same account can show the same transaction: the entry counts once. */
   public synchronized void confirmed(Confirmed match) {
-    if (confirmed.stream().noneMatch(c -> c.entry().lineId() == match.entry().lineId())) {
-      confirmed.add(match);
-    }
+    confirmed.add(match);
   }
 
   /** The uncleared entries that can be marked as matched. */
@@ -128,13 +126,14 @@ public class DedupReport {
     return confirmed;
   }
 
-  public synchronized void unsure(String entry) {
-    unsure.add(entry);
+  /** Two statements of one account can match the same entry: it's listed once. */
+  public synchronized void unsure(long lineId, String entry) {
+    unsure.putIfAbsent(lineId, entry);
   }
 
-  /** The matched uncleared entries that aren't the only ones the download could be, as text. */
+  /** The matched uncleared entries to leave as they are, and why. */
   public List<String> getUnsure() {
-    return unsure;
+    return List.copyOf(unsure.values());
   }
 
   /** The new transactions that may already be in Banktivity. */

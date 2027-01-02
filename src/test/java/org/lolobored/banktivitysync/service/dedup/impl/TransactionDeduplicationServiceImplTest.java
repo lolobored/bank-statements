@@ -620,7 +620,7 @@ class TransactionDeduplicationServiceImplTest {
   @Test
   void aClearedOrImportedEntryIsNotConfirmedAgain() {
     banktivity.entries =
-        List.of(entry(7, DUE, "-50.00", null, true), entry(8, DUE, "-60.00", "ECH LOAN 1", false));
+        List.of(entry(7, DUE, "-50.00", null, true), entry(8, DUE, "-60.00", "ECH LOAN 1", true));
 
     DedupReport report = compare(tx(DUE, "-50.00", "ECH LOAN 1"), tx(DUE, "-60.00", "ECH LOAN 1"));
 
@@ -677,5 +677,43 @@ class TransactionDeduplicationServiceImplTest {
             "REF1", "Fee", DUE, new BigDecimal("-50.00"), "Fees"));
 
     assertThat(compare(download).getConfirmed()).isEmpty();
+  }
+
+  @Test
+  void aDownloadInAnotherStatementOfTheAccountLeavesItUnsure() {
+    banktivity.entries = List.of(entry(7, DUE, "-50.00", null, false));
+    Map<String, Account> settings = withBanktivity("ACC1", "checking");
+    settings.get("ACC1").setDescriptionSimilarity(0.01);
+    DedupReport report = new DedupReport();
+
+    service.dropKnown(
+        List.of(
+            statement("ACC1", tx(DUE.minusDays(2), "-50.00", "SHOP A")),
+            statement("ACC1", tx(DUE.plusDays(1), "-50.00", "ECH LOAN 1"))),
+        settings,
+        report);
+
+    assertThat(report.getConfirmed()).isEmpty();
+    assertThat(report.getUnsure()).hasSize(1);
+  }
+
+  @Test
+  void aDownloadWithoutDescriptionLeavesItUncleared() {
+    banktivity.entries = List.of(entry(7, DUE, "-50.00", null, false));
+
+    DedupReport report = compare(tx(DUE, "-50.00", ""));
+
+    assertThat(report.getConfirmed()).isEmpty();
+    assertThat(report.getUnsure()).singleElement().asString().contains("no description");
+  }
+
+  @Test
+  void anUnclearedEntryWithAMemoIsReported() {
+    banktivity.entries = List.of(entry(7, DUE, "-50.00", "ECH LOAN 1", false));
+
+    DedupReport report = compare(tx(DUE, "-50.00", "ECH LOAN 1"));
+
+    assertThat(report.getConfirmed()).isEmpty();
+    assertThat(report.getUnsure()).singleElement().asString().contains("memo or import record");
   }
 }

@@ -673,10 +673,10 @@ In each pass, pairs are assigned best first: closest date, then most similar des
 
 An entry you make ahead of time, such as a loan payment, is **uncleared**. Once a download matches it, the run clears its line in that account and shows it as *MATCHED*, as Banktivity's own import does. The bank's description goes into the line's import record. Your payee, category, date, amount and notes stay as they are, and so does the other side of a transfer: it's marked when its own bank shows it.
 
-- **Only when there's no doubt.** If another download, another uncleared entry, or a cleared one that no download matched has the same amount within `dateTolerance`, nothing is marked. The entry is logged, and listed in the import plan under *Left uncleared, to check by hand*.
+- **Only when there's no doubt.** If another download, another uncleared entry, or a cleared one that no download matched has the same amount within `dateTolerance`, nothing is marked. The same goes for an entry that already has a memo or an import record, and for a download without a description. The entry is logged with the reason, and listed in the import plan under *Left uncleared, to check by hand*.
 - **Not for investment entries**, such as purchases, sales and dividends, nor for a transfer recognised only from its other side (*Transfers already in Banktivity* in the import plan).
 - The dry run lists them under *Existing entries to mark as matched*.
-- It needs a `banktivity-cli` with `transactions match`. With an older one, the entries stay uncleared and the log says so.
+- It needs a `banktivity-cli` with `transactions match`. With an older one, the entries stay uncleared and the log of the import says so, but not the dry run.
 
 ### Dedup report
 

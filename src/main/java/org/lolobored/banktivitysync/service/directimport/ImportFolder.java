@@ -126,6 +126,14 @@ class ImportFolder {
         StandardOpenOption.APPEND);
   }
 
+  /** To call when Banktivity refused to mark the last one recorded. */
+  void forgetLastMatch() throws IOException {
+    List<String> lines = Files.readAllLines(path.resolve(MATCHED));
+    Path kept = path.resolve(MATCHED + ".tmp");
+    Files.write(kept, lines.subList(0, lines.size() - 1));
+    Files.move(kept, path.resolve(MATCHED), StandardCopyOption.REPLACE_EXISTING);
+  }
+
   List<Matched> matched() throws IOException {
     return read(MATCHED, new TypeReference<>() {});
   }

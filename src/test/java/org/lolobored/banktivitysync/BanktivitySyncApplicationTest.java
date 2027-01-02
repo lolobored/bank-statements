@@ -849,7 +849,7 @@ class BanktivitySyncApplicationTest {
     dedupDecides =
         report -> {
           report.confirmed(new DedupReport.Confirmed("a", entry, download));
-          report.unsure("2027-01-04 -9.00 coffee (a): another one nearby has the same amount");
+          report.unsure(8, "2027-01-04 -9.00 coffee (a): another one nearby has the same amount");
         };
   }
 
@@ -865,6 +865,20 @@ class BanktivitySyncApplicationTest {
         .contains(
             "Transactions: 1 created, 1 matched, 0 failed",
             "Left uncleared, to check by hand: 2027-01-04 -9.00 coffee");
+  }
+
+  @Test
+  void aRefusedEntryFailsTheRun(CapturedOutput output) {
+    when(writer.canMatch()).thenReturn(true);
+    doThrow(new BanktivityException("Nothing was matched, because of line item 7: It is cleared"))
+        .when(writer)
+        .match(anyLong(), any(), any(), any());
+    confirmOneEntry();
+
+    assertThatThrownBy(() -> importOneTransaction(new AtomicBoolean())).hasMessage("exit code 1");
+
+    assertThat(output)
+        .contains("Transactions: 1 created, 1 failed", "Not imported: 2027-01-03 -50.00 loan (a)");
   }
 
   @Test
