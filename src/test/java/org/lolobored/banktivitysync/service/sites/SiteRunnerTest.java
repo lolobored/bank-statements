@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.Statement;
+import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.sites.SiteRunner.Outcome;
 import org.lolobored.banktivitysync.service.sites.SiteRunner.Task;
@@ -96,6 +97,32 @@ class SiteRunnerTest {
     assertThat(outcome.prices()).containsExactly(PRICE);
     assertThat(outcome.problems()).containsExactly("ocbc: no transactions");
     assertThat(outcome.allFailed()).isFalse();
+  }
+
+  @Test
+  void theDividendsOfAllSitesAreKept() throws Exception {
+    PolicyDividend first = dividend("1");
+    PolicyDividend second = dividend("2");
+
+    Outcome outcome =
+        SiteRunner.run(
+            List.of(
+                task("a", new SiteResult(List.of(), List.of(), List.of(first), List.of())),
+                task("uob", result("B")),
+                task("b", new SiteResult(List.of(), List.of(), List.of(second), List.of()))),
+            false);
+
+    assertThat(outcome.dividends()).containsExactly(first, second);
+  }
+
+  private static PolicyDividend dividend(String amount) {
+    return new PolicyDividend(
+        "0123456789",
+        "life insurance",
+        "glsif",
+        new BigDecimal(amount),
+        "SGD",
+        LocalDate.of(2026, 12, 21));
   }
 
   @Test

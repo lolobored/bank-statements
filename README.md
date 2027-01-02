@@ -181,6 +181,12 @@ A Great Eastern policy with a `banktivityAccount` has its dividends imported int
 }
 ```
 
+Dividends are read from the policy's *Dividend/Coupon Information* table. Only `DIRECT CREDIT` ones count: reinvested ones are left out. The summary at the end of the run lists:
+
+- a dividend paid in the last 21 days, or to be paid, by a fund that isn't in the policy's `funds`
+- a payment that can't be read
+- a table that isn't found. The policy's prices are still written
+
 ### Currency defaults
 
 Each bank has a hardcoded default currency. Override it per account with the `currency` field.
@@ -674,6 +680,7 @@ A run goes through the packages below, under `org.lolobored.banktivitysync`. `Ba
 | `service/rules` | Payees, categories, transfers, schedules and the rules report |
 | `service/directimport` | Creates transactions, and undoes an import |
 | `service/prices` | Matches fund names, keeps pending prices and writes prices |
+| `service/dividends` | The dividends of Great Eastern policies |
 | `service/banktivity` | All access to Banktivity, through `banktivity-cli` |
 | `service/bitwarden`, `service/otp` | Credentials and one-time passwords |
 

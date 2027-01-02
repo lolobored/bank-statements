@@ -3,10 +3,12 @@ package org.lolobored.banktivitysync.service.sites.prices.pages;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import org.lolobored.banktivitysync.service.dividends.DividendRow;
 import org.lolobored.banktivitysync.service.prices.FundMatcher;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
+import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.openqa.selenium.support.ui.WebDriverWait;
@@ -65,19 +67,99 @@ public class GreatEasternFundPage {
           + "}"
           + "return result;";
 
+  // The rows of every table whose header row has the three titles, each in a cell of its own: a
+  // table used for the page's layout has them all in one. Null without such a table.
+  // Only a screenshot of this table was seen (January 2027), not its HTML, so:
+  // - titles are compared without spaces and case, in th or td cells
+  // - textContent is read, as the section may be collapsed
+  // - columns are counted with colSpan
+  // - a row with a single cell is a message such as "No records found"
+  private static final String EXTRACT_DIVIDENDS_JS =
+      "var titles = ['fundname', 'disbursementmethod', 'paymentamount'];"
+          + "function texts(row) {"
+          + "  var result = [];"
+          + "  for (var i = 0; i < row.cells.length; i++) {"
+          + "    result.push(row.cells[i].textContent.trim());"
+          + "    for (var s = 1; s < row.cells[i].colSpan; s++) result.push('');"
+          + "  }"
+          + "  return result;"
+          + "}"
+          + "function plain(text) { return text.replace(/\\s+/g, '').toLowerCase(); }"
+          + "var tables = document.querySelectorAll('table');"
+          + "var result = null;"
+          + "for (var t = 0; t < tables.length; t++) {"
+          + "  var columns = null; var header = null;"
+          + "  for (var r = 0; r < tables[t].rows.length; r++) {"
+          + "    var row = tables[t].rows[r];"
+          + "    var cells = texts(row);"
+          + "    var names = cells.map(plain);"
+          + "    if (!columns) {"
+          + "      var found = titles.map(function(title) {"
+          + "        return names.findIndex(function(name) { return name.indexOf(title) >= 0; });"
+          + "      });"
+          + "      if (found.indexOf(-1) < 0 && new Set(found).size === titles.length) {"
+          + "        columns = found; header = names.join('|'); result = result || [];"
+          + "      }"
+          + "    } else if (row.cells.length > 1 && names.join('|') !== header) {"
+          + "      result.push({ fund: cells[columns[0]] || '', method: cells[columns[1]] || '',"
+          + "        payment: cells[columns[2]] || '' });"
+          + "    }"
+          + "  }"
+          + "}"
+          + "return result;";
+
+  private static final int MAX_DIVIDENDS_WAIT_SECONDS = 10;
+
   private final WebDriver driver;
   private final WebDriverWait wait;
+  private final Duration dividendsWait;
   private final String dashboardUrl;
 
   public GreatEasternFundPage(WebDriver driver, int waitSeconds, String dashboardUrl) {
     this.driver = driver;
     this.wait = new WebDriverWait(driver, Duration.ofSeconds(waitSeconds));
+    this.dividendsWait = Duration.ofSeconds(Math.min(waitSeconds, MAX_DIVIDENDS_WAIT_SECONDS));
     this.dashboardUrl = dashboardUrl;
   }
 
   public List<FundRow> readFunds(String policyNumber) {
     navigateToPolicyDetails(policyNumber);
     return extractFunds(policyNumber);
+  }
+
+  /**
+   * The dividends on the page that {@link #readFunds} left open.
+   *
+   * @throws RuntimeException when it has no table of them
+   */
+  public List<DividendRow> readDividends() {
+    List<Map<String, String>> rows;
+    try {
+      // the rows too, as they may come after the titles
+      rows =
+          new WebDriverWait(driver, dividendsWait)
+              .until(d -> {
+                List<Map<String, String>> shown = extractDividends();
+                return shown == null || shown.isEmpty() ? null : shown;
+              });
+    } catch (TimeoutException e) {
+      rows = extractDividends();
+    }
+    if (rows == null) {
+      throw new RuntimeException(
+          "No \"Dividend/Coupon Information\" table with the expected columns: page structure may"
+              + " have changed.");
+    }
+    logger.info("Found {} dividend rows", rows.size());
+    return rows.stream()
+        .map(row -> new DividendRow(row.get("fund"), row.get("method"), row.get("payment")))
+        .toList();
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<Map<String, String>> extractDividends() {
+    return (List<Map<String, String>>)
+        ((JavascriptExecutor) driver).executeScript(EXTRACT_DIVIDENDS_JS);
   }
 
   private void navigateToPolicyDetails(String policyNumber) {

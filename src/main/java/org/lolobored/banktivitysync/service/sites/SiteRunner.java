@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.lolobored.banktivitysync.model.Statement;
+import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +30,7 @@ public final class SiteRunner {
       List<Statement> statements,
       List<FundPrice> prices,
       List<String> problems,
+      List<PolicyDividend> dividends,
       boolean allFailed) {}
 
   private SiteRunner() {}
@@ -38,8 +40,9 @@ public final class SiteRunner {
     List<Statement> statements = new ArrayList<>();
     List<FundPrice> prices = new ArrayList<>();
     List<String> problems = new ArrayList<>();
+    List<PolicyDividend> dividends = new ArrayList<>();
     if (tasks.isEmpty()) {
-      return new Outcome(statements, prices, problems, false);
+      return new Outcome(statements, prices, problems, dividends, false);
     }
     int failed = 0;
     ExecutorService executor = Executors.newFixedThreadPool(sequential ? 1 : tasks.size());
@@ -52,6 +55,7 @@ public final class SiteRunner {
           SiteResult result = futures.get(i).get();
           statements.addAll(result.statements());
           prices.addAll(result.prices());
+          dividends.addAll(result.dividends());
           result.problems().forEach(p -> problems.add(site + ": " + p));
         } catch (ExecutionException e) {
           Throwable cause = e.getCause();
@@ -64,7 +68,7 @@ public final class SiteRunner {
     } finally {
       executor.shutdownNow();
     }
-    return new Outcome(statements, prices, problems, failed == tasks.size());
+    return new Outcome(statements, prices, problems, dividends, failed == tasks.size());
   }
 
   /** Names the thread after the site: the log pattern prints it on every line. */

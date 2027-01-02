@@ -13,10 +13,12 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 import java.math.BigDecimal;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.lolobored.banktivitysync.service.dividends.DividendRow;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
@@ -163,5 +165,33 @@ class FundPagesTest {
     assertThat(page.readFunds("222")).hasSize(1);
 
     verify(navigation, times(2)).to("https://example.test/dashboard");
+  }
+
+  private List<DividendRow> greatEasternDividendsOf(Object... scriptResults) {
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenReturn(scriptResults[0], Arrays.copyOfRange(scriptResults, 1, scriptResults.length));
+    return new GreatEasternFundPage(driver, 1, "https://example.test/dashboard").readDividends();
+  }
+
+  @Test
+  void greatEasternDividends() {
+    Map<String, String> row =
+        Map.of("fund", "Fund A", "method", "1%DIRECT CREDIT", "payment", "5.00 SGD21 Dec 2026");
+
+    // no table yet, then no row yet
+    assertThat(greatEasternDividendsOf(null, List.of(), List.of(row)))
+        .containsExactly(new DividendRow("Fund A", "1%DIRECT CREDIT", "5.00 SGD21 Dec 2026"));
+  }
+
+  @Test
+  void greatEasternTableWithoutDividends() {
+    assertThat(greatEasternDividendsOf(List.of())).isEmpty();
+  }
+
+  @Test
+  void greatEasternPageWithoutTheDividendTable() {
+    assertThatThrownBy(() -> greatEasternDividendsOf(new Object[] {null}))
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("Dividend/Coupon Information");
   }
 }
