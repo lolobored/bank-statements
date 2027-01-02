@@ -35,10 +35,15 @@ public class FileUtility {
 
   public static String readDownloadedFile(File downloads, int waitTime)
       throws IOException, InterruptedException {
+    return readDownloadedFile(downloads, waitTime, Charset.defaultCharset());
+  }
+
+  public static String readDownloadedFile(File downloads, int waitTime, Charset charset)
+      throws IOException, InterruptedException {
     String fileName = getDownloadedFilename(downloads, waitTime);
     File toRead = new File(downloads.getAbsolutePath() + "/" + fileName);
 
-    String content = FileUtils.readFileToString(toRead, Charset.defaultCharset());
+    String content = FileUtils.readFileToString(toRead, charset);
     toRead.delete();
     return content;
   }
