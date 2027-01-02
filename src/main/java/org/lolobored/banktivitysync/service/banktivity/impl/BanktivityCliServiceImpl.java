@@ -368,6 +368,8 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
         Files.writeString(file, objectMapper.writeValueAsString(input));
         return call("transactions", command, "--file=" + file);
       } finally {
+        // it may have changed them, even if it failed
+        allDetails = null;
         deleteTemporary(file);
       }
     } catch (IOException e) {

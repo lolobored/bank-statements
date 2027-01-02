@@ -1051,4 +1051,19 @@ class BanktivityCliServiceImplTest {
                 .canMatch())
         .isFalse();
   }
+
+  @Test
+  void descriptionsAreReadAgainOnceALineIsMatched() {
+    BanktivityCliServiceImpl service = service(DETAILS);
+    LocalDate from = LocalDate.of(2026, 12, 20);
+    LocalDate to = LocalDate.of(2026, 12, 31);
+    Set<BigDecimal> amounts = Set.of(new BigDecimal("-500.00"));
+    service.findEntries("ocbc-savings", from, to, amounts);
+    service.match(7, BigDecimal.ONE, from, "ECH LOAN 1");
+    calls.clear();
+
+    service.findEntries("ocbc-savings", from, to, amounts);
+
+    assertThat(calls).hasSize(2);
+  }
 }
