@@ -1,10 +1,14 @@
 package org.lolobored.banktivitysync.service.dividends;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
 import org.lolobored.banktivitysync.model.config.Account;
+import org.lolobored.banktivitysync.service.dedup.DedupReport;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
 
@@ -22,8 +26,27 @@ public interface DividendService {
       LocalDate today);
 
   /**
+   * Looks for the credits in Banktivity, for what duplicate detection can't tell. One that was
+   * entered by hand, with a policy's account, is done. A dividend that may already be there isn't
+   * clear any more.
+   *
+   * @param policies the policies that have a Banktivity account
+   * @param statements what duplicate detection left
+   * @param accountSettings by statement account number, for every statement
+   * @param existing Banktivity's lines by account, from each account's date tolerance before its
+   *     first transaction
+   */
+  DividendMatches compare(
+      DividendMatches matches,
+      List<Account> policies,
+      Collection<Statement> statements,
+      Map<String, Account> accountSettings,
+      Map<String, List<BanktivityLine>> existing,
+      DedupReport report);
+
+  /**
    * Adds the credit to the plan, or holds it with a note when its dividend isn't clear. Nothing is
-   * created then, and the next run finds it again.
+   * created then, and the next run finds it again. One entered by hand is only logged.
    *
    * @param cashAccount the Banktivity account it was paid into
    * @return false when it isn't a policy's credit: nothing was done

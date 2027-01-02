@@ -4,23 +4,32 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.config.Account;
+import org.lolobored.banktivitysync.service.dedup.DedupReport;
+import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationService;
 import org.lolobored.banktivitysync.service.dividends.DividendMatches;
 import org.lolobored.banktivitysync.service.dividends.DividendService;
 import org.lolobored.banktivitysync.service.dividends.DividendTable;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
+import org.lolobored.banktivitysync.utils.AccountUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -40,6 +49,9 @@ public class DividendServiceImpl implements DividendService {
    */
   private record Credit(
       Transaction transaction, Set<String> policies, List<PolicyDividend> dividends) {}
+
+  /** A credit, and a line of Banktivity that may be its entry by hand. */
+  private record Entry(Transaction credit, BanktivityLine line, long days) {}
 
   @Override
   public DividendMatches match(
@@ -87,12 +99,124 @@ public class DividendServiceImpl implements DividendService {
                 .filter(dividend -> !dividend.paid().isBefore(oldest))
                 .toList()
             : List.of();
-    return new DividendMatches(matched, unclear, expected);
+    return new DividendMatches(matched, unclear, Set.of(), expected);
+  }
+
+  @Override
+  public DividendMatches compare(
+      DividendMatches matches,
+      List<Account> policies,
+      Collection<Statement> statements,
+      Map<String, Account> accountSettings,
+      Map<String, List<BanktivityLine>> existing,
+      DedupReport report) {
+    Set<Transaction> byHand =
+        byHand(matches, policies, statements, accountSettings, existing, report);
+    Map<Transaction, PolicyDividend> matched = new IdentityHashMap<>(matches.matched());
+    Map<Transaction, String> unclear = new IdentityHashMap<>(matches.unclear());
+    byHand.forEach(matched::remove);
+    byHand.forEach(unclear::remove);
+    report
+        .possibleDuplicates()
+        .forEach((transaction, warning) -> {
+          if (matched.remove(transaction) == null) return;
+          unclear.put(
+              transaction,
+              "maybe already in Banktivity: "
+                  + (hasNumber(warning, policies) ? "an entry with the same amount" : warning));
+        });
+    return new DividendMatches(matched, unclear, byHand, matches.expected());
+  }
+
+  /** Nearest dates first, as in duplicate detection: a line is the entry of one credit. */
+  private static Set<Transaction> byHand(
+      DividendMatches matches,
+      List<Account> policies,
+      Collection<Statement> statements,
+      Map<String, Account> accountSettings,
+      Map<String, List<BanktivityLine>> existing,
+      DedupReport report) {
+    Set<String> policyAccounts =
+        policies.stream().map(Account::getBanktivityAccount).collect(Collectors.toSet());
+    Map<String, List<BanktivityLine>> linesByAccount = new HashMap<>();
+    existing.forEach(
+        (account, lines) -> linesByAccount.put(account, enteredByHand(account, lines, report)));
+
+    List<Entry> entries = new ArrayList<>();
+    for (Statement statement : statements) {
+      Account account = accountSettings.get(statement.getAccountNumber());
+      int tolerance = TransactionDeduplicationService.dateTolerance(account);
+      List<BanktivityLine> lines =
+          linesByAccount.getOrDefault(account.getBanktivityAccount(), List.of());
+      for (Transaction credit : statement.getTransactions()) {
+        PolicyDividend dividend = matches.matched().get(credit);
+        if (dividend == null && !matches.unclear().containsKey(credit)) continue;
+        Set<String> wanted =
+            dividend != null ? Set.of(dividend.banktivityAccount()) : policyAccounts;
+        for (BanktivityLine line : lines) {
+          long days = Math.abs(ChronoUnit.DAYS.between(line.date(), credit.getDate()));
+          if (days <= tolerance
+              && line.amount().compareTo(credit.getAmount()) == 0
+              && line.otherAccounts().stream().anyMatch(wanted::contains)) {
+            entries.add(new Entry(credit, line, days));
+          }
+        }
+      }
+    }
+    entries.sort(Comparator.comparingLong(Entry::days));
+
+    // by identity: two credits or two lines may be equal
+    Set<Transaction> credits = Collections.newSetFromMap(new IdentityHashMap<>());
+    Set<BanktivityLine> used = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (Entry entry : entries) {
+      if (credits.contains(entry.credit()) || used.contains(entry.line())) continue;
+      credits.add(entry.credit());
+      used.add(entry.line());
+    }
+    return credits;
+  }
+
+  /** The lines without a bank's text, except those duplicate detection found a download for. */
+  private static List<BanktivityLine> enteredByHand(
+      String account, List<BanktivityLine> lines, DedupReport report) {
+    List<BanktivityLine> free =
+        new ArrayList<>(
+            lines.stream()
+                .filter(line -> line.rawDetails() == null || line.rawDetails().isBlank())
+                .toList());
+    report.getSections().stream()
+        .filter(section -> account.equals(section.getBanktivityAccount()))
+        .flatMap(section -> section.getMatched().stream())
+        .forEach(row ->
+            free.stream()
+                .filter(line ->
+                    line.date().equals(row.matchDate())
+                        && line.amount().compareTo(row.tx().getAmount()) == 0
+                        && line.title().equals(Objects.requireNonNullElse(row.matchLabel(), "")))
+                .findFirst()
+                // equal lines are interchangeable
+                .ifPresent(free::remove));
+    return free;
+  }
+
+  /** Whether the text has a policy's number, even with spaces or hyphens in it. */
+  private static boolean hasNumber(String text, List<Account> policies) {
+    String cleaned = AccountUtils.getCleanedAccount(text);
+    return policies.stream()
+        .anyMatch(policy -> cleaned.contains(AccountUtils.getCleanedAccount(policy.getId())));
   }
 
   @Override
   public boolean plan(
       ImportPlan plan, String cashAccount, Transaction credit, DividendMatches matches) {
+    if (matches.byHand().contains(credit)) {
+      logger.info(
+          "Already in Banktivity [{}], entered by hand: {} {}",
+          cashAccount,
+          credit.getDate(),
+          credit.getAmount().toPlainString());
+      return true;
+    }
     PolicyDividend dividend = matches.matched().get(credit);
     if (dividend != null) {
       NewTransaction.Security fund =

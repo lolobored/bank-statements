@@ -47,8 +47,7 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
 
   private Statement dropKnown(Statement statement, Account account, DedupReport report) {
     String banktivityAccount = account.getBanktivityAccount();
-    int dateTolerance =
-        account.getDateTolerance() != null ? account.getDateTolerance() : DEFAULT_DATE_TOLERANCE;
+    int dateTolerance = TransactionDeduplicationService.dateTolerance(account);
     double similarityThreshold =
         account.getDescriptionSimilarity() != null
             ? account.getDescriptionSimilarity()

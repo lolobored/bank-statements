@@ -4,7 +4,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
 import org.lolobored.banktivitysync.model.Transaction;
 
@@ -63,6 +65,10 @@ public class DedupReport {
       return accountNumber;
     }
 
+    public String getBanktivityAccount() {
+      return banktivityAccount;
+    }
+
     public Mode getMode() {
       return mode;
     }
@@ -95,6 +101,17 @@ public class DedupReport {
 
   public List<AccountSection> getSections() {
     return sections;
+  }
+
+  /** Why each new transaction may already be in Banktivity. By identity: two can be equal. */
+  public Map<Transaction, String> possibleDuplicates() {
+    Map<Transaction, String> warnings = new IdentityHashMap<>();
+    sections.stream()
+        .flatMap(s -> s.getCreated().stream())
+        .filter(r -> r.warning() != null)
+        .filter(r -> !r.warning().endsWith(MATCHED_ELSEWHERE))
+        .forEach(r -> warnings.put(r.tx(), r.warning()));
+    return warnings;
   }
 
   public String toMarkdown() {

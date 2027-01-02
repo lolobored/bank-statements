@@ -197,7 +197,9 @@ Great Eastern pays into a bank account, usually 9 to 13 days later. The dividend
 
 A credit is a policy's when the bank's text has the policy number. It is matched with the dividend of the same policy, amount and currency that was paid 0 to 21 days before it. Nothing is guessed:
 
-- **No dividend, or several possible dividends or credits:** the credit isn't created. It's logged as a warning, and listed in the import plan under *Not created, to check by hand*. That also happens when Great Eastern can't be read. The run doesn't fail, and the next one finds the credit again: enter it by hand if it isn't a dividend.
+- **No dividend, or several possible dividends or credits:** the credit isn't created. It's logged as a warning, and listed in the import plan under *Not created, to check by hand*. That also happens when Great Eastern can't be read. The run doesn't fail, and the next one finds the credit again, until it is in Banktivity.
+- **Maybe already in Banktivity:** a dividend isn't created either when duplicate detection warns about an entry with the same amount (see [Dedup report](#dedup-report)). It's listed in the same place, with that entry.
+- **Entered by hand:** the credit is left alone once its bank account has an entry with the same amount, without a bank's text, at most `dateTolerance` days away and with a line in the policy's `banktivityAccount`. Its title doesn't matter. Each entry counts for one credit. If the credit isn't a dividend, and so has no such line, give the entry a title like the bank's text.
 - **No credit yet:** nothing is created. A dividend at most 21 days old is logged, and listed under *Dividends expected*, unless an account of a bank wasn't downloaded in this run.
 
 These credits never go through the import rules, schedules or transfer pairing. Without a `banktivityAccount` on any policy, they're imported like any other transaction.

@@ -39,6 +39,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
 import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
@@ -153,7 +154,7 @@ class BanktivitySyncApplicationTest {
     section.created(weekly, "same amount last week" + DedupReport.MATCHED_ELSEWHERE);
     section.created(suspect, "same amount last week");
 
-    Map<Transaction, String> found = BanktivitySyncApplication.possibleDuplicates(report);
+    Map<Transaction, String> found = report.possibleDuplicates();
 
     assertThat(found).hasSize(1);
     assertThat(found.keySet().iterator().next()).isSameAs(suspect);
@@ -1283,6 +1284,53 @@ class BanktivitySyncApplicationTest {
     assertThat(Files.readString(directory.resolve("plan.md")))
         .contains("[ocbc savings] could not be read in Banktivity")
         .doesNotContain("Dividend glsif", "Not created");
+  }
+
+  @Test
+  void aDividendEnteredByHandIsNotCreatedAgain(CapturedOutput output) throws Exception {
+    Statement statement = withSource(debit("360 Account", transaction("50.25", CREDIT_TEXT)));
+    gives(ocbcService, statement);
+    greatEasternGives(dividend);
+    // as far back as an entry may be
+    when(banktivity.lines("ocbc savings", credited.minusDays(5)))
+        .thenReturn(
+            List.of(
+                new BanktivityLine(
+                    credited.minusDays(5),
+                    new BigDecimal("50.25"),
+                    "Dividend glsif",
+                    List.of("life insurance", "Investment Income"),
+                    null)));
+
+    runSites(List.of(OCBC, GREAT_EASTERN));
+
+    verify(writer, never()).importAll(any());
+    verify(categorizer, never()).suggest(CREDIT_TEXT);
+    assertThat(statement.getSource()).doesNotExist();
+    assertThat(output)
+        .contains("Already in Banktivity [ocbc savings], entered by hand")
+        .doesNotContain("Not created", "Dividend expected", POLICY);
+  }
+
+  @Test
+  void aDividendThatMayBeInBanktivityIsNotCreated(CapturedOutput output) throws Exception {
+    Transaction credit = transaction("50.25", CREDIT_TEXT);
+    Statement statement = withSource(debit("360 Account", credit));
+    gives(ocbcService, statement);
+    greatEasternGives(dividend);
+    dedupDecides =
+        report ->
+            report
+                .section("360 Account", DedupReport.Mode.BANKTIVITY, "ocbc savings")
+                .created(credit, "same amount in Banktivity: \"GE\"");
+
+    runSites(List.of(OCBC, GREAT_EASTERN));
+
+    verify(writer, never()).importAll(any());
+    assertThat(statement.getSource()).exists();
+    assertThat(output)
+        .contains("maybe already in Banktivity: same amount in Banktivity: \"GE\"")
+        .doesNotContain("Problem:", POLICY);
   }
 
   @Test

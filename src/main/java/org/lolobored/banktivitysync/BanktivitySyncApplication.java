@@ -11,7 +11,6 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.*;
-import java.util.IdentityHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -478,7 +477,16 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 + "] could not be read in Banktivity: nothing is imported into it"));
 
     fill(
-        plan, args, statements, accountSettings, unreadable, cashAccounts(sites), matches, summary);
+        plan,
+        args,
+        statements,
+        accountSettings,
+        unreadable,
+        cashAccounts(sites),
+        policies(sites),
+        matches,
+        dedupReport,
+        summary);
     investments.forEach((account, download) ->
         download
             .toReport()
@@ -649,17 +657,6 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         .resolveSibling("banktivity-imports");
   }
 
-  /** By identity: two purchases can be equal. */
-  static Map<Transaction, String> possibleDuplicates(DedupReport report) {
-    Map<Transaction, String> warnings = new IdentityHashMap<>();
-    report.getSections().stream()
-        .flatMap(s -> s.getCreated().stream())
-        .filter(r -> r.warning() != null)
-        .filter(r -> !r.warning().endsWith(DedupReport.MATCHED_ELSEWHERE))
-        .forEach(r -> warnings.put(r.tx(), r.warning()));
-    return warnings;
-  }
-
   /**
    * Creates the plan's transactions in Banktivity, and returns whether all went well.
    *
@@ -685,10 +682,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 // found again by its exact date only, so a transfer has to keep that one
                 Account.INVESTMENT.equals(a.getType())
                     ? Integer.valueOf(0)
-                    : a.getDateTolerance() != null
-                        ? a.getDateTolerance()
-                        : TransactionDeduplicationService.DEFAULT_DATE_TOLERANCE));
-    Map<Transaction, String> warnings = possibleDuplicates(dedupReport);
+                    : TransactionDeduplicationService.dateTolerance(a)));
+    Map<Transaction, String> warnings = dedupReport.possibleDuplicates();
 
     DirectImporter.Result result =
         directImporter.run(plan, dateTolerance, warnings, directory, LocalDate.now());
@@ -723,7 +718,9 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       Map<String, Account> accountSettings,
       Set<String> excludedAccounts,
       Map<String, String> cashAccounts,
+      List<Account> policies,
       DividendMatches matches,
+      DedupReport dedupReport,
       SyncRun.Summary summary) {
     Map<Statement, String> banktivityAccountOf = new LinkedHashMap<>();
     for (Statement statement : statements) {
@@ -749,11 +746,24 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 .min(Comparator.naturalOrder())
                 .orElse(null);
         if (earliest != null) {
-          LocalDate from = earliest.minusDays(TransferPairer.MAX_DAYS_APART);
+          int daysBefore =
+              banktivityAccountOf.keySet().stream()
+                  .map(s -> accountSettings.get(s.getAccountNumber()))
+                  .mapToInt(TransactionDeduplicationService::dateTolerance)
+                  .reduce(TransferPairer.MAX_DAYS_APART, Math::max);
+          LocalDate from = earliest.minusDays(daysBefore);
           for (String account : new LinkedHashSet<>(banktivityAccountOf.values())) {
             existing.put(account, banktivityService.lines(account, from));
           }
         }
+        DividendMatches toPlan =
+            dividendService.compare(
+                matches,
+                policies,
+                banktivityAccountOf.keySet(),
+                accountSettings,
+                existing,
+                dedupReport);
         banktivityAccountOf.forEach((statement, banktivityAccount) -> {
           plan.account(banktivityAccount, statement.getCurrency());
           statement
@@ -762,7 +772,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 if (tx.getInvestment() != null) {
                   investmentPlanner.add(
                       plan, banktivityAccount, tx, cashAccounts.get(banktivityAccount));
-                } else if (!dividendService.plan(plan, banktivityAccount, tx, matches)) {
+                } else if (!dividendService.plan(plan, banktivityAccount, tx, toPlan)) {
                   plan.add(banktivityAccount, tx, categorizer.suggest(tx.getLabel()));
                 }
               });
