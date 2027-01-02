@@ -8,7 +8,7 @@ public sealed interface InvestmentEntry {
 
   String reference();
 
-  /** OCBC's name for the kind of row. */
+  /** The bank's name for the kind of operation. */
   String type();
 
   LocalDate date();

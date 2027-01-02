@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import org.lolobored.bankstatements.model.banktivity.InvestmentPosition;
 
-/** Checks an investment account in Banktivity against OCBC's Holdings tab. */
+/** Checks an investment account in Banktivity against the bank's website. */
 public final class HoldingsComparison {
 
   /** banktivity-cli gives units as binary numbers, so the last digits can be off. */
@@ -16,19 +16,19 @@ public final class HoldingsComparison {
   private HoldingsComparison() {}
 
   /**
-   * @param funds Banktivity's symbol by OCBC's fund name
+   * @param funds Banktivity's symbol by the bank's fund name
    * @return one line per difference, empty when everything agrees
    */
   public static List<String> differences(
-      WealthDownload ocbc, InvestmentPosition banktivity, Map<String, String> funds) {
+      InvestmentDownload bank, InvestmentPosition banktivity, Map<String, String> funds) {
     List<String> differences = new ArrayList<>();
-    if (ocbc.cash().compareTo(banktivity.cash()) != 0) {
-      differences.add(describe("Cash", ocbc.cash(), banktivity.cash()));
+    if (bank.cash().compareTo(banktivity.cash()) != 0) {
+      differences.add(describe("Cash", bank.cash(), banktivity.cash()));
     }
     Map<String, BigDecimal> expected = new TreeMap<>();
-    ocbc.unitsByFund()
+    bank.unitsByFund()
         .forEach((fund, units) -> {
-          String symbol = WealthMapper.symbol(funds, fund);
+          String symbol = FundSymbols.find(funds, fund);
           if (symbol == null) {
             differences.add("Fund not in the config: " + fund + ", " + units.toPlainString());
           } else {
@@ -46,13 +46,13 @@ public final class HoldingsComparison {
     return differences;
   }
 
-  private static String describe(String what, BigDecimal ocbc, BigDecimal banktivity) {
+  private static String describe(String what, BigDecimal bank, BigDecimal banktivity) {
     return what
-        + ": OCBC "
-        + ocbc.toPlainString()
+        + ": bank "
+        + bank.toPlainString()
         + ", Banktivity "
         + banktivity.toPlainString()
         + ", difference "
-        + ocbc.subtract(banktivity).toPlainString();
+        + bank.subtract(banktivity).toPlainString();
   }
 }

@@ -10,6 +10,8 @@ import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.model.config.Bank;
 import org.lolobored.bankstatements.service.conversion.OCBCCSVConversionService;
 import org.lolobored.bankstatements.service.conversion.OCBCCreditCSVConversionService;
+import org.lolobored.bankstatements.service.investment.InvestmentPlanner;
+import org.lolobored.bankstatements.service.investment.InvestmentService;
 import org.lolobored.bankstatements.service.scrapers.OCBCService;
 import org.lolobored.bankstatements.service.scrapers.pages.ocbc.OCBCAccountsOverviewPage;
 import org.lolobored.bankstatements.service.scrapers.pages.ocbc.OCBCCreditTransactionsPage;
@@ -28,6 +30,9 @@ public class OCBCServiceImpl implements OCBCService {
 
   private final Logger logger = LoggerFactory.getLogger(OCBCServiceImpl.class);
 
+  private static final String CURRENCY = "SGD";
+
+  @Autowired private InvestmentService ocbcInvestmentService;
   @Autowired private OCBCCSVConversionService ocbccsvConversionService;
   @Autowired private OCBCCreditCSVConversionService ocbcCreditCSVConversionService;
 
@@ -77,9 +82,19 @@ public class OCBCServiceImpl implements OCBCService {
 
     for (Account account : bank.getAccounts()) {
       if (Account.INVESTMENT.equals(account.getType())) {
-        logger.warn(
-            "Investment account [{}] is not read yet: nothing is imported for it",
-            account.getAccountId());
+        try {
+          statements.add(
+              InvestmentPlanner.toStatement(
+                  account.getAccountId(),
+                  CURRENCY,
+                  ocbcInvestmentService.download(webDriver, wait, account)));
+        } catch (Exception e) {
+          // the accounts above are complete: they don't have to wait for this one
+          logger.error(
+              "Investment account [{}] could not be read, nothing is imported for it",
+              account.getAccountId(),
+              e);
+        }
       }
     }
 

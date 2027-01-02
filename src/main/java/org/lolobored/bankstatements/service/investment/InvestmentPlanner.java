@@ -16,16 +16,18 @@ import org.lolobored.bankstatements.service.rules.ImportSuggestion;
 /** Takes an investment account's entries through the steps every download goes through. */
 public final class InvestmentPlanner {
 
+  static final String DIVIDEND_CATEGORY = "Investment Income";
+
   private InvestmentPlanner() {}
 
   public static Statement toStatement(
-      String accountNumber, String currency, WealthDownload download) {
+      String accountNumber, String currency, InvestmentDownload download) {
     Statement statement = new Statement();
     statement.setAccountNumber(accountNumber);
     statement.setAccountType(Account.INVESTMENT);
     statement.setCurrency(currency);
-    statement.setWealth(download);
-    for (InvestmentEntry entry : download.rows().entries()) {
+    statement.setInvestment(download);
+    for (InvestmentEntry entry : download.entries()) {
       Transaction tx = new Transaction();
       tx.setReference(entry.reference());
       tx.setDate(entry.date());
@@ -53,7 +55,7 @@ public final class InvestmentPlanner {
               account,
               tx,
               "Dividend " + d.symbol(),
-              null,
+              DIVIDEND_CATEGORY,
               new NewTransaction.Security(d.symbol(), null, null, null));
       case Sell s ->
           ready(
@@ -84,7 +86,7 @@ public final class InvestmentPlanner {
           plan.add(
               account,
               tx,
-              new ImportSuggestion(t.type(), null, cashAccount, true, "OCBC type", List.of()));
+              new ImportSuggestion(t.type(), null, cashAccount, true, "bank's type", List.of()));
     }
   }
 

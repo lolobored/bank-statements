@@ -31,8 +31,8 @@ import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationServic
 import org.lolobored.bankstatements.service.directimport.DirectImporter;
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
 import org.lolobored.bankstatements.service.investment.HoldingsComparison;
+import org.lolobored.bankstatements.service.investment.InvestmentDownload;
 import org.lolobored.bankstatements.service.investment.InvestmentPlanner;
-import org.lolobored.bankstatements.service.investment.WealthDownload;
 import org.lolobored.bankstatements.service.rules.CategorizationService;
 import org.lolobored.bankstatements.service.rules.Categorizer;
 import org.lolobored.bankstatements.service.rules.ImportPlan;
@@ -366,12 +366,12 @@ public class BankStatementsApplication implements ApplicationRunner {
       });
 
       // by Banktivity account; the steps below only keep the transactions
-      Map<String, WealthDownload> wealth = new LinkedHashMap<>();
+      Map<String, InvestmentDownload> investments = new LinkedHashMap<>();
       Map<String, Map<String, String>> funds = new HashMap<>();
       for (Statement s : statements) {
-        if (s.getWealth() == null) continue;
+        if (s.getInvestment() == null) continue;
         Account account = investmentAccount(banks, s.getAccountNumber());
-        wealth.put(account.getBanktivityAccount(), s.getWealth());
+        investments.put(account.getBanktivityAccount(), s.getInvestment());
         funds.put(account.getBanktivityAccount(), account.getFunds());
       }
 
@@ -393,12 +393,10 @@ public class BankStatementsApplication implements ApplicationRunner {
               accountSettings,
               unreadableAccounts(dedupReport),
               cashAccounts(banks));
-      wealth.forEach((account, download) ->
+      investments.forEach((account, download) ->
           download
-              .rows()
               .toReport()
-              .forEach(skipped -> {
-                String note = skipped.reason() + ": " + skipped.row();
+              .forEach(note -> {
                 plan.note("Not created, to check by hand: " + account, note);
                 logger.warn("Not created in [{}]: {}", account, note);
               }));
@@ -406,18 +404,18 @@ public class BankStatementsApplication implements ApplicationRunner {
           .filter(a -> !plan.getItemsByAccount().containsKey(a))
           .forEach(plan::notDownloaded);
       if (dryRun) {
-        compareHoldings(wealth, funds)
+        compareHoldings(investments, funds)
             .forEach((account, differences) ->
                 differences.forEach(d ->
                     plan.note(
-                        "OCBC's holdings and Banktivity, before this import: " + account, d)));
+                        "The bank's holdings and Banktivity, before this import: " + account, d)));
         writeReport(args, "import-plan", plan.toMarkdown());
         logger.info("Dry run: nothing was written to Banktivity");
       } else {
         succeeded =
             importIntoBanktivity(plan, accountSettings, dedupReport, importDirectory(args))
                 && unreadableAccounts(dedupReport).isEmpty();
-        compareHoldings(wealth, funds);
+        compareHoldings(investments, funds);
       }
     } finally {
       FileUtils.deleteDirectory(downloads.toFile());
@@ -458,9 +456,9 @@ public class BankStatementsApplication implements ApplicationRunner {
 
   /** The differences by Banktivity account, which are logged too. */
   private Map<String, List<String>> compareHoldings(
-      Map<String, WealthDownload> wealth, Map<String, Map<String, String>> funds) {
+      Map<String, InvestmentDownload> investments, Map<String, Map<String, String>> funds) {
     Map<String, List<String>> result = new LinkedHashMap<>();
-    wealth.forEach((account, download) -> {
+    investments.forEach((account, download) -> {
       List<String> differences;
       try {
         differences =
@@ -469,8 +467,9 @@ public class BankStatementsApplication implements ApplicationRunner {
       } catch (BanktivityException e) {
         differences = List.of("Could not be compared: " + e.getMessage());
       }
-      if (differences.isEmpty()) logger.info("[{}] agrees with OCBC's holdings", account);
-      differences.forEach(d -> logger.warn("[{}] differs from OCBC's holdings: {}", account, d));
+      if (differences.isEmpty()) logger.info("[{}] agrees with the bank's holdings", account);
+      differences.forEach(
+          d -> logger.warn("[{}] differs from the bank's holdings: {}", account, d));
       result.put(account, differences);
     });
     return result;

@@ -3,7 +3,7 @@ package org.lolobored.bankstatements.model;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.Data;
-import org.lolobored.bankstatements.service.investment.WealthDownload;
+import org.lolobored.bankstatements.service.investment.InvestmentDownload;
 
 @Data
 public class Statement {
@@ -16,7 +16,7 @@ public class Statement {
   private String accountType;
 
   /** Only on an investment account's statement as it was downloaded. */
-  private WealthDownload wealth;
+  private InvestmentDownload investment;
 
   private List<Transaction> transactions = new ArrayList<>();
 

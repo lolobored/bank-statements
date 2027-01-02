@@ -98,11 +98,11 @@ The application is driven by a JSON file defining the banks and accounts to proc
 
 ### Investment accounts
 
-> **In progress.** The configuration is checked and the rules below are written, but the Wealth Portfolio pages aren't read yet: an `INVESTMENT` account gives a warning and nothing is imported for it.
+OCBC only, for its Wealth Portfolio. `accountName` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. It is read after the other accounts, in the same login; if that fails, they are still imported. OCBC shows about 180 days of transactions.
 
 ```json
 {
-  "accountId": "wealth-1", "accountName": "Wealth Portfolio", "type": "INVESTMENT",
+  "accountId": "wealth-1", "accountName": "Wealth Portfolio - 1234567890-1", "type": "INVESTMENT",
   "banktivityAccount": "ocbc funds", "loanAccount": "ocbc loan", "importFrom": "2027-01-01",
   "funds": { "Example Income Fund": "EXMPL" }
 }
@@ -112,11 +112,12 @@ Set `importFrom` after the last operation already in Banktivity: dividends enter
 
 | OCBC row | In Banktivity |
 |----------|---------------|
-| Dividends | Dividend of the fund |
+| Dividends | Dividend of the fund, category "Investment Income" |
 | SELL + Securities Sale, same reference and date | One sale. Its fee is units x price minus the cash received |
 | Transfer | Transfer, paired with the other account's download |
 | Loan Drawdown, Loan Principal Repayment | Transfer with `loanAccount` |
 | A drawdown and a repayment of the same amount on the same day | Nothing: the loan was renewed |
+| `- Loan Drawdown`, `- Reimbursement of Capital` beside the row above with the opposite amount | Nothing: it's the loan's side of the same operation |
 | Int-Pmt on Loan | Category "Investment loan interest" |
 | Redemption Fee | Category "Fees" |
 | Interest Paid or Received | Category "Interest Paid", whatever its sign |
@@ -478,13 +479,15 @@ The service impls (`service/scrapers/impl/`) are thin orchestrators (~30-55 line
 
 | Bank | Page objects |
 |------|-------------|
-| OCBC | `OCBCLoginPage`, `OCBCAccountsOverviewPage`, `OCBCDebitTransactionsPage`, `OCBCCreditTransactionsPage` |
+| OCBC | `OCBCLoginPage`, `OCBCAccountsOverviewPage`, `OCBCDebitTransactionsPage`, `OCBCCreditTransactionsPage`, `OCBCWealthPage` |
 | AMEX | `AmexLoginPage`, `AmexActivityPage` |
 | CommBank | `CommBankLoginPage`, `CommBankAccountsPage`, `CommBankTransactionsPage` |
 | Westpac | `WestpacLoginPage`, `WestpacExportPage` |
 | CreditMut | `CreditMutLoginPage`, `CreditMutDownloadPage` |
 | Metro | `MetroLoginPage`, `MetroSecurityPage`, `MetroAccountsPage` |
 | UOB | `UOBLoginPage`, `UOBAccountsPage`, `UOBTransactionsPage` |
+
+Investment accounts have a service of their own, `InvestmentService` in `service/investment/`, with one implementation per bank that has them: `OCBCInvestmentServiceImpl` for now. The bank's scraper calls it once logged in. What comes after is the same for every bank: `InvestmentPlanner` for the import plan, and `HoldingsComparison`.
 
 ## Account detection
 

@@ -1,4 +1,4 @@
-package org.lolobored.bankstatements.service.investment;
+package org.lolobored.bankstatements.service.investment.ocbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -111,6 +111,21 @@ class WealthMapperTest {
 
     assertThat(result.renewals()).hasSize(2);
     assertThat(result.entries()).singleElement().isInstanceOf(Categorised.class);
+  }
+
+  @Test
+  void theLoansOwnRowsAreIgnoredOnlyBesideTheCash() {
+    var result =
+        map(
+            cash("REF5", DAY, "- Reimbursement of Capital", null, "400"),
+            cash("REF5", DAY, "Loan Principal Repayment", null, "-400"),
+            cash("REF6", DAY, "- Loan Drawdown", null, "-90"),
+            cash("REF7", DAY, "Loan Drawdown", null, "90"));
+
+    assertThat(result.entries()).hasSize(2);
+    assertThat(result.toReport())
+        .singleElement()
+        .satisfies(s -> assertThat(s.row().reference()).isEqualTo("REF6"));
   }
 
   @Test

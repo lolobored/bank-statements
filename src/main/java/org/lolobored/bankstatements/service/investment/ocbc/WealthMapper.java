@@ -1,4 +1,4 @@
-package org.lolobored.bankstatements.service.investment;
+package org.lolobored.bankstatements.service.investment.ocbc;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -6,8 +6,10 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import org.lolobored.bankstatements.service.investment.FundSymbols;
+import org.lolobored.bankstatements.service.investment.InvestmentEntry;
 
 /**
  * Turns OCBC's Wealth Portfolio rows into what Banktivity should get. A row that isn't understood
@@ -25,6 +27,11 @@ public final class WealthMapper {
   private static final String TRANSFER = "transfer";
   private static final String DRAWDOWN = "loan drawdown";
   private static final String REPAYMENT = "loan principal repayment";
+
+  /** What the loan itself did, shown beside the row of the cash with the opposite amount. */
+  private static final Map<String, String> CASH_TYPE_OF_LOAN_ROW =
+      Map.of("- loan drawdown", DRAWDOWN, "- reimbursement of capital", REPAYMENT);
+
   private static final String LOAN_INTEREST = "int-pmt on loan";
   private static final String REDEMPTION_FEE = "redemption fee";
   private static final String INTEREST = "interest paid or received";
@@ -72,6 +79,7 @@ public final class WealthMapper {
       if (row.date() == null) report(row, "no date");
       else if (!row.date().isBefore(importFrom)) rows.add(row);
     }
+    dropLoanRows(rows);
     takeRenewals(rows);
 
     Map<String, List<WealthRow>> sales = new LinkedHashMap<>();
@@ -84,6 +92,26 @@ public final class WealthMapper {
       }
     }
     sales.values().forEach(this::mapSale);
+  }
+
+  /** The transfer made from the cash's row has both sides. Without that row, it is reported. */
+  private static void dropLoanRows(List<WealthRow> rows) {
+    List<WealthRow> cashRows = new ArrayList<>(rows);
+    for (WealthRow loan : List.copyOf(rows)) {
+      String cashType = CASH_TYPE_OF_LOAN_ROW.get(normalize(loan.type()));
+      if (cashType == null || loan.amount() == null) continue;
+      for (WealthRow cash : cashRows) {
+        if (normalize(cash.type()).equals(cashType)
+            && cash.date().equals(loan.date())
+            && Objects.equals(cash.reference(), loan.reference())
+            && cash.amount() != null
+            && cash.amount().negate().compareTo(loan.amount()) == 0) {
+          removeSame(cashRows, cash);
+          removeSame(rows, loan);
+          break;
+        }
+      }
+    }
   }
 
   /** A loan that is renewed is repaid and drawn again on the same day: no cash moves. */
@@ -198,6 +226,9 @@ public final class WealthMapper {
     if (sell.units() == null || sell.units().signum() == 0) return "a sale with no units";
     if (sell.price() == null || sell.price().signum() <= 0) return "a sale with no price";
     if (received.amount() == null || received.amount().signum() <= 0) return "a sale with no cash";
+    if (sell.amount() != null && sell.amount().abs().compareTo(received.amount()) != 0) {
+      return "the two rows of the sale differ in amount";
+    }
     return null;
   }
 
@@ -207,17 +238,7 @@ public final class WealthMapper {
   }
 
   private String symbol(WealthRow row) {
-    return symbol(funds, row.fund());
-  }
-
-  /** Banktivity's symbol for a fund, whatever its case and spaces, or null. */
-  static String symbol(Map<String, String> funds, String fund) {
-    String wanted = normalize(fund);
-    return funds.entrySet().stream()
-        .filter(e -> normalize(e.getKey()).equals(wanted))
-        .map(Map.Entry::getValue)
-        .findFirst()
-        .orElse(null);
+    return FundSymbols.find(funds, row.fund());
   }
 
   private static String typeOf(WealthRow row) {
@@ -229,6 +250,6 @@ public final class WealthMapper {
   }
 
   private static String normalize(String text) {
-    return text == null ? "" : text.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+    return FundSymbols.normalize(text);
   }
 }

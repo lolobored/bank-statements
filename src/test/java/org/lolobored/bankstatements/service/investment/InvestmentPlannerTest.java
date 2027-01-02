@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.lolobored.bankstatements.model.Transaction;
 import org.lolobored.bankstatements.model.banktivity.InvestmentPosition;
 import org.lolobored.bankstatements.model.banktivity.NewTransaction;
+import org.lolobored.bankstatements.service.investment.ocbc.WealthMapper;
+import org.lolobored.bankstatements.service.investment.ocbc.WealthRow;
 import org.lolobored.bankstatements.service.rules.ImportPlan;
 import org.lolobored.bankstatements.service.rules.ImportSuggestion;
 import org.lolobored.bankstatements.service.rules.TransferPairer;
@@ -82,7 +84,9 @@ class InvestmentPlannerTest {
           assertThat(t.toAccount()).isEqualTo(FUNDS);
           assertThat(t.to().getLabel()).isEqualTo("REF4 Transfer");
         });
-    assertThat(plan.getReady()).hasSize(1);
+    assertThat(plan.getReady())
+        .singleElement()
+        .satisfies(r -> assertThat(r.category()).isEqualTo("Investment Income"));
   }
 
   @Test
@@ -104,25 +108,24 @@ class InvestmentPlannerTest {
                 new InvestmentPosition(dec("10"), Map.of("EXMPL", dec("90"), "GONE", dec("4"))),
                 SYMBOLS))
         .containsExactlyInAnyOrder(
-            "Cash: OCBC 12.30, Banktivity 10, difference 2.30",
+            "Cash: bank 12.30, Banktivity 10, difference 2.30",
             "Fund not in the config: New Fund, 3",
-            "Units of EXMPL: OCBC 100, Banktivity 90, difference 10",
-            "Units of GONE: OCBC 0, Banktivity 4, difference -4");
+            "Units of EXMPL: bank 100, Banktivity 90, difference 10",
+            "Units of GONE: bank 0, Banktivity 4, difference -4");
   }
 
   private void planned(WealthRow... rows) {
     var result =
         WealthMapper.map(List.of(rows), SYMBOLS, "ocbc loan", LocalDate.parse("2027-01-01"));
-    var download = new WealthDownload(result, BigDecimal.ZERO, Map.of());
+    var download = new InvestmentDownload(result.entries(), List.of(), BigDecimal.ZERO, Map.of());
     plan.account(FUNDS, "SGD");
     InvestmentPlanner.toStatement("wealth-1", "SGD", download)
         .getTransactions()
         .forEach(tx -> InvestmentPlanner.add(plan, FUNDS, tx, SAVINGS));
   }
 
-  private static WealthDownload holdings(String cash, Map<String, BigDecimal> units) {
-    return new WealthDownload(
-        new WealthMapper.Result(List.of(), List.of(), List.of()), dec(cash), units);
+  private static InvestmentDownload holdings(String cash, Map<String, BigDecimal> units) {
+    return new InvestmentDownload(List.of(), List.of(), dec(cash), units);
   }
 
   private static WealthRow cash(String reference, String type, String fund, String amount) {
