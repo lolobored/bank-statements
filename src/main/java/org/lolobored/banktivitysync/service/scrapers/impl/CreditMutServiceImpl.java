@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.commons.io.FileUtils;
@@ -22,6 +23,11 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class CreditMutServiceImpl implements CreditMutService {
+
+  /**
+   * The site sends years of transactions, and a run without a date option would import them all.
+   */
+  private static final int MAX_AGE_DAYS = 60;
 
   @Autowired private CreditMutCSVConversionService creditMutCSVConversionService;
 
@@ -51,13 +57,27 @@ public class CreditMutServiceImpl implements CreditMutService {
           FileUtility.readDownloadedFile(
               downloads, site.getWaitTime(), StandardCharsets.ISO_8859_1);
       statements.add(
-          creditMutCSVConversionService.convertTableToTransactions(
-              accountNumber, Statement.DEBIT_ACCOUNT, csv));
+          recent(
+              creditMutCSVConversionService.convertTableToTransactions(
+                  accountNumber, Statement.DEBIT_ACCOUNT, csv),
+              LocalDate.now()));
     }
 
     if (statements.isEmpty()) {
       throw new IOException("Credit Mutuel's download page doesn't list any account");
     }
     return statements;
+  }
+
+  static Statement recent(Statement statement, LocalDate today) {
+    Statement recent = new Statement();
+    recent.setAccountNumber(statement.getAccountNumber());
+    recent.setAccountType(statement.getAccountType());
+    recent.setCurrency(statement.getCurrency());
+    LocalDate from = today.minusDays(MAX_AGE_DAYS);
+    statement.getTransactions().stream()
+        .filter(transaction -> !transaction.getDate().isBefore(from))
+        .forEach(recent::addTransaction);
+    return recent;
   }
 }
