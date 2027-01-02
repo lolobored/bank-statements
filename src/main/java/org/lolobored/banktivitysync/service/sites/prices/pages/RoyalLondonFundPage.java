@@ -52,9 +52,15 @@ public class RoyalLondonFundPage {
 
   private final WebDriver driver;
   private final WebDriverWait wait;
+  private final String policyListUrl;
+  private boolean first = true;
 
-  public RoyalLondonFundPage(WebDriver driver, int waitSeconds) {
+  /**
+   * @param policyListUrl the address after the login, whose frame lists the policies
+   */
+  public RoyalLondonFundPage(WebDriver driver, int waitSeconds, String policyListUrl) {
     this.driver = driver;
+    this.policyListUrl = policyListUrl;
     this.wait = new WebDriverWait(driver, Duration.ofSeconds(waitSeconds));
   }
 
@@ -71,6 +77,14 @@ public class RoyalLondonFundPage {
     driver.switchTo().frame("frameBody");
 
     By policyLink = By.xpath("//a[normalize-space(text())='" + policyNumber + "']");
+    // for the first policy the list may still be loading; another one may have replaced it
+    if (!first && driver.findElements(policyLink).isEmpty()) {
+      logger.info("Returning to the policy list...");
+      driver.navigate().to(policyListUrl);
+      driver.switchTo().defaultContent();
+      driver.switchTo().frame("frameBody");
+    }
+    first = false;
     wait.until(ExpectedConditions.elementToBeClickable(policyLink)).click();
 
     // Re-acquire frame reference after frameBody navigates to meminf.asp

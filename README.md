@@ -299,7 +299,7 @@ Prices go into the price history of a Banktivity security, dated the day of the 
 
 A price is written in the currency of the Banktivity security: choose the symbol of a security in the currency the site shows.
 
-**A name in `funds` is the full name the site shows**, case and spacing aside: a part of it isn't enough, as it could match a similar fund once yours is sold. A fund that isn't found is reported with the names the page does show, those containing yours first: copy the full name from there into the config. A fund shown without a price is reported too, and the others are still read. If two accounts or tickers give the same symbol two different prices, the summary and the dry run say so and neither is written. A price still pending for that day isn't written either, and stays pending. A ticker that can't be read doesn't stop the other tickers. A fund held in two policies is written once.
+**A name in `funds` is the full name the site shows**, case and spacing aside: a part of it isn't enough, as it could match a similar fund once yours is sold. A fund that isn't found is reported with the names the page does show, those containing yours first: copy the full name from there into the config. A fund shown without a price is reported too, and the others are still read. If two accounts or tickers give the same symbol two different prices, the summary and the dry run say so and neither is written. A price still pending for that day isn't written either, and stays pending. A ticker that can't be read doesn't stop the other tickers, nor does a policy that can't be opened stop the other policies. A fund held in two policies is written once.
 
 ### One-time passwords by SMS
 

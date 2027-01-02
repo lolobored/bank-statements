@@ -6,6 +6,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
@@ -19,6 +22,7 @@ import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
+import org.openqa.selenium.WebDriver.Navigation;
 import org.openqa.selenium.WebElement;
 
 /** What the fund pages make of what their scripts return; the scripts need a real page. */
@@ -63,7 +67,7 @@ class FundPagesTest {
     when(js.executeScript(anyString(), any(Object[].class)))
         .thenReturn(Map.of("funds", List.of(row("Fund A", "123.45678"), row("Fund B", null))));
 
-    List<FundRow> rows = new RoyalLondonFundPage(driver, 1).readFunds("222");
+    List<FundRow> rows = royalLondon().readFunds("222");
 
     assertThat(rows)
         .containsExactly(
@@ -75,7 +79,89 @@ class FundPagesTest {
     when(js.executeScript(anyString(), any(Object[].class)))
         .thenReturn(Map.of("funds", List.of(row("Fund A", null))));
 
-    assertThatThrownBy(() -> new RoyalLondonFundPage(driver, 1).readFunds("222"))
-        .isInstanceOf(TimeoutException.class);
+    assertThatThrownBy(() -> royalLondon().readFunds("222")).isInstanceOf(TimeoutException.class);
+  }
+
+  private static final String LIST = "https://example.test/EService/frames";
+
+  private RoyalLondonFundPage royalLondon() {
+    return new RoyalLondonFundPage(driver, 1, LIST);
+  }
+
+  private static By link(String policy) {
+    return By.xpath("//a[normalize-space(text())='" + policy + "']");
+  }
+
+  /** The policies whose link the frame shows; a policy's own page shows none. */
+  private void listing(String... policies) {
+    WebElement element = driver.findElement(By.id("any"));
+    when(driver.findElements(any(By.class))).thenReturn(List.of());
+    for (String policy : policies) {
+      when(driver.findElements(link(policy))).thenReturn(List.of(element));
+    }
+  }
+
+  @Test
+  void royalLondonGoesBackToThePolicyListOnceItLeftIt() throws Exception {
+    Navigation navigation = mock(Navigation.class);
+    when(driver.navigate()).thenReturn(navigation);
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenReturn(Map.of("funds", List.of(row("Fund A", null))))
+        .thenReturn(Map.of("funds", List.of(row("Fund A", "100"))));
+    RoyalLondonFundPage page = royalLondon();
+    listing();
+
+    // right after the login, the list may still be loading
+    page.readFunds("111");
+    verifyNoInteractions(navigation);
+
+    page.readFunds("222");
+    verify(navigation).to(LIST);
+  }
+
+  @Test
+  void royalLondonGoesBackAfterAPolicyThatFailed() {
+    Navigation navigation = mock(Navigation.class);
+    when(driver.navigate()).thenReturn(navigation);
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenReturn(Map.of("funds", List.of(row("Fund A", null))));
+    RoyalLondonFundPage page = royalLondon();
+    listing();
+    assertThatThrownBy(() -> page.readFunds("111")).isInstanceOf(TimeoutException.class);
+    verifyNoInteractions(navigation);
+
+    assertThatThrownBy(() -> page.readFunds("222")).isInstanceOf(TimeoutException.class);
+    verify(navigation).to(LIST);
+  }
+
+  @Test
+  void royalLondonStaysWhereTheNextPolicyIsListed() throws Exception {
+    Navigation navigation = mock(Navigation.class);
+    when(driver.navigate()).thenReturn(navigation);
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenReturn(Map.of("funds", List.of(row("Fund A", "100"))));
+    RoyalLondonFundPage page = royalLondon();
+    listing("222");
+
+    page.readFunds("111");
+    page.readFunds("222");
+
+    verifyNoInteractions(navigation);
+  }
+
+  @Test
+  void greatEasternGoesBackToTheDashboardAfterAPolicyThatFailed() {
+    Navigation navigation = mock(Navigation.class);
+    when(driver.navigate()).thenReturn(navigation);
+    when(driver.getCurrentUrl()).thenReturn("https://example.test/policy-details-in");
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenReturn("clicked", List.of(), "clicked", List.of(row("Fund A", "1")));
+    GreatEasternFundPage page =
+        new GreatEasternFundPage(driver, 1, "https://example.test/dashboard");
+    assertThatThrownBy(() -> page.readFunds("111")).hasMessageContaining("No fund rows");
+
+    assertThat(page.readFunds("222")).hasSize(1);
+
+    verify(navigation, times(2)).to("https://example.test/dashboard");
   }
 }
