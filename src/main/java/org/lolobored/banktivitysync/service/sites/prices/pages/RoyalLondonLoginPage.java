@@ -5,6 +5,7 @@ import java.time.Duration;
 import org.lolobored.banktivitysync.service.otp.OtpGate;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
+import org.openqa.selenium.NoSuchElementException;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
@@ -46,6 +47,13 @@ public class RoyalLondonLoginPage {
   // Short timeout for optional steps — long enough for page transitions, short enough not to block
   private static final Duration OPTIONAL_WAIT = Duration.ofSeconds(15);
 
+  /** What can come after the code. */
+  private enum NextPage {
+    REMEMBER_DEVICE,
+    LOGIN_CHOICE,
+    ACCOUNT
+  }
+
   private final WebDriver driver;
   private final WebDriverWait wait;
   private final OtpGate otpGate;
@@ -69,7 +77,6 @@ public class RoyalLondonLoginPage {
     dismissCookieConsentIfPresent();
     jsClick(SUBMIT_BUTTON);
 
-    WebDriverWait shortWait = new WebDriverWait(driver, OPTIONAL_WAIT);
     // Optional SMS MFA step (skipped when device is remembered)
     logger.info("Checking for SMS MFA step (current URL: {})", driver.getCurrentUrl());
     WebElement otpField = findOtpField();
@@ -80,26 +87,54 @@ public class RoyalLondonLoginPage {
       logger.info("Royal London MFA code submitted");
     }
 
-    // Optional "Remember my device" step — accept so the server marks this device as trusted
-    try {
-      shortWait.until(ExpectedConditions.presenceOfElementLocated(REMEMBER_DEVICE_HEADING));
-      jsClick(SUBMIT_BUTTON);
-      logger.info("Accepted 'Remember my device' — device will be trusted on next login");
-    } catch (TimeoutException e) {
-      logger.debug("No 'Remember my device' step, continuing");
-    }
-
-    // Optional login-choice page ("Continue to online services")
-    try {
-      shortWait.until(ExpectedConditions.urlContains("login-choice"));
-      wait.until(ExpectedConditions.elementToBeClickable(CONTINUE_BUTTON)).click();
-      logger.info("Clicked through login-choice page");
-    } catch (TimeoutException e) {
-      logger.debug("No login-choice step, continuing");
-    }
-
-    wait.until(ExpectedConditions.urlContains(ESERVICE_URL_FRAGMENT));
+    passOptionalPages();
     logger.info("Royal London login successful");
+  }
+
+  /**
+   * Goes through the pages that may come before the account, until it opens. They are all looked
+   * for at once: waiting for each in turn costs its whole timeout when it doesn't come.
+   */
+  private void passOptionalPages() {
+    boolean remembered = false;
+    boolean chosen = false;
+    while (true) {
+      boolean mayRemember = !remembered;
+      boolean mayChoose = !chosen;
+      NextPage next =
+          wait.until(d -> {
+            String url = d.getCurrentUrl();
+            if (url.contains(ESERVICE_URL_FRAGMENT)) return NextPage.ACCOUNT;
+            if (mayChoose && url.contains("login-choice")) return NextPage.LOGIN_CHOICE;
+            if (mayRemember && isShown(d, REMEMBER_DEVICE_HEADING)) return NextPage.REMEMBER_DEVICE;
+            return null;
+          });
+      switch (next) {
+        case ACCOUNT -> {
+          return;
+        }
+        case REMEMBER_DEVICE -> {
+          // accept, so the server trusts this device
+          jsClick(SUBMIT_BUTTON);
+          remembered = true;
+          logger.info("Accepted 'Remember my device' — device will be trusted on next login");
+        }
+        case LOGIN_CHOICE -> {
+          wait.until(ExpectedConditions.elementToBeClickable(CONTINUE_BUTTON)).click();
+          chosen = true;
+          logger.info("Clicked through login-choice page");
+        }
+      }
+    }
+  }
+
+  private static boolean isShown(WebDriver driver, By locator) {
+    try {
+      driver.findElement(locator);
+      return true;
+    } catch (NoSuchElementException e) {
+      return false;
+    }
   }
 
   private WebElement findOtpField() {
