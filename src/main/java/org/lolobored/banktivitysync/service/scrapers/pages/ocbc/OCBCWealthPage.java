@@ -53,6 +53,7 @@ public class OCBCWealthPage implements WealthSource {
 
   private static final Duration CALENDAR_PAUSE = Duration.ofMillis(500);
   private static final Duration SETTLE_PAUSE = Duration.ofMillis(1000);
+  private static final Duration PRICES_PAUSE = Duration.ofMillis(1500);
   private static final int ROWS_PER_PAGE = 10;
   private static final int MAX_MONTHS = 12;
   private static final int MAX_PAGES = 50;
@@ -101,11 +102,13 @@ public class OCBCWealthPage implements WealthSource {
 
   /** Returns name, label and figure triples from the Holdings tab, which opens first. */
   @Override
-  public List<List<String>> readHoldings(boolean prices) {
+  public List<List<String>> readHoldings(boolean prices) throws InterruptedException {
     wait.until(ExpectedConditions.visibilityOfElementLocated(HOLDINGS));
     if (prices) {
       try {
         wait.until(ExpectedConditions.presenceOfElementLocated(LAST_PRICE));
+        // that is the first card: the others are still being filled in
+        Thread.sleep(PRICES_PAUSE.toMillis());
       } catch (TimeoutException e) {
         // the transactions can still be read
         logger.warn("OCBC wealth: no holding shows a last price");

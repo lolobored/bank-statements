@@ -2,16 +2,26 @@ package org.lolobored.banktivitysync.service.scrapers.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.Site;
@@ -20,10 +30,17 @@ import org.lolobored.banktivitysync.service.investment.InvestmentReading;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.Wanted;
+import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.NoSuchSessionException;
+import org.openqa.selenium.WebDriver;
+import org.openqa.selenium.WebElement;
+import org.openqa.selenium.interactions.Interactive;
+import org.openqa.selenium.support.ui.WebDriverWait;
 
 /** What one OCBC session gives when parts of it fail. */
 class OCBCServiceImplTest {
+
+  @TempDir Path folder;
 
   private static final Wanted EVERYTHING = new Wanted(true, true);
   private static final FundPrice PRICE =
@@ -152,6 +169,68 @@ class OCBCServiceImplTest {
     assertThat(result.problems())
         .containsExactly(
             "investment account [ocbc funds] could not be read: Could not find account: ***");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {Account.DEBIT, Account.CREDIT})
+  void aMistypedCashAccountIsNamedAsInBanktivity(String type) throws Exception {
+    // the dashboard shows no account at all; the name in Banktivity holds the id
+    WebElement element = mock(WebElement.class);
+    when(element.isDisplayed()).thenReturn(true);
+    when(element.isEnabled()).thenReturn(true);
+    WebDriver driver =
+        mock(
+            WebDriver.class,
+            withSettings().extraInterfaces(JavascriptExecutor.class, Interactive.class));
+    when(driver.findElement(any())).thenReturn(element);
+    Site site = site();
+    site.setWaitTime(1);
+    site.getAccounts().get(0).setId("360 Acount");
+    site.getAccounts().get(0).setType(type);
+    site.getAccounts().get(0).setBanktivityAccount("ocbc 360 acount");
+    try {
+      new OCBCServiceImpl()
+          .cashStatements(
+              driver,
+              new WebDriverWait(driver, Duration.ofSeconds(1)),
+              site,
+              folder.toFile(),
+              new AtomicBoolean());
+    } catch (Exception e) {
+      session.cashFailure = e;
+    }
+
+    SiteResult result = collect(site, EVERYTHING);
+
+    assertThat(result.problems())
+        .singleElement()
+        .asString()
+        .startsWith("debit and credit accounts could not be read, failing at [ocbc 360 acount]: ")
+        .contains("Could not find account: the " + type.toLowerCase() + " account")
+        .doesNotContain("***", "360acount");
+  }
+
+  @Test
+  void anInterruptionOfACashAccountStaysOne() {
+    WebDriver driver =
+        mock(WebDriver.class, withSettings().extraInterfaces(JavascriptExecutor.class));
+    WebElement element = mock(WebElement.class);
+    when(element.isDisplayed()).thenReturn(true);
+    when(driver.findElement(any())).thenReturn(element);
+    Thread.currentThread().interrupt();
+    try {
+      assertThatThrownBy(() ->
+              new OCBCServiceImpl()
+                  .cashStatements(
+                      driver,
+                      new WebDriverWait(driver, Duration.ofSeconds(1)),
+                      site(),
+                      folder.toFile(),
+                      new AtomicBoolean()))
+          .isInstanceOf(InterruptedException.class);
+    } finally {
+      Thread.interrupted();
+    }
   }
 
   @Test

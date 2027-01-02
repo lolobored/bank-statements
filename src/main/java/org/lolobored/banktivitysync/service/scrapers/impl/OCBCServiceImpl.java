@@ -60,6 +60,18 @@ public class OCBCServiceImpl implements OCBCService {
     InvestmentReading investment(Account account) throws Exception;
   }
 
+  /** Says which debit or credit account failed, by its name in Banktivity. */
+  private static final class CashAccountException extends Exception {
+    private final String account;
+    private final Exception failure;
+
+    private CashAccountException(Account account, Exception failure) {
+      super(failure);
+      this.account = account.getBanktivityAccount();
+      this.failure = failure;
+    }
+  }
+
   @Override
   public SiteResult download(WebDriver webDriver, Site site, Path downloadDir, Wanted wanted)
       throws Exception {
@@ -123,9 +135,16 @@ public class OCBCServiceImpl implements OCBCService {
         throw e;
       } catch (Exception e) {
         if (stopped.getAsBoolean()) throw e;
-        failure = Failures.copy(e, ids);
-        logger.error("The debit and credit accounts could not be read", failure);
-        problems.add("debit and credit accounts could not be read: " + Failures.text(e, ids));
+        String what = "debit and credit accounts could not be read";
+        Exception cause = e;
+        if (e instanceof CashAccountException cash) {
+          // not part of the text that is cleaned: this name may hold the id too
+          what += ", failing at [" + cash.account + "]";
+          cause = cash.failure;
+        }
+        failure = Failures.copy(cause, ids);
+        logger.error("The {}", what, failure);
+        problems.add(what + ": " + Failures.text(cause, ids));
       }
     }
 
@@ -161,7 +180,7 @@ public class OCBCServiceImpl implements OCBCService {
     return new SiteResult(statements, prices, problems);
   }
 
-  private List<Statement> cashStatements(
+  List<Statement> cashStatements(
       WebDriver webDriver, WebDriverWait wait, Site site, File downloads, AtomicBoolean onDashboard)
       throws Exception {
     List<Statement> statements = new ArrayList<>();
@@ -170,7 +189,8 @@ public class OCBCServiceImpl implements OCBCService {
     OCBCCreditTransactionsPage creditPage = new OCBCCreditTransactionsPage(webDriver, wait);
 
     for (Account account : site.getAccounts()) {
-      if (Account.DEBIT.equals(account.getType())) {
+      if (!Account.DEBIT.equals(account.getType())) continue;
+      try {
         FileUtils.deleteDirectory(downloads);
         downloads.mkdirs();
 
@@ -181,11 +201,16 @@ public class OCBCServiceImpl implements OCBCService {
         statements.add(
             ocbccsvConversionService.convertTableToTransactions(
                 account.getId(), Statement.DEBIT_ACCOUNT, csv));
+      } catch (InterruptedException e) {
+        throw e;
+      } catch (Exception e) {
+        throw new CashAccountException(account, e);
       }
     }
 
     for (Account account : site.getAccounts()) {
-      if (Account.CREDIT.equals(account.getType())) {
+      if (!Account.CREDIT.equals(account.getType())) continue;
+      try {
         FileUtils.deleteDirectory(downloads);
         downloads.mkdirs();
 
@@ -198,6 +223,10 @@ public class OCBCServiceImpl implements OCBCService {
         statements.add(
             ocbcCreditCSVConversionService.convertTableToTransactions(
                 account.getId(), Statement.CREDIT_CARD, csv));
+      } catch (InterruptedException e) {
+        throw e;
+      } catch (Exception e) {
+        throw new CashAccountException(account, e);
       }
     }
 

@@ -56,7 +56,7 @@ public class OCBCAccountsOverviewPage {
   }
 
   public void openDebitAccount(String accountName) throws Exception {
-    openAccount(DEBIT_ACCOUNTS_BLOCK, accountName, accountName);
+    openAccount(DEBIT_ACCOUNTS_BLOCK, accountName, "the debit account");
   }
 
   public void openInvestmentAccount(String accountName) throws Exception {
@@ -75,7 +75,7 @@ public class OCBCAccountsOverviewPage {
   }
 
   public void openCreditAccount(String accountName) throws Exception {
-    openAccount(CREDIT_ACCOUNTS_BLOCK, accountName, accountName);
+    openAccount(CREDIT_ACCOUNTS_BLOCK, accountName, "the credit account");
   }
 
   public void navigateToOverview() throws InterruptedException {

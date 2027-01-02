@@ -139,7 +139,7 @@ Account numbers and types are read from the sites, except at Westpac. The `accou
 
 Transactions of investment accounts are imported for OCBC's Wealth Portfolio only. OCBC shows about 180 days of them.
 
-One OCBC login gives everything: the debit and credit accounts, then each Wealth Portfolio, whose fund prices are read from its Holdings tab before its transactions. A part that fails doesn't stop the others: what was read is kept, and the failure is listed in the summary at the end of the run. OCBC fails as a whole only when nothing could be read. Without a `banktivityAccount`, only the prices are read.
+One OCBC login gives everything: the debit and credit accounts, then each Wealth Portfolio, whose fund prices are read from its Holdings tab before its transactions. A part that fails doesn't stop the others: what was read is kept, and the failure is listed in the summary at the end of the run. A debit or credit account that can't be read is named there as in Banktivity. OCBC fails as a whole only when nothing could be read. Without a `banktivityAccount`, only the prices are read.
 
 ```json
 {
