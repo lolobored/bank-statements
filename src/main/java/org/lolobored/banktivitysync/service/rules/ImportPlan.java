@@ -238,7 +238,7 @@ public class ImportPlan {
     if (prices.isEmpty()) return;
     md.append("\n## Prices\n\n");
     md.append("Would be written to Banktivity's price history, except the unchanged ones: the");
-    md.append(" same as the price before them.\n\n");
+    md.append(" same as the price before them. `?`: Banktivity's price couldn't be read.\n\n");
     md.append("| Security | Date | In Banktivity | New price |\n|---|---|---:|---:|\n");
     for (PriceChange p : prices) {
       md.append("| ")
@@ -246,14 +246,17 @@ public class ImportPlan {
           .append(" | ")
           .append(p.date())
           .append(" | ")
-          .append(p.before() == null ? "-" : shown(p.before()))
+          .append(before(p))
           .append(" | ")
           .append(p.unchanged() ? "unchanged" : p.price().toPlainString())
           .append(" |\n");
     }
   }
 
-  private static String shown(BigDecimal stored) {
+  private static String before(PriceChange change) {
+    if (change.readFailure() != null) return "?";
+    BigDecimal stored = change.before();
+    if (stored == null) return "-";
     return stored.precision() <= STORED_PRICE.getPrecision()
         ? stored.toPlainString()
         : stored.round(STORED_PRICE).stripTrailingZeros().toPlainString();

@@ -360,10 +360,12 @@ Summary
 The exit code is 1 when:
 
 - an option or the configuration is wrong, or Banktivity is open and transactions are wanted
-- writing the transactions or the prices failed, such as a transaction Banktivity refused, or an account that can't be read in Banktivity
+- writing the transactions failed, such as a transaction Banktivity refused, or an account that can't be read in Banktivity. In a dry run, the plan couldn't be prepared or written
+- the list of pending prices couldn't be updated
+- an undo stopped before its end. Having nothing to undo is fine
 - none of the opened sites could be read. Pending prices are still written
 
-The exit code stays 0 when prices are left pending, or when only some of the websites, or some accounts or funds on them, couldn't be read: see the summary's problems. An interrupted run never ends with 0.
+The exit code stays 0 when a price is refused or left pending, or when only some of the websites, or some accounts or funds on them, couldn't be read: see the summary's problems. An interrupted run never ends with 0. If its sites had all been read, its prices are kept for the next run.
 
 ### Browser selection
 
@@ -482,10 +484,10 @@ java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--sequential` | Read the sites one at a time instead of all at once. Always the case with Safari, which allows only one automated window |
 | `--screenshots=<dir>` | Directory where error screenshots are saved on scraping failure. Defaults to `~/Downloads` |
 | `--banktivity-cli=<path>` | Path to `banktivity-cli`. Defaults to `~/.local/bin/banktivity-cli` if it exists, otherwise `banktivity-cli` on the `PATH` |
-| `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. See [Import rules report](#import-rules-report) |
+| `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. Can't be combined with `--only`. See [Import rules report](#import-rules-report) |
 | `--rules-since=<yyyy-MM-dd>` | Learn payees and categories from transactions since this date. Defaults to 6 months ago |
 | `--import-plan=<file>` | **Dry run**: write what would be created, with payee and category, and the prices, to this file, and nothing to Banktivity |
-| `--undo-import` | Delete the transactions the last import created. Prices are left alone. Nothing is downloaded |
+| `--undo-import` | Delete the transactions the last import created. Prices are left alone. Nothing is downloaded. Can't be combined with `--dry-run` (`--import-plan`), `--only` or `--rules-report` |
 | `--import-backups=<dir>` | Where an import copies the vault first. Defaults to `banktivity-imports` next to the JSON file |
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
 | `--banktivity-vault=<path>` | Banktivity `.bank8` vault to use. Defaults to `BANKTIVITY_FILE_PATH`, or else the single Banktivity 10 vault. With several vaults, it has to be set |
@@ -512,7 +514,7 @@ Good to know:
 - When a rule's template is a split, such as a salary with several categories, the transaction gets no category: split it in Banktivity.
 - Two categories with the same name are told apart by income or expense. If that isn't enough, the transaction gets no category.
 - Scheduled transactions aren't changed: skip the occurrence in Banktivity.
-- An undo only deletes transactions: the prices the run wrote stay.
+- An undo only deletes transactions: the prices the run wrote stay. It always deletes, so it refuses to run with `--dry-run`, `--only` or `--rules-report`.
 - An undo keeps a transaction whose amount, account or memo you changed since. What it deletes is downloaded again next time.
 - The copy holds your financial data. Prefer `--undo-import` to putting a copy back: if you sync with iCloud, restoring an old vault can conflict with it.
 - macOS asks for permission the first time a process reads Banktivity's vault folder. If the run comes from launchd, grant access when prompted (see banktivity-cli's *Granting access on macOS*).

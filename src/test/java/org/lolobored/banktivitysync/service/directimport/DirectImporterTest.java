@@ -464,10 +464,12 @@ class DirectImporterTest {
     run();
     vault.afterWrite = this::beginShutdown;
 
-    List<String> report = importer.undoLast(imports);
+    DirectImporter.Undo undo = importer.undoLast(imports);
 
     assertThat(vault.stored).hasSize(1);
-    assertThat(report).anyMatch(r -> r.contains("run it again") && r.contains("interrupted"));
+    assertThat(undo.finished()).isFalse();
+    assertThat(undo.report())
+        .anyMatch(r -> r.contains("run it again") && r.contains("interrupted"));
 
     vault.afterWrite = () -> {};
     new DirectImporter(null, vault, new WriteGuard()).undoLast(imports);
@@ -515,11 +517,14 @@ class DirectImporterTest {
     plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
     run();
 
-    List<String> report = importer.undoLast(imports);
+    DirectImporter.Undo undo = importer.undoLast(imports);
 
     assertThat(vault.stored).isEmpty();
-    assertThat(report).anyMatch(r -> r.contains("2"));
-    assertThat(importer.undoLast(imports)).anyMatch(r -> r.contains("nothing to undo"));
+    assertThat(undo.report()).anyMatch(r -> r.contains("2"));
+    assertThat(undo.finished()).isTrue();
+    DirectImporter.Undo again = importer.undoLast(imports);
+    assertThat(again.report()).anyMatch(r -> r.contains("nothing to undo"));
+    assertThat(again.finished()).isTrue();
   }
 
   @Test
@@ -534,7 +539,7 @@ class DirectImporterTest {
             "a",
             List.of(new NewTransaction.Line(CARD, new BigDecimal("-9"), "A"))));
 
-    List<String> report = importer.undoLast(imports);
+    List<String> report = importer.undoLast(imports).report();
 
     assertThat(vault.stored).containsKey(100L);
     assertThat(report).anyMatch(r -> r.contains("kept") && r.contains("100"));

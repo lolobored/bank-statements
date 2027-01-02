@@ -168,9 +168,9 @@ banktivity-sync --dry-run             reports only, nothing written to Banktivit
 ```
 check config -> read credentials -> open the sites in parallel, one browser each
    -> each site returns { statements, prices, problems }
-   -> transactions: filter, duplicates, plan, import   (existing code)
-   -> prices: pending + new, drop unchanged, write     (existing code)
-   -> compare holdings -> one summary
+   -> transactions: filter, duplicates, plan, import, compare holdings   (existing code)
+   -> prices: pending + new, drop unchanged, write                       (existing code)
+   -> one summary
 ```
 
 **Site interface.** One method: given the browser, the site's config, a download folder and what is

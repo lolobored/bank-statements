@@ -2,6 +2,7 @@ package org.lolobored.banktivitysync;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -12,6 +13,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.nio.file.Files;
@@ -22,9 +24,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
@@ -69,6 +74,9 @@ class BanktivitySyncApplicationTest {
 
   @TempDir Path directory;
 
+  private boolean cleanupFails;
+  private Consumer<DedupReport> dedupDecides = report -> {};
+
   /** Ends the run in place of the JVM. */
   private static class Exit extends RuntimeException {
     Exit(int code) {
@@ -81,6 +89,12 @@ class BanktivitySyncApplicationTest {
         @Override
         void exit(int code) {
           throw new Exit(code);
+        }
+
+        @Override
+        void delete(Path folder) throws IOException {
+          super.delete(folder);
+          if (cleanupFails) throw new IOException("busy");
         }
       };
   private final UOBService uobService = mock(UOBService.class);
@@ -282,7 +296,8 @@ class BanktivitySyncApplicationTest {
 
   /** A run that isn't a dry run, with a real importer writing to {@link #writer}. */
   private BanktivityWriter importOneTransaction(
-      AtomicBoolean interrupted, Runnable whilePreparing, List<FundPrice> prices) throws Exception {
+      AtomicBoolean interrupted, Runnable whilePreparing, List<FundPrice> prices, String... options)
+      throws Exception {
     Transaction tx = new Transaction();
     tx.setDate(LocalDate.of(2027, 1, 1));
     tx.setAmount(BigDecimal.ONE.negate());
@@ -299,6 +314,7 @@ class BanktivitySyncApplicationTest {
     when(dedup.dropKnown(any(), any(), any()))
         .thenAnswer(invocation -> {
           whilePreparing.run();
+          dedupDecides.accept(invocation.getArgument(2));
           return List.of(statement);
         });
     Categorizer categorizer = mock(Categorizer.class);
@@ -317,7 +333,7 @@ class BanktivitySyncApplicationTest {
     ReflectionTestUtils.setField(application, "categorizationService", categorization);
     ReflectionTestUtils.setField(
         application, "directImporter", new DirectImporter(banktivity, writer, new WriteGuard()));
-    runUob();
+    runUob(options);
     return writer;
   }
 
@@ -556,6 +572,136 @@ class BanktivitySyncApplicationTest {
     assertThat(directory.resolve("dedup.md")).doesNotExist();
     assertThat(pendingFile()).hasContent("{not json");
     verifyNoInteractions(writer);
+  }
+
+  @Test
+  void aDryRunFailsWhenBanktivityCannotBeReadForThePlan() throws Exception {
+    when(banktivity.accountNames()).thenThrow(new BanktivityException("no access"));
+
+    assertThatThrownBy(this::dryRunOfOneTransaction).hasMessage("exit code 1");
+
+    assertThat(Files.readString(directory.resolve("plan.md"))).contains("no access");
+  }
+
+  @Test
+  void aDryRunFailsWhenAnAccountsTransactionsCannotBeRead() throws Exception {
+    dedupDecides = report -> report.section("1", DedupReport.Mode.BANKTIVITY_UNREADABLE, "a");
+
+    assertThatThrownBy(this::dryRunOfOneTransaction).hasMessage("exit code 1");
+
+    assertThat(Files.readString(directory.resolve("plan.md")))
+        .contains("[a] could not be read in Banktivity");
+  }
+
+  private void dryRunOfOneTransaction() throws Exception {
+    importOneTransaction(
+        new AtomicBoolean(), () -> {}, List.of(), "--import-plan=" + directory.resolve("plan.md"));
+  }
+
+  @Test
+  void aFailedCleanupLosesNothing(CapturedOutput output) throws Exception {
+    when(writer.importPrices(any(), any())).thenReturn(new ImportResult(1, 0, 0));
+    cleanupFails = true;
+
+    importOneTransaction(new AtomicBoolean(), () -> {}, List.of(examplePrice()));
+
+    verify(writer).importAll(any());
+    verify(writer).importPrices(eq("exgr"), any());
+    assertThat(output).contains("Could not delete");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "--undo-import --import-plan=plan.md --dedup-report=dedup.md",
+        "--undo-import --import-plan",
+        "--undo-import --only=prices",
+        "--undo-import --only",
+        "--undo-import --only prices",
+        "--undo-import --rules-report=rules.md",
+        "--rules-report=rules.md --only=transactions",
+        "--rules-report=rules.md --only=price"
+      })
+  void optionsThatCannotBeCombinedEndTheRun(String options, CapturedOutput output) {
+    ReflectionTestUtils.setField(
+        application,
+        "directImporter",
+        mock(
+            DirectImporter.class,
+            invocation -> fail("The importer was called: " + invocation.getMethod().getName())));
+
+    assertThatThrownBy(() -> run(UOB_AND_YAHOO, options.split(" "))).hasMessage("exit code 1");
+
+    assertThat(output).contains("can't be combined", "Nothing was done");
+    verifyNoInteractions(banktivity, writer, bitwarden, openBrowsers);
+  }
+
+  @Test
+  void anUndoThatStoppedEndsWithExitCode1(CapturedOutput output) throws Exception {
+    DirectImporter importer = importer();
+    when(importer.undoLast(any())).thenReturn(new DirectImporter.Undo(List.of("stopped"), false));
+
+    assertThatThrownBy(() -> run(UOB_AND_YAHOO, "--undo-import")).hasMessage("exit code 1");
+
+    assertThat(output).contains("stopped");
+  }
+
+  @Test
+  void anUndoWithNothingToUndoIsNoFailure() throws Exception {
+    DirectImporter importer = importer();
+    when(importer.undoLast(any())).thenReturn(new DirectImporter.Undo(List.of("nothing"), true));
+
+    run(UOB_AND_YAHOO, "--undo-import");
+
+    verify(importer).undoLast(any());
+  }
+
+  @Test
+  void theSummaryIsShownWhenThePlanCannotBeWritten(CapturedOutput output) throws Exception {
+    yahooGives(examplePrice());
+
+    // a folder, not a file
+    assertThatThrownBy(() -> run(UOB_AND_YAHOO, "--only=prices", "--import-plan=" + directory))
+        .hasMessage("exit code 1");
+
+    assertThat(output).contains("Summary", "Problem: The import plan could not be written");
+  }
+
+  @Test
+  void aPendingFileThatCannotBeUpdatedEndsWithExitCode1(CapturedOutput output) throws Exception {
+    yahooGives(examplePrice());
+    when(writer.importPrices(any(), any()))
+        .thenAnswer(invocation -> {
+          directory.toFile().setWritable(false);
+          return new ImportResult(1, 0, 0);
+        });
+
+    try {
+      assertThatThrownBy(() -> run(UOB_AND_YAHOO, "--only=prices")).hasMessage("exit code 1");
+    } finally {
+      directory.toFile().setWritable(true);
+    }
+
+    assertThat(output).contains("Prices: 1 imported", "Problem: could not write pending prices");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "--rules-since=yesterday",
+        "--rules-since",
+        "--import-plan",
+        "--import-plan=",
+        "--dedup-report",
+        "--dedup-report="
+      })
+  void optionMistakesAreFoundBeforeTheCredentialsAreRead(String option, CapturedOutput output) {
+    importer();
+
+    assertThatThrownBy(() -> run(UOB_AND_YAHOO, option)).hasMessage("exit code 1");
+
+    assertThat(output).contains(option.replaceAll("=.*", "") + " needs");
+    verifyNoInteractions(bitwarden, openBrowsers);
   }
 
   private static FundPrice examplePrice() {

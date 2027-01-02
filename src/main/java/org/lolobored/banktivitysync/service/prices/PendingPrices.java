@@ -52,13 +52,17 @@ public class PendingPrices {
     return file;
   }
 
-  /** The pending prices, without touching the file; none when it is unreadable. */
+  /**
+   * The pending prices, without touching the file.
+   *
+   * @throws BanktivityException when it is unreadable
+   */
   public List<PendingPrice> peek() {
     try {
       return read();
     } catch (Exception e) {
-      logger.warn("Pending prices file [{}] is unreadable ({})", file, e.getMessage());
-      return List.of();
+      throw new BanktivityException(
+          "Pending prices file [" + file + "] is unreadable: " + e.getMessage(), e);
     }
   }
 

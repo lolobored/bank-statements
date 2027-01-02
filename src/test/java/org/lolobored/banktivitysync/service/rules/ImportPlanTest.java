@@ -117,7 +117,8 @@ class ImportPlanTest {
             // as Banktivity stores 61.63
             new PriceChange(
                 "glex", day, new BigDecimal("61.629999999999995"), new BigDecimal("61.63"), true),
-            new PriceChange("newf", day, null, new BigDecimal("2.10"), false)));
+            new PriceChange("newf", day, null, new BigDecimal("2.10"), false),
+            new PriceChange("unrd", day, null, new BigDecimal("3.10"), false, "no access")));
 
     String md = plan.toMarkdown();
 
@@ -125,6 +126,7 @@ class ImportPlanTest {
     assertThat(md).contains("| exmpl | 2027-01-01 | 1.50 | 1.52 |");
     assertThat(md).contains("| glex | 2027-01-01 | 61.63 | unchanged |");
     assertThat(md).contains("| newf | 2027-01-01 | - | 2.10 |");
+    assertThat(md).contains("| unrd | 2027-01-01 | ? | 3.10 |");
     // no transactions were wanted, or there are none
     assertThat(md).doesNotContain("Would create");
   }

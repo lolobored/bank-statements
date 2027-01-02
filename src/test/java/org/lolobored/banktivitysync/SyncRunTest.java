@@ -73,7 +73,7 @@ class SyncRunTest {
   void theSummaryHasOneLineForEachKindAndEachProblem() {
     SyncRun.Summary summary = new SyncRun.Summary();
     summary.transactions(12, 1);
-    summary.prices(new SyncSummary(3, 1, 4, 2, List.of("two prices for [exmpl]")));
+    summary.prices(new SyncSummary(3, 1, 4, 2, List.of("two prices for [exmpl]"), true));
     summary.problem("uob: down");
 
     assertThat(summary.results())

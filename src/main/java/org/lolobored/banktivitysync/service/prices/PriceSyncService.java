@@ -65,19 +65,36 @@ public class PriceSyncService {
   }
 
   /**
+   * What {@link #preview} found.
+   *
+   * @param problems conflicting prices, and what couldn't be read
+   */
+  public record Preview(List<PriceChange> changes, List<String> problems) {}
+
+  /**
    * What {@link #sync} would do with the pending prices and the new ones. Reads only, and leaves
    * the pending file as it is.
    */
-  public List<PriceChange> preview(List<FundPrice> prices) {
-    List<PendingPrice> older =
-        pending.peek().stream().filter(Predicate.not(inConflict(prices))).toList();
+  public Preview preview(List<FundPrice> prices) {
+    List<String> problems = new ArrayList<>(conflictProblems(prices));
+    List<PendingPrice> older = List.of();
+    try {
+      older = pending.peek().stream().filter(Predicate.not(inConflict(prices))).toList();
+    } catch (BanktivityException e) {
+      problems.add(e.getMessage());
+    }
     List<PriceChange> changes = new ArrayList<>();
     merged(older, prices).forEach((symbol, byDate) -> changes.addAll(compare(symbol, byDate)));
-    return changes;
+    changes.stream()
+        .filter(change -> change.readFailure() != null)
+        .map(change -> readProblem(change.symbol(), change.readFailure()))
+        .distinct()
+        .forEach(problems::add);
+    return new Preview(changes, problems);
   }
 
   /** The symbols given two different prices for one day, which {@link #sync} doesn't write. */
-  public static List<String> conflictProblems(List<FundPrice> prices) {
+  private static List<String> conflictProblems(List<FundPrice> prices) {
     return conflicts(prices).entrySet().stream()
         .map(conflict ->
             "Two different prices for ["
@@ -143,14 +160,22 @@ public class PriceSyncService {
           attempt.result().updated(),
           same + attempt.result().skipped());
     }
-    pending.save(stillPending);
-    if (!stillPending.isEmpty()) {
+    boolean saved = true;
+    try {
+      pending.save(stillPending);
+    } catch (BanktivityException e) {
+      // the prices written so far still have to be counted
+      logger.error(e.getMessage());
+      problems.add(e.getMessage());
+      saved = false;
+    }
+    if (saved && !stillPending.isEmpty()) {
       logger.warn(
           "{} prices not written to Banktivity — kept in [{}] for the next run",
           stillPending.size(),
           pending.file());
     }
-    return new SyncSummary(imported, updated, unchanged, stillPending.size(), problems);
+    return new SyncSummary(imported, updated, unchanged, stillPending.size(), problems, saved);
   }
 
   /** By symbol and date; a newly read price replaces a pending one for the same date. */
@@ -235,14 +260,16 @@ public class PriceSyncService {
       }
       return changes;
     } catch (RuntimeException e) {
-      logger.warn(
-          "Could not read the latest price of [{}], it counts as changed: {}",
-          symbol,
-          e.getMessage());
+      String failure = e.getMessage() != null ? e.getMessage() : e.toString();
+      logger.warn(readProblem(symbol, failure));
       return prices.entrySet().stream()
-          .map(p -> new PriceChange(symbol, p.getKey(), null, p.getValue(), false))
+          .map(p -> new PriceChange(symbol, p.getKey(), null, p.getValue(), false, failure))
           .toList();
     }
+  }
+
+  private static String readProblem(String symbol, String failure) {
+    return "Could not read the latest price of [" + symbol + "], it counts as changed: " + failure;
   }
 
   private static boolean samePrice(BigDecimal a, BigDecimal b) {

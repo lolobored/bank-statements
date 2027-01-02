@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.IdentityHashMap;
 import java.util.function.Supplier;
@@ -18,6 +19,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
+import org.lolobored.banktivitysync.model.banktivity.SyncSummary;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
@@ -107,6 +109,11 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
   @Override
   public void run(ApplicationArguments args) throws Exception {
+    Optional<String> refusal = refusedCombination(args);
+    if (refusal.isPresent()) {
+      logger.error("Nothing was done: {}", refusal.get());
+      exit(1);
+    }
     if (args.containsOption("rules-report")) {
       runRulesReport(args);
       return;
@@ -117,11 +124,42 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         exit(1);
       }
       configureBanktivity(args);
-      directImporter.undoLast(importDirectory(args)).forEach(logger::info);
+      DirectImporter.Undo undo = directImporter.undoLast(importDirectory(args));
+      undo.report().forEach(logger::info);
+      if (!undo.finished()) exit(1);
       return;
     }
     int code = sync(args);
     if (code != 0) exit(code);
+  }
+
+  /**
+   * An undo deletes from the vault at once, and a report reads everything: what would limit either
+   * must not be silently ignored.
+   */
+  private static Optional<String> refusedCombination(ApplicationArguments args) {
+    if (args.containsOption("undo-import")) {
+      if (args.containsOption("import-plan")) {
+        return Optional.of(
+            "--undo-import can't be combined with a dry run (--dry-run or --import-plan), as it"
+                + " always deletes. Use --undo-import alone to undo the last import");
+      }
+      if (args.containsOption("only")) {
+        return Optional.of(
+            "--undo-import can't be combined with --only. Use --undo-import alone: it deletes the"
+                + " last import's transactions, and never prices");
+      }
+      if (args.containsOption("rules-report")) {
+        return Optional.of(
+            "--undo-import can't be combined with --rules-report. Run them one after the other");
+      }
+    }
+    if (args.containsOption("rules-report") && args.containsOption("only")) {
+      return Optional.of(
+          "--rules-report can't be combined with --only. Leave --only out: nothing is downloaded"
+              + " for the report");
+    }
+    return Optional.empty();
   }
 
   /**
@@ -141,6 +179,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     boolean dryRun = args.containsOption("import-plan");
     LocalDate startingDate = startingDate(args);
     Browser browser = browser(args);
+    checkReportOptions(args);
     setUpOneTimePasswords(args);
 
     if (only == Only.EVERYTHING) {
@@ -203,12 +242,15 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 () -> {
                   if (only == Only.TRANSACTIONS) return true;
                   if (dryRun) {
-                    PriceSyncService.conflictProblems(outcome.prices()).forEach(summary::problem);
-                    plan.prices(priceSync.preview(outcome.prices()));
+                    PriceSyncService.Preview preview = priceSync.preview(outcome.prices());
+                    plan.prices(preview.changes());
+                    preview.problems().forEach(summary::problem);
                   } else {
                     // all sites are done, so nothing else reads the terminal when this asks to
                     // quit Banktivity
-                    summary.prices(priceSync.sync(outcome.prices()));
+                    SyncSummary prices = priceSync.sync(outcome.prices());
+                    summary.prices(prices);
+                    return prices.pendingSaved();
                   }
                   return true;
                 }));
@@ -216,7 +258,12 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
     if (dryRun) {
       summary.problems().forEach(problem -> plan.note("Problems", problem));
-      writeReport(args, "import-plan", plan.toMarkdown());
+      try {
+        writeReport(args, "import-plan", plan.toMarkdown());
+      } catch (IOException e) {
+        summary.problem("The import plan could not be written: " + e.getMessage());
+        succeeded = false;
+      }
     }
     show(summary, dryRun);
     return succeeded && !outcome.allFailed() ? 0 : 1;
@@ -279,6 +326,19 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       }
     }
     return startingDate;
+  }
+
+  /** A mistake here would otherwise only show after the logins. */
+  private void checkReportOptions(ApplicationArguments args) {
+    for (String option : List.of("import-plan", "dedup-report")) {
+      if (!args.containsOption(option)) continue;
+      List<String> values = args.getOptionValues(option);
+      if (values.isEmpty() || StringUtils.isBlank(values.get(0))) {
+        logger.error("--{} needs a file: --{}=<file>", option, option);
+        exit(1);
+      }
+    }
+    rulesSince(args);
   }
 
   private static Browser browser(ApplicationArguments args) throws Exception {
@@ -347,7 +407,12 @@ public class BanktivitySyncApplication implements ApplicationRunner {
           "Reading {} sites {}", tasks.size(), sequential ? "one at a time" : "in parallel");
       return SiteRunner.run(tasks, sequential);
     } finally {
-      FileUtils.deleteDirectory(downloads.toFile());
+      try {
+        delete(downloads);
+      } catch (IOException | RuntimeException e) {
+        // what was read matters more
+        logger.warn("Could not delete [{}]: {}", downloads, e.getMessage());
+      }
     }
   }
 
@@ -418,7 +483,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
               differences.forEach(d ->
                   plan.note(
                       "The bank's holdings and Banktivity, before this import: " + account, d)));
-      return true;
+      return plan.getErrors().isEmpty() && unreadable.isEmpty();
     }
     if (openBrowsers.isClosing()) return false;
     boolean imported =
@@ -710,6 +775,11 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     return sites.stream().filter(site -> !Wanted.of(site, only).nothing()).toList();
   }
 
+  /** Overridden by the tests, as is {@link #exit}. */
+  void delete(Path folder) throws IOException {
+    FileUtils.deleteDirectory(folder.toFile());
+  }
+
   /** Overridden by the tests, which have to go on. */
   void exit(int code) {
     System.exit(code);
@@ -768,10 +838,17 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     exit(1);
   }
 
-  private static LocalDate rulesSince(ApplicationArguments args) {
-    return args.containsOption("rules-since")
-        ? LocalDate.parse(args.getOptionValues("rules-since").get(0))
-        : LocalDate.now().minusMonths(6);
+  private LocalDate rulesSince(ApplicationArguments args) {
+    if (args.containsOption("rules-since")) {
+      List<String> values = args.getOptionValues("rules-since");
+      try {
+        return LocalDate.parse(values.isEmpty() ? "" : values.get(0));
+      } catch (DateTimeParseException e) {
+        logger.error("--rules-since needs a date: --rules-since=yyyy-MM-dd");
+        exit(1);
+      }
+    }
+    return LocalDate.now().minusMonths(6);
   }
 
   /**

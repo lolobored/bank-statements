@@ -408,8 +408,37 @@ class PriceSyncServiceTest {
         .containsExactly(
             "Two different prices for [rdfl] on 2026-12-30: 0.933 and 0.940 — neither is written",
             "Could not import prices for [d05.si]: exit code 1: Security not found: d05.si");
-    assertThat(PriceSyncService.conflictProblems(prices))
-        .containsExactly(summary.problems().get(0));
+    assertThat(service("").preview(prices).problems()).contains(summary.problems().get(0));
+  }
+
+  @Test
+  void whatWasWrittenIsCountedWhenThePendingFileCannotBeSavedAtTheEnd() {
+    AtomicBoolean written = new AtomicBoolean();
+    Path file = dir.resolve("pending-prices.json");
+    PendingPrices failingAtTheEnd =
+        new PendingPrices(
+            file,
+            (target, rows) -> {
+              if (written.get()) throw new IOException("disk full");
+              new ObjectMapper().writeValue(target.toFile(), rows);
+            });
+    doAnswer(
+            i -> {
+              if (written.getAndSet(true)) throw new BanktivityException("refused");
+              return new ImportResult(1, 0, 0);
+            })
+        .when(writer)
+        .importPrices(any(), any());
+    PriceSyncService service =
+        new PriceSyncService(
+            reader, writer, failingAtTheEnd, new BufferedReader(new StringReader("")));
+
+    SyncSummary summary = service.sync(List.of(price("rdfl", "0.933"), price("d05.si", "62.17")));
+
+    assertThat(summary.imported()).isEqualTo(1);
+    assertThat(summary.pending()).isEqualTo(1);
+    assertThat(summary.pendingSaved()).isFalse();
+    assertThat(summary.problems()).anyMatch(p -> p.contains("disk full"));
   }
 
   // --- preview ---
@@ -431,8 +460,10 @@ class PriceSyncServiceTest {
     String before = Files.readString(pending.file());
 
     List<PriceChange> changes =
-        service.preview(
-            List.of(price("rdfl", "0.933"), price("d05.si", "62.17"), price("glex", "1.5")));
+        service
+            .preview(
+                List.of(price("rdfl", "0.933"), price("d05.si", "62.17"), price("glex", "1.5")))
+            .changes();
 
     assertThat(changes)
         .containsExactly(
@@ -449,15 +480,24 @@ class PriceSyncServiceTest {
     PriceSyncService service = service("");
     pending.save(List.of(new PendingPrice("rdfl", DAY, new BigDecimal("0.900"))));
 
-    assertThat(service.preview(List.of(price("rdfl", "0.933"), price("rdfl", "0.940")))).isEmpty();
+    assertThat(service.preview(List.of(price("rdfl", "0.933"), price("rdfl", "0.940"))).changes())
+        .isEmpty();
   }
 
   @Test
   void previewOfAPriceThatCannotBeComparedIsAChange() {
     runner.readFailure = new BanktivityException("exit code 1: cannot read");
 
-    assertThat(service("").preview(List.of(price("rdfl", "0.933"))))
-        .containsExactly(change("rdfl", DAY, null, "0.933", false));
+    PriceSyncService.Preview preview = service("").preview(List.of(price("rdfl", "0.933")));
+
+    assertThat(preview.changes())
+        .containsExactly(
+            new PriceChange(
+                "rdfl", DAY, null, new BigDecimal("0.933"), false, "exit code 1: cannot read"));
+    assertThat(preview.problems())
+        .containsExactly(
+            "Could not read the latest price of [rdfl], it counts as changed: exit code 1: cannot"
+                + " read");
   }
 
   @Test
@@ -465,7 +505,10 @@ class PriceSyncServiceTest {
     PriceSyncService service = service("");
     Files.writeString(pending.file(), "{not json");
 
-    assertThat(service.preview(List.of(price("rdfl", "0.933")))).hasSize(1);
+    PriceSyncService.Preview preview = service.preview(List.of(price("rdfl", "0.933")));
+
+    assertThat(preview.changes()).hasSize(1);
+    assertThat(preview.problems()).singleElement().asString().contains("pending-prices.json");
 
     assertThat(pending.file()).hasContent("{not json");
     assertThat(dir.toFile().list()).containsExactly("pending-prices.json");

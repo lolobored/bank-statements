@@ -91,6 +91,12 @@ public class DirectImporter {
     }
   }
 
+  /**
+   * @param report what was done, for the user
+   * @param finished false when it stopped before the end
+   */
+  public record Undo(List<String> report, boolean finished) {}
+
   /** A transaction to create, and why it should be checked. */
   private record Job(NewTransaction tx, List<String> reasons) {}
 
@@ -152,16 +158,14 @@ public class DirectImporter {
   /**
    * Deletes what the last import created, except transactions whose amount, account or memo
    * changed.
-   *
-   * @return what was done, for the user
    */
-  public List<String> undoLast(Path directory) {
+  public Undo undoLast(Path directory) {
     List<String> report = new ArrayList<>();
     try {
       Optional<ImportFolder> last = ImportFolder.latestToUndo(directory);
       if (last.isEmpty()) {
         report.add("There is nothing to undo in " + directory);
-        return report;
+        return new Undo(report, true);
       }
       List<ImportFolder.Created> created = last.get().created();
       ImportFolder copy = ImportFolder.create(directory, writer.vault());
@@ -187,8 +191,9 @@ public class DirectImporter {
       }
     } catch (BanktivityException | IOException | UncheckedIOException e) {
       report.add("Undo stopped, run it again to finish: " + e.getMessage());
+      return new Undo(report, false);
     }
-    return report;
+    return new Undo(report, true);
   }
 
   private List<Job> jobs(
