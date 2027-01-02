@@ -296,7 +296,7 @@ Chrome and Firefox run headless (no visible window). Safari runs in a visible wi
 
 **OCBC** is bot-protected (Akamai) and answers the `HeadlessChrome` user-agent and automated browsers with an "Access Denied" page. With Chrome, OCBC still runs headless but with the automation markers hidden (`navigator.webdriver`, the "controlled by automated test software" switch) and a regular Chrome user-agent built from the installed Chrome's major version (read via `Google Chrome --version`). If that version can't be read, or with Firefox, OCBC falls back to a visible window. If OCBC starts blocking the headless browser again, `--headed` brings back the visible-window behaviour.
 
-All the sites are read at the same time, each in its own browser. Pass `--sequential` to read them one at a time, for instance to follow one login after the other; Safari always does. Ctrl-C closes the browsers. While the sites are being read or the import is being prepared, nothing is imported; once the import has started, nothing more is written to Banktivity.
+All the sites are read at the same time, each in its own browser. Pass `--sequential` to read them one at a time, for instance to follow one login after the other; Safari always does. Ctrl-C closes the browsers. While the sites are being read or the import is being prepared, nothing is imported; once the import has started, see [Import](#import).
 
 The matching driver (chromedriver / geckodriver) is resolved automatically by Selenium Manager on every run, based on the browser version currently installed, and cached under `~/.cache/selenium`. No manual driver install is needed, and browser auto-updates are picked up immediately (a driver/browser version mismatch can make bank logins fail, e.g. UOB rejecting an approved push notification).
 
@@ -421,6 +421,8 @@ Each run that isn't a dry run:
 1. Copies the vault to `banktivity-imports/<date and time>/`, next to `banktivity-sync.json`. The last 3 imports are kept. Without a copy, nothing is written.
 2. Creates each new transaction with its payee and category, marked as cleared, and with the import record Banktivity keeps for its own imports. That record holds the bank's description, where duplicate detection finds it on the next run, and gives the line Banktivity's *NEW* badge.
 3. Creates a transfer between two downloaded accounts as one transaction, *NEW* on the first account and *MATCHED* on the second. One from the last 3 days whose other side isn't there yet, or whose other bank failed in this run, is left for a later run. After that it's created on its own, without a category.
+
+**Ctrl-C during an import** lets the write in progress finish and be recorded, so that `--undo-import` can delete it, then stops without writing anything else. It waits 2 minutes at most, and says so if it has to give up: check Banktivity then. An interrupted `--undo-import` can be run again.
 
 **Nothing is lost when something fails.** What wasn't created is still missing in Banktivity, so the next run finds it again, as long as the bank still shows it. A transaction Banktivity refuses doesn't stop the others. An account whose existing transactions can't be read isn't imported, as that could double them.
 

@@ -13,7 +13,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +24,7 @@ import org.lolobored.banktivitysync.model.banktivity.StoredTransaction;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
+import org.lolobored.banktivitysync.service.banktivity.WriteGuard;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
 import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
 
@@ -51,6 +51,8 @@ class DirectImporterTest {
     private boolean canImport = true;
     private boolean open;
     private long nextId = 100;
+    private Runnable duringImport = () -> {};
+    private Runnable afterWrite = () -> {};
 
     private FakeVault(Path path) {
       this.path = path;
@@ -74,6 +76,7 @@ class DirectImporterTest {
     @Override
     public List<Long> importAll(List<NewTransaction> txs) {
       calls.add(txs.size());
+      duringImport.run();
       for (NewTransaction tx : txs) {
         String refusal = refusals.get(tx.title());
         if (refusal != null) throw new BanktivityException(refusal, null);
@@ -90,6 +93,7 @@ class DirectImporterTest {
         stored.put(id, new StoredTransaction(id, tx.date(), tx.title(), lines));
         ids.add(id);
       }
+      afterWrite.run();
       return ids;
     }
 
@@ -101,6 +105,7 @@ class DirectImporterTest {
     @Override
     public void delete(long id) {
       stored.remove(id);
+      afterWrite.run();
     }
   }
 
@@ -110,7 +115,7 @@ class DirectImporterTest {
   private DirectImporter importer;
   private final ImportPlan plan = new ImportPlan();
   private final Map<Transaction, String> warnings = new IdentityHashMap<>();
-  private BooleanSupplier interrupted = () -> false;
+  private final WriteGuard guard = new WriteGuard();
 
   @BeforeEach
   void setUp() throws Exception {
@@ -134,7 +139,7 @@ class DirectImporterTest {
                               new Category(5, "Car", "Insurance:Car", "C2", "expense"));
                       default -> throw new UnsupportedOperationException(method.getName());
                     });
-    importer = new DirectImporter(reader, vault);
+    importer = new DirectImporter(reader, vault, guard);
     plan.account(OCBC, "SGD");
     plan.account(CARD, "SGD");
   }
@@ -158,7 +163,7 @@ class DirectImporterTest {
   }
 
   private DirectImporter.Result run() {
-    return importer.run(plan, Map.of(OCBC, 5, CARD, 0), warnings, imports, TODAY, interrupted);
+    return importer.run(plan, Map.of(OCBC, 5, CARD, 0), warnings, imports, TODAY);
   }
 
   private Path onlyRun() throws Exception {
@@ -298,7 +303,7 @@ class DirectImporterTest {
         new ImportPlan.Transfer(
             OCBC, tx(20, "-300", "OUT"), CARD, tx(22, "300", "IN"), "transfer"));
 
-    importer.run(plan, Map.of(OCBC, 0, CARD, 0), warnings, imports, TODAY, interrupted);
+    importer.run(plan, Map.of(OCBC, 0, CARD, 0), warnings, imports, TODAY);
 
     assertThat(vault.created.values()).hasSize(2).allMatch(t -> t.lines().size() == 1);
   }
@@ -330,8 +335,7 @@ class DirectImporterTest {
           new ImportSuggestion("transfer", null, other, true, "rule", List.of()));
     }
 
-    DirectImporter.Result result =
-        importer.run(oneBank, Map.of(OCBC, 5), warnings, imports, TODAY, interrupted);
+    DirectImporter.Result result = importer.run(oneBank, Map.of(OCBC, 5), warnings, imports, TODAY);
 
     assertThat(vault.created).isEmpty();
     assertThat(result.waiting()).isEqualTo(2);
@@ -403,7 +407,7 @@ class DirectImporterTest {
   @Test
   void interruptedBeforeTheFirstWriteWritesNothingAndKeepsNoCopy() {
     plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
-    interrupted = () -> true;
+    guard.stop();
 
     DirectImporter.Result result = run();
 
@@ -419,15 +423,61 @@ class DirectImporterTest {
     plan(CARD, tx(22, "-3", "C"), "c", "Groceries");
     // refused all at once, so they are created one by one
     vault.refusals.put("b", "[invalid_input] Nothing was imported, because of b");
-    interrupted = () -> !vault.created.isEmpty();
+    vault.afterWrite = this::beginShutdown;
 
     DirectImporter.Result result = run();
 
     assertThat(vault.calls).containsExactly(3, 1);
     assertThat(result.created()).isEqualTo(1);
     assertThat(result.error()).contains("interrupted");
-    importer.undoLast(imports);
+    // another run undoes it
+    new DirectImporter(null, vault, new WriteGuard()).undoLast(imports);
     assertThat(vault.stored).isEmpty();
+  }
+
+  @Test
+  void aShutdownDuringTheWriteLeavesItRecordedAndStartsNoOther() {
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+    plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
+    plan(CARD, tx(22, "-3", "C"), "c", "Groceries");
+    vault.refusals.put("c", "[invalid_input] Nothing was imported, because of c");
+    // the first write that creates something is the first of the one by one
+    vault.duringImport =
+        () -> {
+          if (vault.calls.size() == 2) beginShutdown();
+        };
+
+    DirectImporter.Result result = run();
+
+    assertThat(vault.calls).containsExactly(3, 1);
+    assertThat(result.created()).isEqualTo(1);
+    assertThat(result.error()).contains("interrupted");
+    // another run undoes it
+    new DirectImporter(null, vault, new WriteGuard()).undoLast(imports);
+    assertThat(vault.stored).isEmpty();
+  }
+
+  @Test
+  void anInterruptedUndoStopsAndCanBeRunAgain() {
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+    plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
+    run();
+    vault.afterWrite = this::beginShutdown;
+
+    List<String> report = importer.undoLast(imports);
+
+    assertThat(vault.stored).hasSize(1);
+    assertThat(report).anyMatch(r -> r.contains("run it again") && r.contains("interrupted"));
+
+    vault.afterWrite = () -> {};
+    new DirectImporter(null, vault, new WriteGuard()).undoLast(imports);
+    assertThat(vault.stored).isEmpty();
+  }
+
+  /** As the shutdown hook does, on its own thread: it waits for the write in progress. */
+  private void beginShutdown() {
+    new Thread(guard::stop).start();
+    while (!guard.isClosing()) Thread.onSpinWait();
   }
 
   @Test

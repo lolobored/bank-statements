@@ -15,6 +15,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
@@ -24,6 +29,7 @@ import org.lolobored.banktivitysync.model.banktivity.Security;
 import org.lolobored.banktivitysync.model.banktivity.StoredPrice;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
+import org.lolobored.banktivitysync.service.banktivity.WriteGuard;
 
 class BanktivityCliServiceImplTest {
 
@@ -683,5 +689,93 @@ class BanktivityCliServiceImplTest {
     assertThatThrownBy(() -> service.lines("ocbc-savings", LocalDate.of(2026, 12, 1)))
         .isInstanceOf(BanktivityException.class)
         .hasMessageContaining("no such table");
+  }
+
+  @Test
+  void noWriteReachesTheCliOnceTheShutdownBegan() {
+    WriteGuard guard = new WriteGuard();
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(
+            command -> {
+              calls.add(command);
+              return "[]";
+            },
+            null,
+            library,
+            guard);
+    service.configure("cli", "/tmp/Test.bank8");
+
+    guard.stop();
+
+    assertThatThrownBy(() -> service.delete(7)).hasMessageContaining("interrupted");
+    assertThatThrownBy(
+            () -> service.importPrices("s", Map.of(LocalDate.of(2027, 1, 1), BigDecimal.ONE)))
+        .hasMessageContaining("interrupted");
+    assertThat(calls).isEmpty();
+    // reading is still fine
+    service.accountNames();
+    assertThat(calls).hasSize(1);
+  }
+
+  @Test
+  void aWriteIsNotEndedByCtrlCNorByTheTerminalClosing() throws Exception {
+    assertThat(signalled("transactions", "delete")).isEqualTo("done\n");
+  }
+
+  @Test
+  void aReadStillEndsOnCtrlC() {
+    assertThatThrownBy(() -> signalled("transactions", "get"))
+        .isInstanceOf(ExecutionException.class)
+        .hasMessageContaining("exit code");
+  }
+
+  @Test
+  void aWritesArgumentsAreLeftAsTheyAre() throws Exception {
+    Path cli = script("for a in \"$@\"; do printf '%s\\n' \"[$a]\"; done");
+    List<String> arguments =
+        List.of(
+            "transactions", "delete", "a b", "\"q\"", "it's", "$HOME", "`id`", "$(id)", "", "*");
+
+    List<String> command = new ArrayList<>(List.of(cli.toString()));
+    command.addAll(arguments);
+
+    assertThat(BanktivityCliServiceImpl.runProcess(command).lines())
+        .containsExactlyElementsOf(arguments.stream().map(a -> "[" + a + "]").toList());
+  }
+
+  /**
+   * Runs a script standing for the CLI, sends it SIGINT and SIGHUP while it waits, and returns what
+   * it printed.
+   */
+  private String signalled(String noun, String verb) throws Exception {
+    Path pid = library.resolve("pid");
+    // waits in the shell itself, which a signal ends unless it is ignored
+    Path cli =
+        script(
+            "echo $$ > '"
+                + pid
+                + ".new'; mv '"
+                + pid
+                + ".new' '"
+                + pid
+                + "'\n"
+                + "read -t 2 line\necho done");
+    try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+      Future<String> output =
+          executor.submit(
+              () -> BanktivityCliServiceImpl.runProcess(List.of(cli.toString(), noun, verb)));
+      for (int i = 0; !Files.exists(pid) && i < 500; i++) Thread.sleep(10);
+      Thread.sleep(200);
+      for (String signal : List.of("-INT", "-HUP")) {
+        new ProcessBuilder("/bin/kill", signal, Files.readString(pid).trim()).start().waitFor();
+      }
+      return output.get(30, TimeUnit.SECONDS);
+    }
+  }
+
+  private Path script(String body) throws IOException {
+    Path script = Files.writeString(library.resolve("cli.sh"), "#!/bin/sh\n" + body + "\n");
+    assertThat(script.toFile().setExecutable(true)).isTrue();
+    return script;
   }
 }

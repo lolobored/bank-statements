@@ -30,6 +30,7 @@ import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
+import org.lolobored.banktivitysync.service.banktivity.WriteGuard;
 import org.lolobored.banktivitysync.service.bitwarden.BitwardenService;
 import org.lolobored.banktivitysync.service.browser.BrowserFactory.Browser;
 import org.lolobored.banktivitysync.service.browser.OpenBrowsers;
@@ -282,7 +283,7 @@ class BanktivitySyncApplicationTest {
     ReflectionTestUtils.setField(application, "transactionDeduplicationService", dedup);
     ReflectionTestUtils.setField(application, "categorizationService", categorization);
     ReflectionTestUtils.setField(
-        application, "directImporter", new DirectImporter(banktivity, writer));
+        application, "directImporter", new DirectImporter(banktivity, writer, new WriteGuard()));
     runUob();
     return writer;
   }

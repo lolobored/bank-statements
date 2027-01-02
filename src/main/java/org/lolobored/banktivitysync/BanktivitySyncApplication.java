@@ -462,8 +462,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     Map<Transaction, String> warnings = possibleDuplicates(dedupReport);
 
     DirectImporter.Result result =
-        directImporter.run(
-            plan, dateTolerance, warnings, directory, LocalDate.now(), openBrowsers::isClosing);
+        directImporter.run(plan, dateTolerance, warnings, directory, LocalDate.now());
     logger.info("Created in Banktivity: {}", result.created());
     if (result.alreadyThere() > 0) {
       logger.info("Transfers already there from the other account: {}", result.alreadyThere());

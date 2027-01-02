@@ -40,8 +40,10 @@ import org.lolobored.banktivitysync.model.banktivity.TransactionTemplate;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
+import org.lolobored.banktivitysync.service.banktivity.WriteGuard;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -85,6 +87,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   private final CommandRunner runner;
   private final String environmentVault;
   private final Path library;
+  private final WriteGuard guard;
 
   private String cliPath;
   private String vaultPath;
@@ -95,17 +98,25 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   /** The cash of each trade by transaction id and account, or null until it is read. */
   private Map<String, BigDecimal> tradeAmounts;
 
-  public BanktivityCliServiceImpl() {
+  @Autowired
+  public BanktivityCliServiceImpl(WriteGuard guard) {
     this.runner = BanktivityCliServiceImpl::runProcess;
     this.environmentVault = System.getenv("BANKTIVITY_FILE_PATH");
     this.library = DEFAULT_VAULTS;
+    this.guard = guard;
     this.cliPath = defaultCliPath();
   }
 
   BanktivityCliServiceImpl(CommandRunner runner, String environmentVault, Path library) {
+    this(runner, environmentVault, library, new WriteGuard());
+  }
+
+  BanktivityCliServiceImpl(
+      CommandRunner runner, String environmentVault, Path library, WriteGuard guard) {
     this.runner = runner;
     this.environmentVault = environmentVault;
     this.library = library;
+    this.guard = guard;
     this.cliPath = DEFAULT_CLI_NAME;
   }
 
@@ -552,7 +563,9 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     command.add("--format");
     command.add("compact");
     try {
-      return objectMapper.readTree(runner.run(command));
+      String output =
+          isWrite(command) ? guard.write(() -> runner.run(command)) : runner.run(command);
+      return objectMapper.readTree(output);
     } catch (IOException e) {
       throw new BanktivityException(
           "banktivity-cli failed (" + shown(command, arguments) + "): " + e.getMessage(), e);
@@ -574,8 +587,20 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     return local.canExecute() ? local.getAbsolutePath() : DEFAULT_CLI_NAME;
   }
 
+  /**
+   * A terminal's Ctrl-C goes to the CLI too, which could then die after writing and before saying
+   * what it wrote. The shell ignores the signals, which stays so in the program it becomes.
+   */
+  private static List<String> ignoringSignals(List<String> command) {
+    List<String> shell =
+        new ArrayList<>(List.of("/bin/sh", "-c", "trap \"\" INT HUP; exec \"$@\"", "sh"));
+    shell.addAll(command);
+    return shell;
+  }
+
   static String runProcess(List<String> command) throws IOException {
-    ProcessBuilder builder = new ProcessBuilder(command);
+    ProcessBuilder builder =
+        new ProcessBuilder(isWrite(command) ? ignoringSignals(command) : command);
     if (isWrite(command)) builder.environment().remove("BANKTIVITY_STORE_READ_ONLY");
     else builder.environment().put("BANKTIVITY_STORE_READ_ONLY", "1");
     File stderrFile = File.createTempFile("banktivity-cli", ".err");
