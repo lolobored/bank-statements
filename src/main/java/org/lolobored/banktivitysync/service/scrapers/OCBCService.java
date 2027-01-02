@@ -1,3 +1,5 @@
 package org.lolobored.banktivitysync.service.scrapers;
 
-public interface OCBCService extends BankGenericService {}
+import org.lolobored.banktivitysync.service.sites.SiteService;
+
+public interface OCBCService extends SiteService {}

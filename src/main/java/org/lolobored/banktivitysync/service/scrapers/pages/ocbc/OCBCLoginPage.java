@@ -22,6 +22,8 @@ public class OCBCLoginPage {
   private static final Duration ANIMATION_PAUSE = Duration.ofSeconds(2);
   // Extra delay before submitting to let any pre-login checks complete
   private static final Duration PRE_SUBMIT_PAUSE = Duration.ofSeconds(2);
+  // the login waits for a push notification to be approved on the phone
+  private static final Duration APPROVAL_WAIT = Duration.ofSeconds(300);
 
   private final WebDriver driver;
   private final WebDriverWait wait;
@@ -69,5 +71,9 @@ public class OCBCLoginPage {
         PRE_SUBMIT_PAUSE.toMillis(),
         System.currentTimeMillis() - t0);
     driver.findElement(LOGIN_BUTTON).click();
+
+    logger.info("OCBC: approve the login on your phone");
+    new WebDriverWait(driver, APPROVAL_WAIT)
+        .until(ExpectedConditions.urlContains("/cfo/dashboard"));
   }
 }

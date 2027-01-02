@@ -1,6 +1,7 @@
 package org.lolobored.banktivitysync.service.investment;
 
 import org.lolobored.banktivitysync.model.config.Account;
+import org.lolobored.banktivitysync.service.sites.Wanted;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.support.ui.WebDriverWait;
 
@@ -13,6 +14,6 @@ public interface InvestmentService {
   /**
    * @param account an {@link Account#INVESTMENT} account
    */
-  InvestmentDownload download(WebDriver driver, WebDriverWait wait, Account account)
+  InvestmentReading read(WebDriver driver, WebDriverWait wait, Account account, Wanted wanted)
       throws Exception;
 }

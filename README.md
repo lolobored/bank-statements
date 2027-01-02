@@ -23,6 +23,7 @@ This became a necessity when Banktivity and its provider (Yodlee) decided to **n
 
 | Site | Login | What is read |
 |------|-------|--------------|
+| [OCBC](https://www.ocbc.com) | the one of its accounts, push approval | The prices of the funds you hold, from the Wealth Portfolio |
 | [Yahoo Finance](https://finance.yahoo.com) | none | The price of each ticker |
 | [Great Eastern](https://www.greateasternlife.com) | username, password, SMS code | The fund prices of your policies |
 | [Royal London](https://www.royallondon.com) | username, password, SMS code | The fund prices of your policies, in pounds |
@@ -80,8 +81,6 @@ The application is driven by one JSON file, `banktivity-sync.json`, with one ent
 
 The sites are `metro`, `amex`, `credit mutuel`, `comm bank`, `westpac`, `uob`, `ocbc`, `revolut`, `great eastern`, `royal london` and `yahoo`.
 
-**Not available yet:** the prices of OCBC funds. An OCBC investment account without a `banktivityAccount` is configured and checked, but nothing is read from it.
-
 ### The rules to remember
 
 - The file is organised by site, and a site is logged in to once.
@@ -120,7 +119,9 @@ An account can have both.
 
 ### Investment accounts
 
-Importing transactions: OCBC only, for its Wealth Portfolio. The account's `id` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. It is read after the other accounts, in the same login; if that fails, they are still imported. OCBC shows about 180 days of transactions.
+Importing transactions: OCBC only, for its Wealth Portfolio. The account's `id` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. OCBC shows about 180 days of transactions.
+
+One OCBC login gives everything: the debit and credit accounts, then each Wealth Portfolio, whose fund prices are the *Last price* of its Holdings tab and are read before its transactions. A part that fails doesn't stop the others: what was read is kept, and the failure is listed at the end of the scraping. OCBC fails as a whole only when nothing could be read. Without a `banktivityAccount`, only the prices are read.
 
 ```json
 {
@@ -154,6 +155,7 @@ After each run, the cash and the units of each fund are compared with OCBC's Hol
 Prices go into the price history of a Banktivity security, dated the day of the run.
 
 - **`yahoo`** needs no login. `funds` gives Banktivity's symbol by ticker. Each ticker's public page is read, always in headless Chrome.
+- **`ocbc`**: the funds of an `investment` account, priced as its Holdings tab shows them. A fund you have sold is reported as not on the page: remove it from `funds`.
 - **`great eastern`** and **`royal london`**: each account is a policy, with `"type": "investment"`, the policy number as `id`, and `funds`. Royal London shows prices in pence: they are written in pounds.
 
 A price is written in the currency of the Banktivity security: choose the symbol of a security in the currency the site shows.
@@ -337,6 +339,8 @@ The dry run writes two reports to `~/Downloads`: `import-plan.md` (see [Payees, 
 ### Browser selection
 
 Chrome and Firefox run headless (no visible window). Safari runs in a visible window and is useful as a fallback when a bank's login flow doesn't behave correctly in headless mode. Pass `--headed` to show the Chrome/Firefox windows (useful for debugging).
+
+After sending the login, OCBC waits up to 5 minutes for you to approve it on your phone, whatever `waitTime` is.
 
 **OCBC** is bot-protected (Akamai) and answers the `HeadlessChrome` user-agent and automated browsers with an "Access Denied" page. With Chrome, OCBC still runs headless but with the automation markers hidden (`navigator.webdriver`, the "controlled by automated test software" switch) and a regular Chrome user-agent built from the installed Chrome's major version (read via `Google Chrome --version`). If that version can't be read, or with Firefox, OCBC falls back to a visible window. If OCBC starts blocking the headless browser again, `--headed` brings back the visible-window behaviour.
 
@@ -596,7 +600,7 @@ The service impls (`service/scrapers/impl/`) are thin orchestrators (~30-55 line
 
 The price sites are in `service/sites/prices/`, with their page objects in `pages/`. What they read is matched to the configured funds by `FundMatcher`, and written by `PriceSyncService` (`service/prices/`).
 
-Investment accounts have a service of their own, `InvestmentService` in `service/investment/`, with one implementation per bank that has them: `OCBCInvestmentServiceImpl` for now. The bank's scraper calls it once logged in. What comes after is the same for every bank: `InvestmentPlanner` for the import plan, and `HoldingsComparison`.
+Investment accounts have a service of their own, `InvestmentService` in `service/investment/`, with one implementation per bank that has them: `OCBCInvestmentServiceImpl` for now. The bank's scraper calls it once logged in, and gets the fund prices and the transactions back. What comes after is the same for every bank: `InvestmentPlanner` for the import plan, and `HoldingsComparison`.
 
 ## Account detection
 

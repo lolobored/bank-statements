@@ -9,8 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.IdentityHashMap;
 import java.util.function.Supplier;
@@ -63,8 +61,7 @@ import org.lolobored.banktivitysync.service.sites.prices.GreatEasternService;
 import org.lolobored.banktivitysync.service.sites.prices.RoyalLondonService;
 import org.lolobored.banktivitysync.service.sites.prices.YahooService;
 import org.lolobored.banktivitysync.utils.ChromeUserAgent;
-import org.openqa.selenium.OutputType;
-import org.openqa.selenium.TakesScreenshot;
+import org.lolobored.banktivitysync.utils.Screenshots;
 import org.openqa.selenium.WebDriver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -165,10 +162,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       }
     }
 
-    File screenshotsDirectory =
-        args.containsOption("screenshots")
-            ? new File(args.getOptionValues("screenshots").get(0))
-            : new File(System.getProperty("user.home"), "Downloads");
+    File screenshotsDirectory = Screenshots.directory(args);
     String jsonFilePath = args.getOptionValues("json").get(0);
     logger.info("JSON file [" + new File(jsonFilePath).getAbsolutePath() + "]");
     if (!new File(jsonFilePath).exists()) {
@@ -678,7 +672,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     } catch (Exception e) {
       // when interrupted, the failure is only the browser being closed
       if (!openBrowsers.isClosing()) {
-        saveErrorScreenshot(driver, site.getName(), screenshotsDirectory);
+        Screenshots.save(driver, site.getName(), screenshotsDirectory);
       }
       throw e;
     } finally {
@@ -744,17 +738,5 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         rulesReportService.build(accounts, since).toMarkdown(),
         Charset.defaultCharset());
     logger.info("Rules report written to [{}]", reportFile.getAbsolutePath());
-  }
-
-  private void saveErrorScreenshot(WebDriver driver, String bankName, File screenshotsDir) {
-    try {
-      File screenshot = ((TakesScreenshot) driver).getScreenshotAs(OutputType.FILE);
-      String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
-      File dest = new File(screenshotsDir, "error-" + bankName + "-" + timestamp + ".png");
-      FileUtils.copyFile(screenshot, dest);
-      logger.error("Screenshot for [{}] saved to: {}", bankName, dest.getAbsolutePath());
-    } catch (Exception e) {
-      logger.warn("Could not take error screenshot for [{}]: {}", bankName, e.getMessage());
-    }
   }
 }

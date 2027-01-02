@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.lolobored.banktivitysync.service.investment.ocbc.WealthSource;
 import org.openqa.selenium.By;
 import org.openqa.selenium.ElementClickInterceptedException;
 import org.openqa.selenium.JavascriptExecutor;
@@ -23,7 +24,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** The Holdings and Transactions tabs of OCBC's Wealth Portfolio. Only reads. */
-public class OCBCWealthPage {
+public class OCBCWealthPage implements WealthSource {
 
   private static final Logger logger = LoggerFactory.getLogger(OCBCWealthPage.class);
 
@@ -98,6 +99,7 @@ public class OCBCWealthPage {
   }
 
   /** Returns name, label and figure triples from the Holdings tab, which opens first. */
+  @Override
   public List<List<String>> readHoldings() {
     wait.until(ExpectedConditions.visibilityOfElementLocated(HOLDINGS));
     return run(READ_HOLDINGS);
@@ -107,6 +109,7 @@ public class OCBCWealthPage {
    * Returns the texts of every row since this date, or since OCBC's oldest one (about 180 days
    * ago): trade date, title, detail, reference, units, price and amount.
    */
+  @Override
   public List<List<String>> readTransactions(LocalDate since)
       throws IOException, InterruptedException {
     try {

@@ -11,6 +11,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry;
+import org.lolobored.banktivitysync.service.investment.InvestmentReading;
+import org.lolobored.banktivitysync.service.prices.FundPrice;
+import org.lolobored.banktivitysync.service.sites.Wanted;
 
 /** Texts laid out as OCBC shows them. Every reference, fund and figure is invented. */
 class OCBCInvestmentServiceImplTest {
@@ -20,7 +23,126 @@ class OCBCInvestmentServiceImplTest {
           List.of("Current Account SGD 11-1111-111111111", "Last FX", "1.0000"),
           List.of("Current Account SGD 11-1111-111111111", "Market value (SGD)", "1,012.30"),
           List.of("EXAMPLE Inc SGD-H-DIS", "Quantity", "1,200.505"),
-          List.of("EXAMPLE Inc SGD-H-DIS", "Market value (SGD)", "9,999.00"));
+          List.of("EXAMPLE Inc SGD-H-DIS", "Market value (SGD)", "9,999.00"),
+          List.of("EXAMPLE Inc SGD-H-DIS", "Last price (SGD)", "10.1234"));
+
+  private static final LocalDate TODAY = LocalDate.of(2026, 10, 20);
+  private static final FundPrice PRICE =
+      new FundPrice("EXMPL", "Example Inc SGD-H-DIS", new BigDecimal("10.1234"), TODAY);
+
+  /** The Wealth Portfolio, which notes how far back its transactions were asked for. */
+  private static final class Page implements WealthSource {
+    Exception failure;
+    LocalDate since;
+
+    @Override
+    public List<List<String>> readHoldings() {
+      return HOLDINGS;
+    }
+
+    @Override
+    public List<List<String>> readTransactions(LocalDate since) throws Exception {
+      this.since = since;
+      if (failure != null) throw failure;
+      return List.of(row("2-Oct-26", "Dividends", "1-EXAMPLE Inc SGD-H-DIS", "REF1", "1.00 SGD"));
+    }
+  }
+
+  private final Page page = new Page();
+
+  @Test
+  void pricesComeFromTheHoldings() throws Exception {
+    InvestmentReading reading = read(importing(), new Wanted(true, true));
+
+    assertThat(reading.prices()).containsExactly(PRICE);
+    assertThat(reading.problems()).isEmpty();
+    assertThat(reading.download().entries()).hasSize(1);
+    assertThat(page.since).isEqualTo(LocalDate.of(2026, 9, 1));
+  }
+
+  @Test
+  void aRecentStartStillAsksForAMonthOfTransactions() throws Exception {
+    Account account = importing();
+    account.setImportFrom("2026-10-19");
+
+    read(account, new Wanted(true, true));
+
+    assertThat(page.since).isEqualTo(TODAY.minusDays(35));
+  }
+
+  @Test
+  void aFailureInTheTransactionsKeepsThePrices() throws Exception {
+    page.failure = new IOException("x");
+
+    InvestmentReading reading = read(importing(), new Wanted(true, true));
+
+    assertThat(reading.prices()).containsExactly(PRICE);
+    assertThat(reading.download()).isNull();
+    assertThat(reading.problems()).singleElement().asString().contains("x", "ocbc funds");
+  }
+
+  @Test
+  void anInterruptionWhileReadingTheTransactionsIsNotAProblem() {
+    page.failure = new InterruptedException();
+
+    assertThatThrownBy(() -> read(importing(), new Wanted(true, true)))
+        .isInstanceOf(InterruptedException.class);
+  }
+
+  @Test
+  void aFailureOfAnInterruptedThreadIsNotAProblem() {
+    page.failure = new IllegalStateException("sleep interrupted");
+    Thread.currentThread().interrupt();
+    try {
+      assertThatThrownBy(() -> read(importing(), new Wanted(true, true))).isSameAs(page.failure);
+    } finally {
+      assertThat(Thread.interrupted()).isTrue();
+    }
+  }
+
+  @Test
+  void withoutABanktivityAccountTheTransactionsAreNotOpened() throws Exception {
+    InvestmentReading reading = read(account(), new Wanted(true, true));
+
+    assertThat(page.since).isNull();
+    assertThat(reading.prices()).containsExactly(PRICE);
+    assertThat(reading.download()).isNull();
+    assertThat(reading.problems()).isEmpty();
+  }
+
+  @Test
+  void transactionsAreNotOpenedWhenNotWanted() throws Exception {
+    InvestmentReading reading = read(importing(), new Wanted(false, true));
+
+    assertThat(page.since).isNull();
+    assertThat(reading.prices()).containsExactly(PRICE);
+    assertThat(reading.download()).isNull();
+    assertThat(reading.problems()).isEmpty();
+  }
+
+  @Test
+  void aFundNoLongerHeldIsAProblemForThatFundOnly() throws Exception {
+    Account account = importing();
+    account.setFunds(Map.of("Example Inc SGD-H-DIS", "EXMPL", "Example Sold Fund", "SOLD"));
+
+    InvestmentReading reading = read(account, new Wanted(true, true));
+
+    assertThat(reading.prices()).containsExactly(PRICE);
+    assertThat(reading.problems()).singleElement().asString().contains("[Example Sold Fund]");
+    assertThat(reading.download()).isNotNull();
+  }
+
+  @Test
+  void pricesAreLeftOutWhenNotWanted() throws Exception {
+    Account account = importing();
+    account.setFunds(Map.of("Example Inc SGD-H-DIS", "EXMPL", "Example Sold Fund", "SOLD"));
+
+    InvestmentReading reading = read(account, new Wanted(true, false));
+
+    assertThat(reading.prices()).isEmpty();
+    assertThat(reading.problems()).isEmpty();
+    assertThat(reading.download()).isNotNull();
+  }
 
   @Test
   void readsTheTablesTexts() throws Exception {
@@ -108,6 +230,17 @@ class OCBCInvestmentServiceImplTest {
       List<String>... rows) throws IOException {
     return OCBCInvestmentServiceImpl.toDownload(
         HOLDINGS, List.of(rows), account(), LocalDate.of(2026, 9, 1), "SGD");
+  }
+
+  private InvestmentReading read(Account account, Wanted wanted) throws Exception {
+    return OCBCInvestmentServiceImpl.read(page, account, wanted, TODAY);
+  }
+
+  private static Account importing() {
+    Account account = account();
+    account.setBanktivityAccount("ocbc funds");
+    account.setImportFrom("2026-09-01");
+    return account;
   }
 
   private static List<String> row(
