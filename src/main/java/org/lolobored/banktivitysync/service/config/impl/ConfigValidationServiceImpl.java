@@ -43,8 +43,6 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
   private static class Found {
     final List<String> problems = new ArrayList<>();
     final Set<String> ids = new HashSet<>();
-    // OCBC's ids as they are compared with the names on its website
-    final Set<String> ocbcNames = new HashSet<>();
     final List<WantedAccount> accounts = new ArrayList<>();
     final List<WantedSymbol> symbols = new ArrayList<>();
   }
@@ -63,6 +61,8 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
   }
 
   private static void checkSite(Site site, Found found) {
+    // this site's ids as they are compared with what its website shows
+    Set<String> cleanedIds = new HashSet<>();
     String where = "Site [" + site.getName() + "]";
     Optional<KnownSite> known = KnownSite.find(site.getName());
     if (known.isEmpty()) {
@@ -101,10 +101,11 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
     if (!site.getFunds().isEmpty()) {
       found.problems.add(where + ": \"funds\" belongs in an account, except for yahoo.");
     }
-    site.getAccounts().forEach(account -> checkAccount(kind, account, where, found));
+    site.getAccounts().forEach(account -> checkAccount(kind, account, where, cleanedIds, found));
   }
 
-  private static void checkAccount(KnownSite site, Account account, String siteWhere, Found found) {
+  private static void checkAccount(
+      KnownSite site, Account account, String siteWhere, Set<String> cleanedIds, Found found) {
     List<String> problems = found.problems;
     if (isBlank(account.getId())) {
       problems.add(siteWhere + ": an account has no \"id\".");
@@ -114,9 +115,8 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
 
     // statements are matched to their settings by id alone, whichever site they come from
     boolean listedTwice = !found.ids.add(account.getId());
-    if (site == KnownSite.OCBC) {
-      listedTwice |= !found.ocbcNames.add(AccountUtils.getCleanedAccount(account.getId()));
-    }
+    // and a website is searched for an account whatever its spaces, hyphens and case
+    listedTwice |= !cleanedIds.add(AccountUtils.getCleanedAccount(account.getId()));
     if (listedTwice) {
       problems.add(where + ": listed twice (same \"id\").");
     }
@@ -161,6 +161,12 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
       return;
     }
 
+    if (!Account.INVESTMENT.equals(type) || !account.importsTransactions()) {
+      // either would do nothing, and may mean that "banktivityAccount" was forgotten
+      checkUnused(account.getImportFrom(), "importFrom", where, problems);
+      checkUnused(account.getLoanAccount(), "loanAccount", where, problems);
+    }
+
     checkFunds(account.getFunds(), where, found);
     if (Account.INVESTMENT.equals(type)) {
       if (account.getFunds().isEmpty()) {
@@ -186,6 +192,16 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
     if (account.importsTransactions()) {
       found.accounts.add(
           new WantedAccount(account.getBanktivityAccount(), where, "banktivityAccount"));
+    }
+  }
+
+  private static void checkUnused(String value, String field, String where, List<String> problems) {
+    if (value != null) {
+      problems.add(
+          where
+              + ": \""
+              + field
+              + "\" only applies to an investment account with a \"banktivityAccount\".");
     }
   }
 

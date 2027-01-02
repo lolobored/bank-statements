@@ -1,6 +1,7 @@
 package org.lolobored.banktivitysync.service.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.assertj.core.api.Assertions.entry;
 
@@ -157,6 +158,61 @@ class ConfigReaderTest {
         .anyMatch(p -> p.contains("[amex]") && p.contains("\"accounts\""));
   }
 
+  /** Problems are logged, so they never quote what the file says. */
+  @Test
+  void aPasswordIsNeverQuoted() {
+    for (String password :
+        List.of(
+            "hunter2",
+            "\"hunter2\\q\"",
+            "\"ab\"hunter2\"",
+            "[\"hunter2\"]",
+            "{\"hunter2\": \"hunter2\"}")) {
+      ConfigException e =
+          catchThrowableOfType(
+              ConfigException.class,
+              () -> ConfigReader.read("{\"uob\": {\"password\": " + password + "}}"));
+
+      assertThat(e.problems()).as(password).isNotEmpty();
+      assertThat(e.getMessage()).as(password).doesNotContain("hunter2").doesNotContain("'q'");
+      assertThat(String.join(" ", e.problems())).as(password).doesNotContain("hunter2");
+      assertThat(e.getCause()).isNull();
+    }
+  }
+
+  @Test
+  void aValueOfTheWrongTypeIsReportedWithoutIt() {
+    assertThat(problems("{\"uob\": {\"password\": [\"x\"]}}"))
+        .containsExactly("Site [uob]: \"password\" has the wrong type.");
+  }
+
+  /** None of these may be rounded, emptied or turned into the default. */
+  @Test
+  void numbersMustBeNumbers() {
+    for (String value : List.of("\"\"", "\" \"", "\"5\"", "true", "[]")) {
+      for (String field : List.of("waitTime", "dateTolerance", "descriptionSimilarity")) {
+        assertNumberRefused(field, value);
+      }
+    }
+    for (String field : List.of("waitTime", "dateTolerance")) {
+      assertNumberRefused(field, "0.9");
+      assertNumberRefused(field, "99999999999");
+    }
+  }
+
+  private static void assertNumberRefused(String field, String value) {
+    String json =
+        field.equals("waitTime")
+            ? "{\"uob\": {\"waitTime\": " + value + "}}"
+            : "{\"uob\": {\"accounts\": [{\"id\": \"1\", \"" + field + "\": " + value + "}]}}";
+
+    assertThatThrownBy(() -> ConfigReader.read(json))
+        .as(json)
+        .isInstanceOf(ConfigException.class)
+        .hasMessageContaining("[uob]")
+        .hasMessageContaining("\"" + field + "\"");
+  }
+
   @Test
   void aRepeatedKeyIsAnError() {
     assertThat(problems("{\"uob\": {}, \"uob\": {}}")).singleElement().asString().contains("uob");
@@ -167,8 +223,11 @@ class ConfigReaderTest {
   }
 
   @Test
-  void aSyntaxErrorGivesItsLine() {
-    assertThat(problems("{\n\"uob\": {,}\n}")).singleElement().asString().contains("line 2");
+  void aSyntaxErrorGivesItsLineAndColumn() {
+    assertThat(problems("{\n\"uob\": {,}\n}"))
+        .singleElement()
+        .asString()
+        .contains("line 2, column ");
   }
 
   @Test

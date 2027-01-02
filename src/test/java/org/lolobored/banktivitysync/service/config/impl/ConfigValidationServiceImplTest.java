@@ -278,6 +278,58 @@ class ConfigValidationServiceImplTest {
   }
 
   @Test
+  void importSettingsNeedAnImportedInvestmentAccount() throws Exception {
+    String forgotten = INVESTMENT.replace("\"banktivityAccount\": \"ocbc funds\",", "");
+
+    assertThat(problems(site("ocbc", forgotten)))
+        .hasSize(2)
+        .anyMatch(p ->
+            p.contains(
+                "\"importFrom\" only applies to an investment account with a"
+                    + " \"banktivityAccount\""))
+        .anyMatch(p ->
+            p.contains(
+                "\"loanAccount\" only applies to an investment account with a"
+                    + " \"banktivityAccount\""));
+  }
+
+  @Test
+  void importSettingsOnAnotherAccount() throws Exception {
+    String account =
+        """
+        {"id": "1", "banktivityAccount": "uob-checking", "importFrom": "2027-01-01",
+         "loanAccount": "ocbc loan"}\
+        """;
+
+    assertThat(problems(site("uob", account)))
+        .hasSize(2)
+        .allMatch(p -> p.contains("only applies to an investment account"));
+  }
+
+  @Test
+  void idsThatOnlyDifferBySpacesHyphensOrCaseAtOneSite() throws Exception {
+    for (String other : List.of("ab12", "AB 12", "AB12")) {
+      assertThat(problems(site("uob", account("AB-12") + "," + account(other))))
+          .as(other)
+          .singleElement()
+          .asString()
+          .contains("listed twice");
+    }
+  }
+
+  @Test
+  void idsOfTwoSitesAreComparedExactly() throws Exception {
+    String json =
+        "{\"uob\": {\"bitwarden\": \"x\", \"accounts\": ["
+            + account("AB-12")
+            + "]}, \"metro\": {\"bitwarden\": \"x\", \"accounts\": ["
+            + account("ab12")
+            + "]}}";
+
+    assertThat(problems(json)).isEmpty();
+  }
+
+  @Test
   void anUnknownSymbolInAnAccount() throws Exception {
     assertThat(problems(site("ocbc", INVESTMENT.replace("EXMPL", "nope"))))
         .singleElement()

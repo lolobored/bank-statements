@@ -76,7 +76,7 @@ The sites are `metro`, `amex`, `credit mutuel`, `comm bank`, `westpac`, `uob`, `
 ### The rules to remember
 
 - The file is organised by site, and a site is logged in to once.
-- `id` is what the site itself calls the account: its number, or for OCBC its name on the dashboard. OCBC names are compared without spaces, hyphens and case.
+- `id` is what the site itself calls the account: its number, or for OCBC its name on the dashboard. Spaces, hyphens and case don't count, so two accounts of a site can't differ only by these.
 - **`banktivityAccount` means: import this account's transactions.**
 - **`funds` means: write these funds' prices.** It gives Banktivity's symbol for each fund name.
 
@@ -182,10 +182,11 @@ Then:
 
 - an unknown site, a site with a login but no `bitwarden` (or `username` and `password`), or a site with nothing to do
 - `funds` at the wrong level, `accounts` in `yahoo`, or `revolut` without `statementsDirectory`
-- an account without `id`, an OCBC account without `type`, or the same account listed twice
+- an account without `id`, an OCBC account without `type`, or the same account listed twice (within a site, spaces, hyphens and case are ignored)
 - a `type` other than `debit`/`credit`/`investment`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
 - an account with neither `banktivityAccount` nor `funds`, `funds` on an account that isn't `investment`, or an `investment` account without `funds`
 - an `investment` account at a site other than `ocbc`, `great eastern` and `royal london`
+- `importFrom` or `loanAccount` on an account that isn't an `investment` account with a `banktivityAccount`
 - an `investment` account with a `banktivityAccount` outside OCBC, or without `loanAccount` or a valid `importFrom`
 - a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names)
 - a symbol that doesn't exist in Banktivity, whatever its case (the error lists Banktivity's symbols)
@@ -543,7 +544,7 @@ Investment accounts have a service of their own, `InvestmentService` in `service
 
 ## Account detection
 
-Account numbers and types are detected automatically during scraping. The `accounts` section in the JSON is needed to know which Banktivity account each one goes to (and for OCBC where the account name and type are needed to navigate the website).
+Account numbers and types are detected automatically during scraping. The `accounts` section in the JSON is needed to know which Banktivity account each one goes to (for OCBC, `id` and `type` are also needed to navigate the website).
 
 | Bank | Account ID source | Account type |
 |------|-------------------|--------------|
