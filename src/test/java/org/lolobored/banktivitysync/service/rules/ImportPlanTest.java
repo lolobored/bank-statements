@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.service.prices.PriceChange;
 
 class ImportPlanTest {
 
@@ -104,5 +105,36 @@ class ImportPlanTest {
 
     assertThat(plan.toMarkdown())
         .contains("| 2026-12-28 | 80.00 | uob-checking | bank text | jane doe | 10 or 11 |");
+  }
+
+  @Test
+  void listsThePricesWithTheOnesBanktivityHas() {
+    ImportPlan plan = new ImportPlan();
+    LocalDate day = LocalDate.of(2027, 1, 1);
+    plan.prices(
+        List.of(
+            new PriceChange("exmpl", day, new BigDecimal("1.50"), new BigDecimal("1.52"), false),
+            // as Banktivity stores 61.63
+            new PriceChange(
+                "glex", day, new BigDecimal("61.629999999999995"), new BigDecimal("61.63"), true),
+            new PriceChange("newf", day, null, new BigDecimal("2.10"), false)));
+
+    String md = plan.toMarkdown();
+
+    assertThat(md).contains("## Prices", "| Security | Date | In Banktivity | New price |");
+    assertThat(md).contains("| exmpl | 2027-01-01 | 1.50 | 1.52 |");
+    assertThat(md).contains("| glex | 2027-01-01 | 61.63 | unchanged |");
+    assertThat(md).contains("| newf | 2027-01-01 | - | 2.10 |");
+    // no transactions were wanted, or there are none
+    assertThat(md).doesNotContain("Would create");
+  }
+
+  @Test
+  void hasNoPricesSectionWithoutPrices() {
+    ImportPlan plan = new ImportPlan();
+    plan.account("uob current", "SGD");
+    plan.prices(List.of());
+
+    assertThat(plan.toMarkdown()).doesNotContain("## Prices").contains("Would create");
   }
 }

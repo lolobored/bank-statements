@@ -1,9 +1,11 @@
 package org.lolobored.banktivitysync.service.prices;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -250,7 +252,8 @@ class PriceSyncServiceTest {
         service("").sync(List.of(price("rdfl", "0.933"), price("d05.si", "62.17")));
 
     assertThat(runner.symbols).containsExactly("rdfl", "d05.si");
-    assertThat(summary).isEqualTo(new SyncSummary(1, 0, 0, 1));
+    assertThat(summary.imported()).isEqualTo(1);
+    assertThat(summary.pending()).isEqualTo(1);
     assertThat(pending.load())
         .containsExactly(new PendingPrice("rdfl", DAY, new BigDecimal("0.933")));
   }
@@ -362,7 +365,8 @@ class PriceSyncServiceTest {
     SyncSummary summary = service.sync(prices);
 
     assertThat(runner.symbols).containsExactly("d05.si");
-    assertThat(summary).isEqualTo(new SyncSummary(1, 0, 0, 0));
+    assertThat(summary.imported()).isEqualTo(1);
+    assertThat(summary.pending()).isZero();
     assertThat(pending.load()).isEmpty();
     assertThat(output).containsOnlyOnce("Two different prices for [rdfl] on 2026-12-30");
     assertThat(output).contains("0.933", "0.940");
@@ -374,5 +378,106 @@ class PriceSyncServiceTest {
 
     assertThat(runner.imports).containsExactly("2026-12-30=0.933");
     assertThat(output).doesNotContain("Two different prices");
+  }
+
+  @Test
+  void anOlderPendingPriceStaysPendingDuringAConflict() {
+    PriceSyncService service = service("");
+    PendingPrice older = new PendingPrice("rdfl", DAY, new BigDecimal("0.900"));
+    PendingPrice dayBefore = new PendingPrice("rdfl", DAY.minusDays(1), new BigDecimal("0.924"));
+    pending.save(List.of(dayBefore, older));
+    List<FundPrice> prices = List.of(price("RDFL", "0.933"), price("RDFL", "0.940"));
+
+    service.keep(prices);
+    SyncSummary summary = service.sync(prices);
+
+    assertThat(runner.imports).containsExactly("2026-12-29=0.924");
+    assertThat(pending.load()).containsExactly(older);
+    assertThat(summary.pending()).isEqualTo(1);
+  }
+
+  @Test
+  void conflictsAndRefusedPricesAreProblemsOfTheSummary() {
+    runner.answers.add(new BanktivityException("exit code 1: Security not found: d05.si"));
+    List<FundPrice> prices =
+        List.of(price("rdfl", "0.933"), price("rdfl", "0.940"), price("d05.si", "62.17"));
+
+    SyncSummary summary = service("").sync(prices);
+
+    assertThat(summary.problems())
+        .containsExactly(
+            "Two different prices for [rdfl] on 2026-12-30: 0.933 and 0.940 — neither is written",
+            "Could not import prices for [d05.si]: exit code 1: Security not found: d05.si");
+    assertThat(PriceSyncService.conflictProblems(prices))
+        .containsExactly(summary.problems().get(0));
+  }
+
+  // --- preview ---
+
+  /** A preview never writes. */
+  private void failOnAnyWrite() {
+    doAnswer(i -> fail("The preview called the writer: " + i.getMethod().getName()))
+        .when(writer)
+        .importPrices(any(), any());
+  }
+
+  @Test
+  void previewComparesNewAndPendingPricesWithBanktivity() throws Exception {
+    failOnAnyWrite();
+    runner.stored("rdfl", DAY.minusDays(4), "0.920");
+    runner.stored("d05.si", DAY.minusDays(1), "62.17");
+    PriceSyncService service = service("");
+    pending.save(List.of(new PendingPrice("rdfl", DAY.minusDays(1), new BigDecimal("0.924"))));
+    String before = Files.readString(pending.file());
+
+    List<PriceChange> changes =
+        service.preview(
+            List.of(price("rdfl", "0.933"), price("d05.si", "62.17"), price("glex", "1.5")));
+
+    assertThat(changes)
+        .containsExactly(
+            change("rdfl", DAY.minusDays(1), "0.920", "0.924", false),
+            change("rdfl", DAY, "0.920", "0.933", false),
+            change("d05.si", DAY, "62.17", "62.17", true),
+            change("glex", DAY, null, "1.5", false));
+    assertThat(pending.file()).hasContent(before);
+    verifyNoInteractions(writer);
+  }
+
+  @Test
+  void previewLeavesOutTheDaysWithAConflict() {
+    PriceSyncService service = service("");
+    pending.save(List.of(new PendingPrice("rdfl", DAY, new BigDecimal("0.900"))));
+
+    assertThat(service.preview(List.of(price("rdfl", "0.933"), price("rdfl", "0.940")))).isEmpty();
+  }
+
+  @Test
+  void previewOfAPriceThatCannotBeComparedIsAChange() {
+    runner.readFailure = new BanktivityException("exit code 1: cannot read");
+
+    assertThat(service("").preview(List.of(price("rdfl", "0.933"))))
+        .containsExactly(change("rdfl", DAY, null, "0.933", false));
+  }
+
+  @Test
+  void previewLeavesAnUnreadablePendingFileWhereItIs() throws Exception {
+    PriceSyncService service = service("");
+    Files.writeString(pending.file(), "{not json");
+
+    assertThat(service.preview(List.of(price("rdfl", "0.933")))).hasSize(1);
+
+    assertThat(pending.file()).hasContent("{not json");
+    assertThat(dir.toFile().list()).containsExactly("pending-prices.json");
+  }
+
+  private static PriceChange change(
+      String symbol, LocalDate date, String before, String price, boolean unchanged) {
+    return new PriceChange(
+        symbol,
+        date,
+        before == null ? null : new BigDecimal(before),
+        new BigDecimal(price),
+        unchanged);
   }
 }

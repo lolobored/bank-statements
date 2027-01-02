@@ -1,5 +1,7 @@
 package org.lolobored.banktivitysync.service.rules;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -13,10 +15,11 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
+import org.lolobored.banktivitysync.service.prices.PriceChange;
 
 /**
  * The transactions to create in Banktivity, with the payee and category chosen for each and whether
- * it would be tagged for review. Nothing is written.
+ * it would be tagged for review. In a dry run, also the prices. Nothing is written.
  */
 public class ImportPlan {
 
@@ -44,6 +47,10 @@ public class ImportPlan {
   public record Ready(
       String account, Transaction transaction, NewTransaction toCreate, String category) {}
 
+  /** Banktivity stores a price as a binary float, where 61.63 can be 61.62999…95. */
+  private static final MathContext STORED_PRICE = new MathContext(10);
+
+  private final List<PriceChange> prices = new ArrayList<>();
   private final List<Ready> ready = new ArrayList<>();
   private final Map<String, List<String>> notes = new LinkedHashMap<>();
   private final List<Scheduled> scheduled = new ArrayList<>();
@@ -126,6 +133,11 @@ public class ImportPlan {
     return alreadyThere;
   }
 
+  /** The prices a run would write, with the unchanged ones it would leave out. */
+  public void prices(List<PriceChange> changes) {
+    prices.addAll(changes);
+  }
+
   /** The account's currency, or null when unknown. */
   public String currency(String banktivityAccount) {
     return currencyByAccount.get(banktivityAccount);
@@ -142,8 +154,10 @@ public class ImportPlan {
         .append(
             ". What an import would create in Banktivity after duplicate detection."
                 + " **Nothing was written.**\n\n");
-    md.append(
-        "| Banktivity account | Would create | Confident | To check |\n|---|---:|---:|---:|\n");
+    if (!itemsByAccount.isEmpty() || !transfers.isEmpty() || !ready.isEmpty()) {
+      md.append(
+          "| Banktivity account | Would create | Confident | To check |\n|---|---:|---:|---:|\n");
+    }
     for (var e : itemsByAccount.entrySet()) {
       long review = e.getValue().stream().filter(i -> i.suggestion().needsReview()).count();
       md.append("| ")
@@ -174,6 +188,7 @@ public class ImportPlan {
         md.append("\n**").append(account).append(": no plan.** ").append(esc(error)).append("\n"));
 
     appendNotes(md);
+    appendPrices(md);
     appendReady(md);
     appendTransfers(md);
     appendAlreadyThere(md);
@@ -217,6 +232,31 @@ public class ImportPlan {
       md.append("\n## ").append(title).append("\n\n");
       lines.forEach(l -> md.append("- ").append(esc(l)).append("\n"));
     });
+  }
+
+  private void appendPrices(StringBuilder md) {
+    if (prices.isEmpty()) return;
+    md.append("\n## Prices\n\n");
+    md.append("Would be written to Banktivity's price history, except the unchanged ones: the");
+    md.append(" same as the price before them.\n\n");
+    md.append("| Security | Date | In Banktivity | New price |\n|---|---|---:|---:|\n");
+    for (PriceChange p : prices) {
+      md.append("| ")
+          .append(esc(p.symbol()))
+          .append(" | ")
+          .append(p.date())
+          .append(" | ")
+          .append(p.before() == null ? "-" : shown(p.before()))
+          .append(" | ")
+          .append(p.unchanged() ? "unchanged" : p.price().toPlainString())
+          .append(" |\n");
+    }
+  }
+
+  private static String shown(BigDecimal stored) {
+    return stored.precision() <= STORED_PRICE.getPrecision()
+        ? stored.toPlainString()
+        : stored.round(STORED_PRICE).stripTrailingZeros().toPlainString();
   }
 
   private void appendReady(StringBuilder md) {

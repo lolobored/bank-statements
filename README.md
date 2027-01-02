@@ -121,7 +121,7 @@ An account can have both.
 
 Importing transactions: OCBC only, for its Wealth Portfolio. The account's `id` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. OCBC shows about 180 days of transactions.
 
-One OCBC login gives everything: the debit and credit accounts, then each Wealth Portfolio, whose fund prices are read from its Holdings tab before its transactions. A part that fails doesn't stop the others: what was read is kept, and the failure is listed at the end of the scraping. OCBC fails as a whole only when nothing could be read. Without a `banktivityAccount`, only the prices are read.
+One OCBC login gives everything: the debit and credit accounts, then each Wealth Portfolio, whose fund prices are read from its Holdings tab before its transactions. A part that fails doesn't stop the others: what was read is kept, and the failure is listed in the summary at the end of the run. OCBC fails as a whole only when nothing could be read. Without a `banktivityAccount`, only the prices are read.
 
 ```json
 {
@@ -160,7 +160,7 @@ Prices go into the price history of a Banktivity security, dated the day of the 
 
 A price is written in the currency of the Banktivity security: choose the symbol of a security in the currency the site shows.
 
-**A name in `funds` is the full name the site shows**, case and spacing aside: a part of it isn't enough, as it could match a similar fund once yours is sold. A fund that isn't found is reported with the names the page does show, those containing yours first: copy the full name from there into the config. A fund shown without a price is reported too, and the others are still read. If two accounts or tickers give the same symbol two different prices, it is logged as an error and neither is written. A ticker that can't be read doesn't stop the other tickers. A fund held in two policies is written once.
+**A name in `funds` is the full name the site shows**, case and spacing aside: a part of it isn't enough, as it could match a similar fund once yours is sold. A fund that isn't found is reported with the names the page does show, those containing yours first: copy the full name from there into the config. A fund shown without a price is reported too, and the others are still read. If two accounts or tickers give the same symbol two different prices, the summary and the dry run say so and neither is written. A price still pending for that day isn't written either, and stays pending. A ticker that can't be read doesn't stop the other tickers. A fund held in two policies is written once.
 
 ### One-time passwords by SMS
 
@@ -177,14 +177,14 @@ Without `otp.sender`, without access to the database, or when no code arrives, t
 
 ### Price sync
 
-Prices are written once every site has been read, after the transactions, as creating a trade may write its own price for that day. A dry run writes no price.
+Prices are written once every site has been read, after the transactions, as creating a trade may write its own price for that day. They are written even if the import fails. A dry run writes no price: it lists them under *Prices* in `import-plan.md`, with the latest price in Banktivity, and says which are unchanged. Pending prices are included, and stay pending.
 
 - **Unchanged prices are not written.** A price equal to the security's latest one in Banktivity, on or before its date, is left out, so a day without an entry means the price was the same, or there was no run. If the latest price can't be read, the price is written anyway.
 - **The last run of the day wins.** A different price Banktivity has for the date is replaced, including one typed by hand. Other days aren't touched, except those of prices still pending from an earlier run.
-- **Banktivity must be closed.** The run stops at the start if it's open. If you open it during the run, it asks: `Banktivity is open — quit it and press Enter to sync prices, or type s to skip:`.
-- **Pending prices.** Prices that couldn't be written (skipped, Banktivity open with no terminal to answer, a `banktivity-cli` error, or Ctrl-C once the sites have been read) are kept in `pending-prices.json` next to `banktivity-sync.json`, and written on a later run that isn't a dry run. The file is deleted once empty; an unreadable one is moved to `pending-prices.json.corrupt`. They don't make the run fail.
+- **Banktivity must be closed.** A run that wants transactions stops at the start if it's open. With `--only=prices`, or if you open Banktivity during the run, it asks before writing: `Banktivity is open — quit it and press Enter to sync prices, or type s to skip:`.
+- **Pending prices.** Prices that couldn't be written (skipped, Banktivity open with no terminal to answer, a `banktivity-cli` error, or Ctrl-C once the sites have been read) are kept in `pending-prices.json` next to `banktivity-sync.json`, and written on the next run that isn't a dry run or `--only=transactions`, even if no site can be read then. The file is deleted once empty; an unreadable one is moved to `pending-prices.json.corrupt`. They don't make the run fail.
 
-The log ends with the number of prices imported, updated, unchanged and left pending. Check that Banktivity's sync carries the prices to your other devices.
+The summary gives the number of prices imported, updated, unchanged and left pending. Check that Banktivity's sync carries the prices to your other devices.
 
 ### Currency defaults
 
@@ -236,7 +236,7 @@ Then:
 - an `investment` account with a `banktivityAccount` outside OCBC, or without `loanAccount` or a valid `importFrom`
 - a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names)
 - a symbol that doesn't exist in Banktivity, whatever its case (the error lists Banktivity's symbols)
-- Banktivity that can't be read, or that is open (except for a dry run)
+- Banktivity that can't be read, or that is open (except for a dry run, or when no transactions are wanted)
 
 Disabled sites (`"enabled": false`) aren't checked, so a half-configured site can stay in the file.
 
@@ -302,7 +302,7 @@ bw login
 
 `banktivity-sync` is a wrapper script that handles everything in one command: it unlocks Bitwarden if needed, picks the right Java, and runs the jar. It is the recommended way to run the application.
 
-**Close Banktivity before each run.** New transactions are created directly in it: there's no file to import. If it's open, the run stops before contacting the banks.
+**Close Banktivity before each run.** New transactions are created directly in it: there's no file to import. If it's open, the run stops before contacting the banks. Only `--only=prices` goes on: it asks you to quit Banktivity when it's time to write.
 
 ### First-time setup
 
@@ -324,17 +324,46 @@ The script expects `banktivity-sync.json` and the jar to live alongside it.
 # Everything the banks offer (usually 30 to 60 days). What Banktivity already has is skipped
 ./banktivity-sync
 
-# Changed your mind: delete what the last import created
+# No transactions: only opens the sites with fund prices
+./banktivity-sync --only=prices
+
+# No prices: only opens the sites with transactions
+./banktivity-sync --only=transactions
+
+# Changed your mind: delete the transactions the last import created. Prices stay
 ./banktivity-sync --undo-import
 
-# See what would be created, without writing to Banktivity
+# See what would be written, without writing to Banktivity. Can be combined with --only
 ./banktivity-sync --dry-run
 
 # Only from a specific date
 ./banktivity-sync --date=2024-01-01
 ```
 
-The dry run writes two reports to `~/Downloads`: `import-plan.md` (see [Payees, categories and transfers](#payees-categories-and-transfers)) and `dedup-report.md` (see [Dedup report](#dedup-report)).
+The dry run writes two reports to `~/Downloads`: `import-plan.md` (see [Payees, categories and transfers](#payees-categories-and-transfers)) and `dedup-report.md` (see [Dedup report](#dedup-report)). With `--only=prices`, only the first one.
+
+### One half only
+
+`--only=prices` and `--only=transactions` limit a run to one half. Any other value is an error. A site that has nothing for that half isn't opened, and its credentials aren't read. At OCBC, `--only=prices` goes straight to the Wealth Portfolio. The date options only apply to transactions, and the holdings are only compared when transactions are wanted.
+
+### Summary and exit code
+
+Transactions and prices are written independently: when one fails, the other still goes in. A site that fails doesn't stop the others either. The run ends with one summary:
+
+```
+Summary
+  Transactions: 12 created, 1 failed
+  Prices: 5 imported, 0 updated, 3 unchanged, 1 pending
+  Problem: uob: the login was not approved
+```
+
+The exit code is 1 when:
+
+- an option or the configuration is wrong, or Banktivity is open and transactions are wanted
+- writing the transactions or the prices failed, such as a transaction Banktivity refused, or an account that can't be read in Banktivity
+- none of the opened sites could be read. Pending prices are still written
+
+The exit code stays 0 when prices are left pending, or when only some of the websites, or some accounts or funds on them, couldn't be read: see the summary's problems. An interrupted run never ends with 0.
 
 ### Browser selection
 
@@ -445,6 +474,7 @@ java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--month` | Only include transactions from the last 30 days |
 | `--days=<n>` | Only include transactions from the last `n` days |
 | `--date=<yyyy-MM-dd>` | Only include transactions on or after this date |
+| `--only=prices`, `--only=transactions` | Only one half: no transactions, or no prices. See [One half only](#one-half-only) |
 | `--browser=<name>` | Browser to use: `chrome` (default, headless), `firefox` (headless), `safari` (visible window — useful as fallback) |
 | `--otp-messages` | Read SMS one-time passwords from the Messages app. The script always passes it. See [One-time passwords by SMS](#one-time-passwords-by-sms) |
 | `--otp-file` | When a code has to be given by hand, read it from `/tmp/ge-otp.txt` or `/tmp/rl-otp.txt` instead of the terminal |
@@ -454,15 +484,15 @@ java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--banktivity-cli=<path>` | Path to `banktivity-cli`. Defaults to `~/.local/bin/banktivity-cli` if it exists, otherwise `banktivity-cli` on the `PATH` |
 | `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. See [Import rules report](#import-rules-report) |
 | `--rules-since=<yyyy-MM-dd>` | Learn payees and categories from transactions since this date. Defaults to 6 months ago |
-| `--import-plan=<file>` | **Dry run**: write what would be created, with payee and category, to this file, and nothing to Banktivity |
-| `--undo-import` | Delete what the last import created. Nothing is downloaded |
+| `--import-plan=<file>` | **Dry run**: write what would be created, with payee and category, and the prices, to this file, and nothing to Banktivity |
+| `--undo-import` | Delete the transactions the last import created. Prices are left alone. Nothing is downloaded |
 | `--import-backups=<dir>` | Where an import copies the vault first. Defaults to `banktivity-imports` next to the JSON file |
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
 | `--banktivity-vault=<path>` | Banktivity `.bank8` vault to use. Defaults to `BANKTIVITY_FILE_PATH`, or else the single Banktivity 10 vault. With several vaults, it has to be set |
 
 If none of the date options are provided, all available transactions are downloaded.
 
-The exit code is 1 when something wasn't imported. The log says what and why.
+See [Summary and exit code](#summary-and-exit-code) for how a run ends.
 
 ### Import
 
@@ -482,6 +512,7 @@ Good to know:
 - When a rule's template is a split, such as a salary with several categories, the transaction gets no category: split it in Banktivity.
 - Two categories with the same name are told apart by income or expense. If that isn't enough, the transaction gets no category.
 - Scheduled transactions aren't changed: skip the occurrence in Banktivity.
+- An undo only deletes transactions: the prices the run wrote stay.
 - An undo keeps a transaction whose amount, account or memo you changed since. What it deletes is downloaded again next time.
 - The copy holds your financial data. Prefer `--undo-import` to putting a copy back: if you sync with iCloud, restoring an old vault can conflict with it.
 - macOS asks for permission the first time a process reads Banktivity's vault folder. If the run comes from launchd, grant access when prompted (see banktivity-cli's *Granting access on macOS*).

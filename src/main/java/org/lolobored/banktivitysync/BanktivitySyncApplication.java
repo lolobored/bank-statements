@@ -18,13 +18,13 @@ import org.apache.commons.lang3.StringUtils;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
-import org.lolobored.banktivitysync.model.banktivity.SyncSummary;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
+import org.lolobored.banktivitysync.service.banktivity.WriteGuard;
 import org.lolobored.banktivitysync.service.bitwarden.BitwardenService;
 import org.lolobored.banktivitysync.service.browser.BrowserFactory;
 import org.lolobored.banktivitysync.service.browser.BrowserFactory.Browser;
@@ -42,7 +42,6 @@ import org.lolobored.banktivitysync.service.investment.InvestmentDownload;
 import org.lolobored.banktivitysync.service.investment.InvestmentPlanner;
 import org.lolobored.banktivitysync.service.otp.MessagesOtpReader;
 import org.lolobored.banktivitysync.service.otp.OtpGate;
-import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.prices.PendingPrices;
 import org.lolobored.banktivitysync.service.prices.PriceSyncService;
 import org.lolobored.banktivitysync.service.rules.CategorizationService;
@@ -115,29 +114,147 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     if (args.containsOption("undo-import")) {
       if (!args.containsOption("json") && !args.containsOption("import-backups")) {
         logger.error("--undo-import needs --json or --import-backups to find the last import");
-        System.exit(-1);
+        exit(1);
       }
-      banktivityService.configure(
-          args.containsOption("banktivity-cli")
-              ? args.getOptionValues("banktivity-cli").get(0)
-              : null,
-          args.containsOption("banktivity-vault")
-              ? args.getOptionValues("banktivity-vault").get(0)
-              : null);
+      configureBanktivity(args);
       directImporter.undoLast(importDirectory(args)).forEach(logger::info);
       return;
     }
-    boolean dryRun = args.containsOption("import-plan");
-    boolean succeeded = true;
-    Path downloads = Files.createTempDirectory("statements");
-    LocalDate startingDate = LocalDate.parse("1970-01-01");
+    int code = sync(args);
+    if (code != 0) exit(code);
+  }
 
+  /**
+   * Reads the sites, then writes the transactions and the prices.
+   *
+   * @return the exit code
+   */
+  private int sync(ApplicationArguments args) throws Exception {
+    Only only;
+    try {
+      only = Only.of(args);
+    } catch (IllegalArgumentException e) {
+      logger.error(e.getMessage());
+      return 1;
+    }
+    List<Site> sites = checkedConfig(args);
+    boolean dryRun = args.containsOption("import-plan");
+    LocalDate startingDate = startingDate(args);
+    Browser browser = browser(args);
+    setUpOneTimePasswords(args);
+
+    if (only == Only.EVERYTHING) {
+      sites.stream()
+          .filter(site -> Wanted.of(site, only).nothing())
+          .forEach(
+              site -> logger.warn("Site [{}] has nothing to download: skipped", site.getName()));
+    }
+    List<Site> opened = sitesToOpen(sites, only);
+    if (opened.isEmpty()) logger.warn("No site has anything to read for this run");
+    List<Site> withTransactions =
+        opened.stream().filter(site -> Wanted.of(site, only).transactions()).toList();
+
+    if (!withTransactions.isEmpty() && !dryRun) {
+      Optional<String> notReady = directImporter.whyNotReady();
+      if (notReady.isPresent()) {
+        logger.error("Not run, nothing was downloaded: {}", notReady.get());
+        return 1;
+      }
+    }
+
+    if (opened.stream().anyMatch(site -> StringUtils.isNotEmpty(site.getBitwarden()))) {
+      bitwardenService.checkVaultAccess();
+    }
+    for (Site site : opened) {
+      bitwardenService.resolveCredentials(site);
+    }
+
+    SiteRunner.Outcome outcome = readSites(args, opened, only, browser);
+    // what was read may be incomplete
+    stopIfInterrupted();
+
+    SyncRun.Summary summary = new SyncRun.Summary();
+    outcome.problems().forEach(summary::problem);
+    if (outcome.allFailed()) summary.problem("No site could be read");
+
+    PriceSyncService priceSync = priceSync(args);
+    if (!dryRun && only != Only.TRANSACTIONS) {
+      // from here on, stopping the run must not lose them
+      priceSync.keep(outcome.prices());
+    }
+
+    ImportPlan plan = new ImportPlan();
+    boolean succeeded =
+        SyncRun.write(
+            openBrowsers::isClosing,
+            summary.recording(
+                "Transactions",
+                () ->
+                    withTransactions.isEmpty()
+                        || importTransactions(
+                            args,
+                            withTransactions,
+                            outcome.statements(),
+                            startingDate,
+                            plan,
+                            summary)),
+            summary.recording(
+                "Prices",
+                () -> {
+                  if (only == Only.TRANSACTIONS) return true;
+                  if (dryRun) {
+                    PriceSyncService.conflictProblems(outcome.prices()).forEach(summary::problem);
+                    plan.prices(priceSync.preview(outcome.prices()));
+                  } else {
+                    // all sites are done, so nothing else reads the terminal when this asks to
+                    // quit Banktivity
+                    summary.prices(priceSync.sync(outcome.prices()));
+                  }
+                  return true;
+                }));
+    if (openBrowsers.isClosing()) summary.problem("The run was interrupted before its end");
+
+    if (dryRun) {
+      summary.problems().forEach(problem -> plan.note("Problems", problem));
+      writeReport(args, "import-plan", plan.toMarkdown());
+    }
+    show(summary, dryRun);
+    return succeeded && !outcome.allFailed() ? 0 : 1;
+  }
+
+  /** The config's sites, once checked. Stops the run if there is any problem. */
+  private List<Site> checkedConfig(ApplicationArguments args) throws IOException {
     if (!args.containsOption("json")) {
       logger.error(
           "Option --json is mandatory and should contain the json config file path for the sites");
-      System.exit(-1);
+      exit(1);
     }
+    String jsonFilePath = args.getOptionValues("json").get(0);
+    logger.info("JSON file [" + new File(jsonFilePath).getAbsolutePath() + "]");
+    if (!new File(jsonFilePath).exists()) {
+      logger.error("JSON file does not exists at [" + jsonFilePath + "]");
+      exit(1);
+    }
+    List<Site> sites = readConfig(jsonFilePath);
+    configureBanktivity(args);
+    List<String> problems = configValidationService.validate(sites);
+    if (!problems.isEmpty()) refuse(jsonFilePath, problems);
+    return sites;
+  }
 
+  private void configureBanktivity(ApplicationArguments args) {
+    banktivityService.configure(
+        args.containsOption("banktivity-cli")
+            ? args.getOptionValues("banktivity-cli").get(0)
+            : null,
+        args.containsOption("banktivity-vault")
+            ? args.getOptionValues("banktivity-vault").get(0)
+            : null);
+  }
+
+  /** Transactions before this date are left out. */
+  private LocalDate startingDate(ApplicationArguments args) {
+    LocalDate startingDate = LocalDate.parse("1970-01-01");
     if (args.containsOption("monthly")) {
       LocalDate comparableDate = LocalDate.now().withDayOfMonth(1);
       if (comparableDate.isAfter(startingDate)) startingDate = comparableDate;
@@ -158,40 +275,24 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         if (comparableDate.isAfter(startingDate)) startingDate = comparableDate;
       } catch (Exception err) {
         logger.error("Date parameter is supposed to be using the format yyyy-MM-dd");
-        System.exit(-1);
+        exit(1);
       }
     }
+    return startingDate;
+  }
 
-    File screenshotsDirectory = Screenshots.directory(args);
-    String jsonFilePath = args.getOptionValues("json").get(0);
-    logger.info("JSON file [" + new File(jsonFilePath).getAbsolutePath() + "]");
-    if (!new File(jsonFilePath).exists()) {
-      logger.error("JSON file does not exists at [" + jsonFilePath + "]");
-      System.exit(-1);
-    }
+  private static Browser browser(ApplicationArguments args) throws Exception {
+    if (args.getOptionValues("browser") == null) return Browser.CHROME;
+    String name = args.getOptionValues("browser").get(0).toLowerCase().trim();
+    return switch (name) {
+      case "firefox" -> Browser.FIREFOX;
+      case "safari" -> Browser.SAFARI;
+      case "chrome", "" -> Browser.CHROME;
+      default -> throw new Exception(name + " is not part of the supported browser");
+    };
+  }
 
-    boolean headed = args.containsOption("headed");
-
-    Browser browser = Browser.CHROME;
-    if (args.getOptionValues("browser") != null) {
-      switch (args.getOptionValues("browser").get(0).toLowerCase().trim()) {
-        case "firefox":
-          browser = Browser.FIREFOX;
-          break;
-        case "safari":
-          browser = Browser.SAFARI;
-          break;
-        case "chrome":
-        case "":
-          browser = Browser.CHROME;
-          break;
-        default:
-          throw new Exception(
-              args.getOptionValues("browser").get(0).trim()
-                  + " is not part of the supported browser");
-      }
-    }
-
+  private void setUpOneTimePasswords(ApplicationArguments args) {
     if (args.containsOption("otp-file")) {
       otpGate.setFileMode(true);
       logger.info("OTP mode: file-based (/tmp/<site>-otp.txt)");
@@ -200,59 +301,29 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       otpGate.setMessagesMode(
           new MessagesOtpReader(MessagesOtpReader.DEFAULT_DB), OTP_TIMEOUT, OTP_POLL_INTERVAL);
     }
+  }
 
+  /** Reads the sites, each with its own browser and download folder. */
+  private SiteRunner.Outcome readSites(
+      ApplicationArguments args, List<Site> opened, Only only, Browser browser) throws Exception {
+    boolean headed = args.containsOption("headed");
+    String regularUserAgent = null;
+    if (browser == Browser.CHROME
+        && !headed
+        && opened.stream()
+            .anyMatch(site -> knownSite(site).profile() == BrowserProfile.BOT_PROTECTED)) {
+      regularUserAgent = ChromeUserAgent.detect().orElse(null);
+      if (regularUserAgent == null) {
+        logger.warn(
+            "Could not read the installed Chrome version: bot-protected banks will run in a"
+                + " visible window");
+      }
+    }
+    BrowserFactory browsers = new BrowserFactory(browser, headed, regularUserAgent);
+    Map<KnownSite, SiteService> services = siteServices();
+    File screenshotsDirectory = Screenshots.directory(args);
+    Path downloads = Files.createTempDirectory("statements");
     try {
-      List<Site> sites = readConfig(jsonFilePath);
-      Map<String, Account> accountSettings = accountSettings(sites);
-
-      banktivityService.configure(
-          args.containsOption("banktivity-cli")
-              ? args.getOptionValues("banktivity-cli").get(0)
-              : null,
-          args.containsOption("banktivity-vault")
-              ? args.getOptionValues("banktivity-vault").get(0)
-              : null);
-      // Stop before any browser opens or MFA prompt is sent if the config can't work
-      List<String> configProblems = configValidationService.validate(sites);
-      if (!configProblems.isEmpty()) {
-        refuse(jsonFilePath, configProblems);
-      }
-
-      Optional<String> notReady = dryRun ? Optional.empty() : directImporter.whyNotReady();
-      if (notReady.isPresent()) {
-        logger.error("Not run, nothing was downloaded: {}", notReady.get());
-        System.exit(1);
-      }
-
-      Map<KnownSite, SiteService> services = siteServices();
-      sites.stream()
-          .filter(site -> Wanted.of(site, Only.EVERYTHING).nothing())
-          .forEach(
-              site -> logger.warn("Site [{}] has nothing to download: skipped", site.getName()));
-      List<Site> opened = sitesToOpen(sites);
-
-      if (opened.stream().anyMatch(site -> StringUtils.isNotEmpty(site.getBitwarden()))) {
-        bitwardenService.checkVaultAccess();
-      }
-      for (Site site : opened) {
-        bitwardenService.resolveCredentials(site);
-      }
-
-      String regularUserAgent = null;
-      if (browser == Browser.CHROME
-          && !headed
-          && opened.stream()
-              .anyMatch(site -> knownSite(site).profile() == BrowserProfile.BOT_PROTECTED)) {
-        regularUserAgent = ChromeUserAgent.detect().orElse(null);
-        if (regularUserAgent == null) {
-          logger.warn(
-              "Could not read the installed Chrome version: bot-protected banks will run in a"
-                  + " visible window");
-        }
-      }
-      BrowserFactory browsers = new BrowserFactory(browser, headed, regularUserAgent);
-
-      // One task per site, each with its own browser and download subdirectory
       List<SiteRunner.Task> tasks = new ArrayList<>();
       for (Site site : opened) {
         KnownSite known = knownSite(site);
@@ -268,101 +339,99 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                         () -> browsers.create(known.profile(), siteDownloads),
                         site,
                         siteDownloads,
+                        Wanted.of(site, only),
                         screenshotsDirectory)));
       }
-
       boolean sequential = runsSequentially(args.containsOption("sequential"), browser);
       logger.info(
           "Reading {} sites {}", tasks.size(), sequential ? "one at a time" : "in parallel");
-      SiteRunner.Outcome outcome = SiteRunner.run(tasks, sequential);
-      // what was read may be incomplete
-      stopIfInterrupted();
-      PriceSyncService priceSync = priceSync(args);
-      if (!dryRun) {
-        // from here on, stopping the run must not lose them
-        priceSync.keep(outcome.prices());
-      }
-
-      // keep going even if some banks fail
-      if (!outcome.problems().isEmpty()) {
-        logger.error("╔══════════════════════════════════════╗");
-        logger.error("║         SCRAPING FAILURES            ║");
-        logger.error("╠══════════════════════════════════════╣");
-        outcome.problems().forEach(p -> logger.error("║  ✗ {}", p));
-        logger.error("╚══════════════════════════════════════╝");
-      }
-      if (outcome.allFailed()) {
-        throw new RuntimeException("All banks failed — no statements to process");
-      }
-      List<Statement> statements = outcome.statements();
-
-      // Apply per-account currency overrides
-      statements.forEach(s -> {
-        Account account = accountSettings.get(s.getAccountNumber());
-        if (account != null && account.getCurrency() != null) s.setCurrency(account.getCurrency());
-      });
-
-      // by Banktivity account; the steps below only keep the transactions
-      Map<String, InvestmentDownload> investments = new LinkedHashMap<>();
-      Map<String, Map<String, String>> funds = new HashMap<>();
-      for (Statement s : statements) {
-        if (s.getInvestment() == null) continue;
-        Account account = accountSettings.get(s.getAccountNumber());
-        investments.put(account.getBanktivityAccount(), s.getInvestment());
-        funds.put(account.getBanktivityAccount(), account.getFunds());
-      }
-
-      statements = statementsFilterService.filterStatements(statements, startingDate);
-
-      statements = onlyConfigured(statements, accountSettings);
-      DedupReport dedupReport = new DedupReport();
-      statements =
-          transactionDeduplicationService.dropKnown(statements, accountSettings, dedupReport);
-      if (args.containsOption("dedup-report")) {
-        writeReport(args, "dedup-report", dedupReport.toMarkdown());
-      }
-
-      ImportPlan plan =
-          importPlan(
-              args,
-              statements,
-              accountSettings,
-              unreadableAccounts(dedupReport),
-              cashAccounts(sites));
-      investments.forEach((account, download) ->
-          download
-              .toReport()
-              .forEach(note -> {
-                plan.note("Not created, to check by hand: " + account, note);
-                logger.warn("Not created in [{}]: {}", account, note);
-              }));
-      banktivityAccounts(sites).stream()
-          .filter(a -> !plan.getItemsByAccount().containsKey(a))
-          .forEach(plan::notDownloaded);
-      if (dryRun) {
-        compareHoldings(investments, funds)
-            .forEach((account, differences) ->
-                differences.forEach(d ->
-                    plan.note(
-                        "The bank's holdings and Banktivity, before this import: " + account, d)));
-        writeReport(args, "import-plan", plan.toMarkdown());
-        logger.info("Dry run: nothing was written to Banktivity");
-      } else {
-        stopIfInterrupted();
-        succeeded =
-            importIntoBanktivity(plan, accountSettings, dedupReport, importDirectory(args))
-                && unreadableAccounts(dedupReport).isEmpty()
-                && !openBrowsers.isClosing();
-        // Transactions before prices: creating a trade may write its own price for that day. All
-        // sites are done, so nothing else reads the terminal when this asks to quit Banktivity.
-        // Once interrupted, the write is refused and the prices stay pending.
-        syncPrices(priceSync, outcome.prices());
-        compareHoldings(investments, funds);
-      }
+      return SiteRunner.run(tasks, sequential);
     } finally {
       FileUtils.deleteDirectory(downloads.toFile());
     }
-    if (!succeeded) System.exit(1);
+  }
+
+  /**
+   * Fills the plan with the transactions Banktivity doesn't have, and creates them unless this is a
+   * dry run.
+   *
+   * @param sites those read for their transactions
+   * @return whether all went well
+   */
+  private boolean importTransactions(
+      ApplicationArguments args,
+      List<Site> sites,
+      List<Statement> statements,
+      LocalDate startingDate,
+      ImportPlan plan,
+      SyncRun.Summary summary)
+      throws IOException {
+    boolean dryRun = args.containsOption("import-plan");
+    Map<String, Account> accountSettings = accountSettings(sites);
+
+    // Apply per-account currency overrides
+    statements.forEach(s -> {
+      Account account = accountSettings.get(s.getAccountNumber());
+      if (account != null && account.getCurrency() != null) s.setCurrency(account.getCurrency());
+    });
+
+    // by Banktivity account; the steps below only keep the transactions
+    Map<String, InvestmentDownload> investments = new LinkedHashMap<>();
+    Map<String, Map<String, String>> funds = new HashMap<>();
+    for (Statement s : statements) {
+      if (s.getInvestment() == null) continue;
+      Account account = accountSettings.get(s.getAccountNumber());
+      investments.put(account.getBanktivityAccount(), s.getInvestment());
+      funds.put(account.getBanktivityAccount(), account.getFunds());
+    }
+
+    statements = statementsFilterService.filterStatements(statements, startingDate);
+    statements = onlyConfigured(statements, accountSettings);
+    DedupReport dedupReport = new DedupReport();
+    statements =
+        transactionDeduplicationService.dropKnown(statements, accountSettings, dedupReport);
+    if (args.containsOption("dedup-report")) {
+      writeReport(args, "dedup-report", dedupReport.toMarkdown());
+    }
+    Set<String> unreadable = unreadableAccounts(dedupReport);
+    unreadable.forEach(id ->
+        summary.problem(
+            "["
+                + accountSettings.get(id).getBanktivityAccount()
+                + "] could not be read in Banktivity: nothing is imported into it"));
+
+    fill(plan, args, statements, accountSettings, unreadable, cashAccounts(sites), summary);
+    investments.forEach((account, download) ->
+        download
+            .toReport()
+            .forEach(note -> {
+              plan.note("Not created, to check by hand: " + account, note);
+              logger.warn("Not created in [{}]: {}", account, note);
+            }));
+    banktivityAccounts(sites).stream()
+        .filter(a -> !plan.getItemsByAccount().containsKey(a))
+        .forEach(plan::notDownloaded);
+
+    if (dryRun) {
+      compareHoldings(investments, funds)
+          .forEach((account, differences) ->
+              differences.forEach(d ->
+                  plan.note(
+                      "The bank's holdings and Banktivity, before this import: " + account, d)));
+      return true;
+    }
+    if (openBrowsers.isClosing()) return false;
+    boolean imported =
+        importIntoBanktivity(plan, accountSettings, dedupReport, importDirectory(args), summary);
+    compareHoldings(investments, funds);
+    return imported && unreadable.isEmpty();
+  }
+
+  private void show(SyncRun.Summary summary, boolean dryRun) {
+    logger.info("Summary");
+    if (dryRun) logger.info("  Dry run: nothing was written to Banktivity");
+    summary.results().forEach(result -> logger.info("  {}", result));
+    summary.problems().forEach(problem -> logger.error("  Problem: {}", problem));
   }
 
   /** What couldn't be written waits next to the config. */
@@ -376,16 +445,6 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         banktivityWriter,
         new PendingPrices(pending),
         new BufferedReader(new InputStreamReader(System.in)));
-  }
-
-  private void syncPrices(PriceSyncService priceSync, List<FundPrice> prices) {
-    SyncSummary summary = priceSync.sync(prices);
-    logger.info(
-        "Banktivity: {} prices imported, {} updated, {} unchanged, {} pending",
-        summary.imported(),
-        summary.updated(),
-        summary.unchanged(),
-        summary.pending());
   }
 
   /** Ends the run as a failure once the application is stopping, e.g. after Ctrl-C. */
@@ -495,7 +554,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       ImportPlan plan,
       Map<String, Account> accountSettings,
       DedupReport dedupReport,
-      Path directory) {
+      Path directory,
+      SyncRun.Summary summary) {
     if (!plan.getErrors().isEmpty()) {
       logger.error("Nothing was imported. Run again once this is fixed: nothing is lost");
       return false;
@@ -516,7 +576,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
     DirectImporter.Result result =
         directImporter.run(plan, dateTolerance, warnings, directory, LocalDate.now());
-    logger.info("Created in Banktivity: {}", result.created());
+    summary.transactions(result.created(), result.failed().size());
     if (result.alreadyThere() > 0) {
       logger.info("Transfers already there from the other account: {}", result.alreadyThere());
     }
@@ -525,23 +585,28 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     }
     result.toCheck().forEach(c -> logger.info("To check: {}", c));
     result.failed().forEach(f -> logger.error("Not created: {}", f));
-    if (result.error() != null) logger.error("The import stopped: {}", result.error());
+    // the summary already says that the run was interrupted
+    if (result.error() != null && !result.error().equals(WriteGuard.INTERRUPTED)) {
+      summary.problem("The import stopped: " + result.error());
+    }
     if (result.error() == null && result.failed().isEmpty()) return true;
     logger.error("What wasn't created is tried again on the next run");
     return false;
   }
 
   /**
-   * What an import creates: for every account Banktivity could be read for, the transactions left
-   * after duplicate detection with the payee and category they get. Nothing is written to
-   * Banktivity here. If it can't be read, the plan only holds errors.
+   * Fills the plan with what an import creates: for every account Banktivity could be read for, the
+   * transactions left after duplicate detection with the payee and category they get. Nothing is
+   * written to Banktivity here. If it can't be read, the plan only holds errors.
    */
-  private ImportPlan importPlan(
+  private void fill(
+      ImportPlan plan,
       ApplicationArguments args,
       List<Statement> statements,
       Map<String, Account> accountSettings,
       Set<String> excludedAccounts,
-      Map<String, String> cashAccounts) {
+      Map<String, String> cashAccounts,
+      SyncRun.Summary summary) {
     Map<Statement, String> banktivityAccountOf = new LinkedHashMap<>();
     for (Statement statement : statements) {
       Account account = accountSettings.get(statement.getAccountNumber());
@@ -549,7 +614,6 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         banktivityAccountOf.put(statement, account.getBanktivityAccount());
       }
     }
-    ImportPlan plan = new ImportPlan();
     if (banktivityAccountOf.isEmpty()) {
       logger.warn("Nothing to import");
     } else {
@@ -592,11 +656,10 @@ public class BanktivitySyncApplication implements ApplicationRunner {
             banktivityService.categories());
         TransferPairer.pair(plan, existing, realAccounts);
       } catch (BanktivityException e) {
-        logger.error("Could not prepare the import plan: {}", e.getMessage());
+        summary.problem("The import could not be prepared: " + e.getMessage());
         banktivityAccountOf.values().forEach(a -> plan.error(a, e.getMessage()));
       }
     }
-    return plan;
   }
 
   /** The Banktivity accounts the sites' transactions go to. */
@@ -643,8 +706,13 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   }
 
   /** The sites a browser is opened for: something is wanted from them. */
-  static List<Site> sitesToOpen(List<Site> sites) {
-    return sites.stream().filter(site -> !Wanted.of(site, Only.EVERYTHING).nothing()).toList();
+  static List<Site> sitesToOpen(List<Site> sites, Only only) {
+    return sites.stream().filter(site -> !Wanted.of(site, only).nothing()).toList();
+  }
+
+  /** Overridden by the tests, which have to go on. */
+  void exit(int code) {
+    System.exit(code);
   }
 
   /** Safari only allows one automated session at a time. */
@@ -664,11 +732,12 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       Supplier<WebDriver> browser,
       Site site,
       Path downloads,
+      Wanted wanted,
       File screenshotsDirectory)
       throws Exception {
     WebDriver driver = openBrowsers.open(browser);
     try {
-      return service.download(driver, site, downloads, Wanted.of(site, Only.EVERYTHING));
+      return service.download(driver, site, downloads, wanted);
     } catch (Exception e) {
       // when interrupted, the failure is only the browser being closed
       if (!openBrowsers.isClosing()) {
@@ -696,7 +765,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     logger.error("╚══════════════════════════════════════╝");
     logger.error("In [{}]:", new File(jsonFilePath).getAbsolutePath());
     problems.forEach(p -> logger.error("  - {}", p));
-    System.exit(-1);
+    exit(1);
   }
 
   private static LocalDate rulesSince(ApplicationArguments args) {
@@ -712,7 +781,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   private void runRulesReport(ApplicationArguments args) throws IOException {
     if (!args.containsOption("json")) {
       logger.error("Option --json is mandatory: the accounts to analyse come from it");
-      System.exit(-1);
+      exit(1);
     }
     String jsonFilePath = args.getOptionValues("json").get(0);
     List<String> accounts = banktivityAccounts(readConfig(jsonFilePath));
@@ -720,15 +789,9 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       logger.error(
           "No enabled account in [{}] sets \"banktivityAccount\": nothing to analyse",
           jsonFilePath);
-      System.exit(-1);
+      exit(1);
     }
-    banktivityService.configure(
-        args.containsOption("banktivity-cli")
-            ? args.getOptionValues("banktivity-cli").get(0)
-            : null,
-        args.containsOption("banktivity-vault")
-            ? args.getOptionValues("banktivity-vault").get(0)
-            : null);
+    configureBanktivity(args);
     LocalDate since = rulesSince(args);
     logger.info("Analysing import rules on {} since {}", accounts, since);
     File reportFile = new File(args.getOptionValues("rules-report").get(0));

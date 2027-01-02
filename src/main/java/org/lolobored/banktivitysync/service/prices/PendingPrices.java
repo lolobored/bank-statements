@@ -52,23 +52,37 @@ public class PendingPrices {
     return file;
   }
 
-  /** The pending prices; an unreadable file is moved aside to {@code <file>.corrupt}. */
-  public List<PendingPrice> load() {
+  /** The pending prices, without touching the file; none when it is unreadable. */
+  public List<PendingPrice> peek() {
+    try {
+      return read();
+    } catch (Exception e) {
+      logger.warn("Pending prices file [{}] is unreadable ({})", file, e.getMessage());
+      return List.of();
+    }
+  }
+
+  private List<PendingPrice> read() throws IOException {
     if (!Files.exists(file)) {
       return List.of();
     }
+    List<Map<String, String>> rows =
+        objectMapper.readValue(file.toFile(), new TypeReference<>() {});
+    List<PendingPrice> prices = new ArrayList<>();
+    for (Map<String, String> row : rows) {
+      prices.add(
+          new PendingPrice(
+              row.get("symbol"),
+              LocalDate.parse(row.get("date")),
+              new BigDecimal(row.get("price"))));
+    }
+    return prices;
+  }
+
+  /** The pending prices; an unreadable file is moved aside to {@code <file>.corrupt}. */
+  public List<PendingPrice> load() {
     try {
-      List<Map<String, String>> rows =
-          objectMapper.readValue(file.toFile(), new TypeReference<>() {});
-      List<PendingPrice> prices = new ArrayList<>();
-      for (Map<String, String> row : rows) {
-        prices.add(
-            new PendingPrice(
-                row.get("symbol"),
-                LocalDate.parse(row.get("date")),
-                new BigDecimal(row.get("price"))));
-      }
-      return prices;
+      return read();
     } catch (Exception e) {
       Path aside = file.resolveSibling(file.getFileName() + ".corrupt");
       logger.warn(

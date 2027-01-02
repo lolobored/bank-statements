@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.banktivity.PendingPrice;
@@ -20,6 +21,7 @@ import org.lolobored.banktivitysync.model.banktivity.SyncSummary;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
+import org.lolobored.banktivitysync.service.banktivity.WriteGuard;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -59,44 +61,73 @@ public class PriceSyncService {
    * the program stops before {@link #sync}.
    */
   public void keep(List<FundPrice> prices) {
-    save(merged(prices));
+    save(merged(pending.load(), prices));
+  }
+
+  /**
+   * What {@link #sync} would do with the pending prices and the new ones. Reads only, and leaves
+   * the pending file as it is.
+   */
+  public List<PriceChange> preview(List<FundPrice> prices) {
+    List<PendingPrice> older =
+        pending.peek().stream().filter(Predicate.not(inConflict(prices))).toList();
+    List<PriceChange> changes = new ArrayList<>();
+    merged(older, prices).forEach((symbol, byDate) -> changes.addAll(compare(symbol, byDate)));
+    return changes;
+  }
+
+  /** The symbols given two different prices for one day, which {@link #sync} doesn't write. */
+  public static List<String> conflictProblems(List<FundPrice> prices) {
+    return conflicts(prices).entrySet().stream()
+        .map(conflict ->
+            "Two different prices for ["
+                + conflict.getKey().symbol()
+                + "] on "
+                + conflict.getKey().date()
+                + ": "
+                + conflict.getValue().stream()
+                    .map(BigDecimal::toPlainString)
+                    .collect(Collectors.joining(" and "))
+                + " — neither is written")
+        .toList();
   }
 
   /**
    * Imports the pending prices and the new ones, one CLI call per symbol, leaving out those equal
    * to the security's latest price at their date. When Banktivity is open, asks to quit it; prices
    * that can't be imported stay in the pending file. Two different new prices for one symbol and
-   * day are reported, and neither is written.
+   * day are reported, and neither is written, nor is an older pending one, which stays pending.
    */
   public SyncSummary sync(List<FundPrice> prices) {
-    conflicts(prices)
-        .forEach((day, values) ->
-            logger.error(
-                "Two different prices for [{}] on {}: {} — neither is written",
-                day.symbol(),
-                day.date(),
-                values.stream()
-                    .map(BigDecimal::toPlainString)
-                    .collect(Collectors.joining(" and "))));
-    Map<String, Map<LocalDate, BigDecimal>> bySymbol = merged(prices);
+    List<String> problems = new ArrayList<>(conflictProblems(prices));
+    problems.forEach(logger::error);
+    List<PendingPrice> older = pending.load();
     // in the file until they are written: the program may be stopped in the middle
-    save(bySymbol);
+    save(merged(older, prices));
+
+    Predicate<PendingPrice> withheld = inConflict(prices);
+    List<PendingPrice> stillPending = new ArrayList<>(older.stream().filter(withheld).toList());
+    Map<String, Map<LocalDate, BigDecimal>> bySymbol =
+        merged(older.stream().filter(withheld.negate()).toList(), prices);
 
     int imported = 0;
     int updated = 0;
     int unchanged = 0;
     boolean skipped = false;
-    List<PendingPrice> stillPending = new ArrayList<>();
     for (Map.Entry<String, Map<LocalDate, BigDecimal>> entry : bySymbol.entrySet()) {
       String symbol = entry.getKey();
-      Map<LocalDate, BigDecimal> changed = changedPrices(symbol, entry.getValue());
+      Map<LocalDate, BigDecimal> changed = new TreeMap<>();
+      compare(symbol, entry.getValue()).stream()
+          .filter(change -> !change.unchanged())
+          .forEach(change -> changed.put(change.date(), change.price()));
       int same = entry.getValue().size() - changed.size();
       unchanged += same;
       if (changed.isEmpty()) {
         logger.info("Banktivity [{}]: price unchanged, nothing to write", symbol);
         continue;
       }
-      Attempt attempt = skipped ? Attempt.SKIPPED : importAskingToCloseBanktivity(symbol, changed);
+      Attempt attempt =
+          skipped ? Attempt.SKIPPED : importAskingToCloseBanktivity(symbol, changed, problems);
       if (attempt.result() == null) {
         skipped = skipped || attempt.userSkipped();
         changed.forEach((date, price) -> stillPending.add(new PendingPrice(symbol, date, price)));
@@ -119,18 +150,19 @@ public class PriceSyncService {
           stillPending.size(),
           pending.file());
     }
-    return new SyncSummary(imported, updated, unchanged, stillPending.size());
+    return new SyncSummary(imported, updated, unchanged, stillPending.size(), problems);
   }
 
   /** By symbol and date; a newly read price replaces a pending one for the same date. */
-  private Map<String, Map<LocalDate, BigDecimal>> merged(List<FundPrice> prices) {
+  private Map<String, Map<LocalDate, BigDecimal>> merged(
+      List<PendingPrice> older, List<FundPrice> prices) {
     Map<String, Map<LocalDate, BigDecimal>> bySymbol = new LinkedHashMap<>();
-    for (PendingPrice p : pending.load()) {
+    for (PendingPrice p : older) {
       bySymbol.computeIfAbsent(p.symbol(), k -> new TreeMap<>()).put(p.date(), p.price());
     }
     Set<Day> conflicting = conflicts(prices).keySet();
     for (FundPrice p : prices) {
-      if (conflicting.stream().anyMatch(day -> day.isOf(p))) continue;
+      if (conflicting.stream().anyMatch(day -> day.is(p.symbol(), p.date()))) continue;
       bySymbol.computeIfAbsent(p.symbol(), k -> new TreeMap<>()).put(p.date(), p.price());
     }
     return bySymbol;
@@ -139,9 +171,15 @@ public class PriceSyncService {
   /** A symbol, as first spelled, on a day. */
   private record Day(String symbol, LocalDate date) {
     /** Banktivity finds a symbol whatever its case. */
-    boolean isOf(FundPrice price) {
-      return symbol.equalsIgnoreCase(price.symbol()) && date.equals(price.date());
+    boolean is(String otherSymbol, LocalDate otherDate) {
+      return symbol.equalsIgnoreCase(otherSymbol) && date.equals(otherDate);
     }
+  }
+
+  /** The pending prices for a day that the new prices disagree on. */
+  private static Predicate<PendingPrice> inConflict(List<FundPrice> prices) {
+    Set<Day> conflicting = conflicts(prices).keySet();
+    return p -> conflicting.stream().anyMatch(day -> day.is(p.symbol(), p.date()));
   }
 
   /** The days given more than one price, with those prices. */
@@ -150,7 +188,7 @@ public class PriceSyncService {
     for (FundPrice p : prices) {
       Day day =
           byDay.keySet().stream()
-              .filter(d -> d.isOf(p))
+              .filter(d -> d.is(p.symbol(), p.date()))
               .findFirst()
               .orElseGet(() -> new Day(p.symbol(), p.date()));
       // 1.5 and 1.50 are the same price
@@ -173,34 +211,37 @@ public class PriceSyncService {
   }
 
   /**
-   * The prices that differ from the one before them, in Banktivity or earlier in {@code prices}.
-   * All of them when Banktivity's can't be read: a repeated price is better than a lost one.
+   * Compares each price with the one before it, in Banktivity or earlier in {@code prices}. All of
+   * them are changes when Banktivity's can't be read: a repeated price is better than a lost one.
    */
-  private Map<LocalDate, BigDecimal> changedPrices(
-      String symbol, Map<LocalDate, BigDecimal> prices) {
-    Map<LocalDate, BigDecimal> changed = new TreeMap<>();
+  private List<PriceChange> compare(String symbol, Map<LocalDate, BigDecimal> prices) {
+    List<PriceChange> changes = new ArrayList<>();
     StoredPrice previous = null;
     try {
       for (Map.Entry<LocalDate, BigDecimal> entry : new TreeMap<>(prices).entrySet()) {
         LocalDate date = entry.getKey();
+        BigDecimal price = entry.getValue();
         Optional<StoredPrice> stored = reader.latestPrice(symbol, date);
         // on the same date the price about to be written replaces Banktivity's
         if (stored.isPresent()
             && (previous == null || stored.get().date().isAfter(previous.date()))) {
           previous = stored.get();
         }
-        if (previous == null || !samePrice(previous.price(), entry.getValue())) {
-          changed.put(date, entry.getValue());
-          previous = new StoredPrice(date, entry.getValue());
-        }
+        boolean unchanged = previous != null && samePrice(previous.price(), price);
+        changes.add(
+            new PriceChange(
+                symbol, date, stored.map(StoredPrice::price).orElse(null), price, unchanged));
+        if (!unchanged) previous = new StoredPrice(date, price);
       }
-      return changed;
+      return changes;
     } catch (RuntimeException e) {
       logger.warn(
-          "Could not read the latest price of [{}], writing it even if unchanged: {}",
+          "Could not read the latest price of [{}], it counts as changed: {}",
           symbol,
           e.getMessage());
-      return prices;
+      return prices.entrySet().stream()
+          .map(p -> new PriceChange(symbol, p.getKey(), null, p.getValue(), false))
+          .toList();
     }
   }
 
@@ -214,13 +255,17 @@ public class PriceSyncService {
     static final Attempt FAILED = new Attempt(null, false);
   }
 
-  private Attempt importAskingToCloseBanktivity(String symbol, Map<LocalDate, BigDecimal> prices) {
+  private Attempt importAskingToCloseBanktivity(
+      String symbol, Map<LocalDate, BigDecimal> prices, List<String> problems) {
     while (true) {
       try {
         return new Attempt(writer.importPrices(symbol, prices), false);
       } catch (BanktivityException e) {
         if (!BanktivityWriter.isVaultOpen(e)) {
-          logger.error("Could not import prices for [{}]: {}", symbol, e.getMessage());
+          String problem = "Could not import prices for [" + symbol + "]: " + e.getMessage();
+          logger.error(problem);
+          // an interrupted run is one problem, not one for each symbol
+          if (!WriteGuard.INTERRUPTED.equals(e.getMessage())) problems.add(problem);
           return Attempt.FAILED;
         }
         if (!userWantsToRetry()) {

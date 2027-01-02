@@ -3,6 +3,7 @@ package org.lolobored.banktivitysync;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -19,8 +20,10 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
@@ -29,6 +32,7 @@ import org.lolobored.banktivitysync.model.banktivity.PendingPrice;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
+import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
 import org.lolobored.banktivitysync.service.banktivity.WriteGuard;
@@ -47,25 +51,45 @@ import org.lolobored.banktivitysync.service.rules.CategorizationService;
 import org.lolobored.banktivitysync.service.rules.Categorizer;
 import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
 import org.lolobored.banktivitysync.service.scrapers.UOBService;
+import org.lolobored.banktivitysync.service.sites.Only;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.SiteService;
+import org.lolobored.banktivitysync.service.sites.prices.YahooService;
 import org.lolobored.banktivitysync.utils.AccountUtils;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
 import org.openqa.selenium.WebDriver;
 import org.springframework.boot.DefaultApplicationArguments;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+@ExtendWith(OutputCaptureExtension.class)
 class BanktivitySyncApplicationTest {
 
   @TempDir Path directory;
 
-  private final BanktivitySyncApplication application = new BanktivitySyncApplication();
+  /** Ends the run in place of the JVM. */
+  private static class Exit extends RuntimeException {
+    Exit(int code) {
+      super("exit code " + code);
+    }
+  }
+
+  private final BanktivitySyncApplication application =
+      new BanktivitySyncApplication() {
+        @Override
+        void exit(int code) {
+          throw new Exit(code);
+        }
+      };
   private final UOBService uobService = mock(UOBService.class);
+  private final YahooService yahooService = mock(YahooService.class);
   private final OpenBrowsers openBrowsers = mock(OpenBrowsers.class);
   private final StatementsFilterService filter = mock(StatementsFilterService.class);
   private final BanktivityService banktivity = mock(BanktivityService.class);
   private final BanktivityWriter writer = mock(BanktivityWriter.class);
+  private final BitwardenService bitwarden = mock(BitwardenService.class);
   private final WebDriver driver =
       mock(WebDriver.class, withSettings().extraInterfaces(TakesScreenshot.class));
 
@@ -147,9 +171,30 @@ class BanktivitySyncApplicationTest {
              "amex": {"accounts": [{"id": "2", "banktivityAccount": "card"}]}}
             """);
 
-    assertThat(BanktivitySyncApplication.sitesToOpen(sites))
+    assertThat(BanktivitySyncApplication.sitesToOpen(sites, Only.EVERYTHING))
         .extracting(Site::getName)
         .containsExactly("amex");
+  }
+
+  @Test
+  void onlyPricesOpensNoBankWithoutFunds() throws Exception {
+    List<Site> sites =
+        ConfigReader.read(
+            """
+            {"uob": {"accounts": [{"id": "1", "banktivityAccount": "joint"}]},
+             "ocbc": {"accounts": [{"id": "2", "type": "investment", "banktivityAccount": "funds",
+                                    "funds": {"Example Income Fund": "exmpl"}}]},
+             "great eastern": {"accounts": [{"id": "3", "type": "investment",
+                                             "funds": {"Example Growth Fund": "exgr"}}]},
+             "yahoo": {"funds": {"D05.SI": "d05.si"}}}
+            """);
+
+    assertThat(BanktivitySyncApplication.sitesToOpen(sites, Only.PRICES))
+        .extracting(Site::getName)
+        .containsExactly("ocbc", "great eastern", "yahoo");
+    assertThat(BanktivitySyncApplication.sitesToOpen(sites, Only.TRANSACTIONS))
+        .extracting(Site::getName)
+        .containsExactly("uob", "ocbc");
   }
 
   @Test
@@ -202,7 +247,7 @@ class BanktivitySyncApplicationTest {
     when(uobService.download(any(), any(), any(), any()))
         .thenThrow(new IllegalStateException("down"));
 
-    assertThatThrownBy(this::runWithUobOnly).hasMessageContaining("All banks failed");
+    assertThatThrownBy(this::runWithUobOnly).hasMessage("exit code 1");
 
     assertThat(directory.toFile().list()).anyMatch(name -> name.startsWith("error-uob-"));
   }
@@ -219,7 +264,7 @@ class BanktivitySyncApplicationTest {
     AtomicBoolean interrupted = new AtomicBoolean();
     // set while the transactions are being prepared, after the sites were read
     assertThatThrownBy(() -> importOneTransaction(interrupted, () -> interrupted.set(true)))
-        .hasMessageContaining("interrupted");
+        .hasMessage("exit code 1");
 
     // the checks before the run read from it: only the writes matter
     verify(writer, never()).importAll(any());
@@ -293,22 +338,24 @@ class BanktivitySyncApplicationTest {
     runUob("--import-plan=" + directory.resolve("plan.md"));
   }
 
-  /** A run of one bank, with no browser: the one "opened" is a mock. */
   private void runUob(String... options) throws Exception {
-    Path config =
-        Files.writeString(
-            directory.resolve("banktivity-sync.json"),
-            "{\"uob\": {\"accounts\": [{\"id\": \"1\", \"banktivityAccount\": \"a\"}]}}");
+    run("{\"uob\": {\"accounts\": [{\"id\": \"1\", \"banktivityAccount\": \"a\"}]}}", options);
+  }
+
+  /** A run with no browser: the ones "opened" are a mock. */
+  private void run(String json, String... options) throws Exception {
+    Path config = Files.writeString(directory.resolve("banktivity-sync.json"), json);
     when(openBrowsers.open(any())).thenReturn(driver);
     Map<String, Object> collaborators =
         Map.of(
             "uobService", uobService,
+            "yahooService", yahooService,
             "openBrowsers", openBrowsers,
             "statementsFilterService", filter,
             "banktivityService", banktivity,
             "banktivityWriter", writer,
             "configValidationService", mock(ConfigValidationService.class),
-            "bitwardenService", mock(BitwardenService.class));
+            "bitwardenService", bitwarden);
     collaborators.forEach((name, value) -> ReflectionTestUtils.setField(application, name, value));
 
     List<String> args = new ArrayList<>(List.of(options));
@@ -354,11 +401,161 @@ class BanktivitySyncApplicationTest {
 
     assertThatThrownBy(() ->
             importOneTransaction(interrupted, () -> interrupted.set(true), List.of(examplePrice())))
-        .hasMessageContaining("interrupted");
+        .hasMessage("exit code 1");
 
     assertThat(new PendingPrices(directory.resolve("pending-prices.json")).load())
         .containsExactly(new PendingPrice("exgr", LocalDate.of(2027, 1, 1), new BigDecimal("1.5")));
     assertThat(directory.resolve("banktivity-imports")).doesNotExist();
+  }
+
+  /** One bank, and one site that only has prices. */
+  private static final String UOB_AND_YAHOO =
+      """
+      {"uob": {"bitwarden": "UOB", "accounts": [{"id": "1", "banktivityAccount": "a"}]},
+       "yahoo": {"funds": {"EXGR.SI": "exgr"}}}
+      """;
+
+  private Path pendingFile() {
+    return directory.resolve("pending-prices.json");
+  }
+
+  private void yahooGives(FundPrice... prices) throws Exception {
+    when(yahooService.download(any(), any(), any(), any()))
+        .thenReturn(new SiteResult(List.of(), List.of(prices), List.of()));
+  }
+
+  private DirectImporter importer() {
+    DirectImporter importer = mock(DirectImporter.class);
+    when(importer.whyNotReady()).thenReturn(Optional.empty());
+    ReflectionTestUtils.setField(application, "directImporter", importer);
+    return importer;
+  }
+
+  @Test
+  void aWrongOnlyEndsTheRunBeforeTheConfigIsRead(CapturedOutput output) {
+    assertThatThrownBy(() -> run("not json", "--only=price")).hasMessage("exit code 1");
+
+    assertThat(output).contains("--only=prices or --only=transactions");
+    assertThat(output).doesNotContain("CONFIGURATION PROBLEMS");
+  }
+
+  @Test
+  void aConfigProblemEndsTheRunWithExitCode1() {
+    assertThatThrownBy(() -> run("not json")).hasMessage("exit code 1");
+
+    verifyNoInteractions(bitwarden, openBrowsers);
+  }
+
+  @Test
+  void openBanktivityStopsARunThatWantsTransactions() {
+    DirectImporter importer = importer();
+    when(importer.whyNotReady()).thenReturn(Optional.of("Close Banktivity first"));
+
+    assertThatThrownBy(() -> run(UOB_AND_YAHOO)).hasMessage("exit code 1");
+
+    verifyNoInteractions(bitwarden, openBrowsers);
+  }
+
+  @Test
+  void onlyPricesNeitherChecksForTheImportNorLogsInToTheBank() throws Exception {
+    yahooGives(examplePrice());
+    DirectImporter importer = importer();
+    when(writer.importPrices(any(), any())).thenReturn(new ImportResult(1, 0, 0));
+
+    run(UOB_AND_YAHOO, "--only=prices", "--dedup-report=" + directory.resolve("dedup.md"));
+
+    verify(writer).importPrices(eq("exgr"), any());
+    verifyNoInteractions(importer, uobService, filter);
+    verify(bitwarden, never()).checkVaultAccess();
+    assertThat(directory.resolve("dedup.md")).doesNotExist();
+  }
+
+  @Test
+  void onlyTransactionsLeavesThePendingPricesAlone() throws Exception {
+    when(uobService.download(any(), any(), any(), any()))
+        .thenReturn(new SiteResult(List.of(), List.of(), List.of()));
+    DirectImporter importer = importer();
+    when(importer.run(any(), any(), any(), any(), any())).thenReturn(new DirectImporter.Result());
+    ReflectionTestUtils.setField(
+        application,
+        "transactionDeduplicationService",
+        mock(TransactionDeduplicationService.class));
+    Files.writeString(pendingFile(), "{not json");
+
+    run(UOB_AND_YAHOO, "--only=transactions");
+
+    verify(importer).run(any(), any(), any(), any(), any());
+    verifyNoInteractions(yahooService, writer);
+    assertThat(pendingFile()).hasContent("{not json");
+  }
+
+  @Test
+  void pendingPricesAreWrittenEvenWhenEverySiteFails(CapturedOutput output) throws Exception {
+    when(yahooService.download(any(), any(), any(), any()))
+        .thenThrow(new IllegalStateException("down"));
+    when(writer.importPrices(any(), any())).thenReturn(new ImportResult(1, 0, 0));
+    new PendingPrices(pendingFile())
+        .save(List.of(new PendingPrice("exgr", LocalDate.of(2026, 12, 30), BigDecimal.ONE)));
+
+    assertThatThrownBy(() -> run(UOB_AND_YAHOO, "--only=prices")).hasMessage("exit code 1");
+
+    verify(writer).importPrices("exgr", Map.of(LocalDate.of(2026, 12, 30), BigDecimal.ONE));
+    assertThat(pendingFile()).doesNotExist();
+    assertThat(output).contains("yahoo: down", "Prices: 1 imported");
+  }
+
+  @Test
+  void pricesAreWrittenWhenTheImportFails(CapturedOutput output) throws Exception {
+    when(writer.importPrices(any(), any())).thenReturn(new ImportResult(1, 0, 0));
+    Runnable failing =
+        () -> {
+          throw new IllegalStateException("the import could not be prepared");
+        };
+
+    assertThatThrownBy(
+            () -> importOneTransaction(new AtomicBoolean(), failing, List.of(examplePrice())))
+        .hasMessage("exit code 1");
+
+    verify(writer, never()).importAll(any());
+    verify(writer).importPrices(eq("exgr"), any());
+    assertThat(output)
+        .contains("Transactions: the import could not be prepared", "Prices: 1 imported");
+  }
+
+  @Test
+  void aProblemAtOneSiteOrAPendingPriceIsNoFailure(CapturedOutput output) throws Exception {
+    when(yahooService.download(any(), any(), any(), any()))
+        .thenReturn(
+            new SiteResult(List.of(), List.of(examplePrice()), List.of("no price for [X.SI]")));
+    when(writer.importPrices(any(), any())).thenThrow(new BanktivityException("refused"));
+
+    run(UOB_AND_YAHOO, "--only=prices");
+
+    assertThat(output).contains("yahoo: no price for [X.SI]", "1 pending");
+    assertThat(pendingFile()).exists();
+  }
+
+  @Test
+  void aDryRunShowsThePricesAndLeavesThePendingFileAlone() throws Exception {
+    FundPrice other = new FundPrice("othr", "Other Fund", BigDecimal.TWO, LocalDate.of(2027, 1, 1));
+    FundPrice conflicting =
+        new FundPrice("othr", "Other Fund", BigDecimal.TEN, LocalDate.of(2027, 1, 1));
+    yahooGives(examplePrice(), other, conflicting);
+    Files.writeString(pendingFile(), "{not json");
+
+    run(
+        UOB_AND_YAHOO,
+        "--only=prices",
+        "--import-plan=" + directory.resolve("plan.md"),
+        "--dedup-report=" + directory.resolve("dedup.md"));
+
+    assertThat(Files.readString(directory.resolve("plan.md")))
+        .contains("| exgr | 2027-01-01 | - | 1.5 |")
+        .contains("Two different prices for [othr] on 2027-01-01")
+        .doesNotContain("| othr |");
+    assertThat(directory.resolve("dedup.md")).doesNotExist();
+    assertThat(pendingFile()).hasContent("{not json");
+    verifyNoInteractions(writer);
   }
 
   private static FundPrice examplePrice() {
