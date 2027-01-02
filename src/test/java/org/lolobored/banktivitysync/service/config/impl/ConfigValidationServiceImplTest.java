@@ -2,195 +2,374 @@ package org.lolobored.banktivitysync.service.config.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
-import org.lolobored.banktivitysync.model.config.Account;
-import org.lolobored.banktivitysync.model.config.Bank;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
+import org.lolobored.banktivitysync.service.config.ConfigException;
+import org.lolobored.banktivitysync.service.config.ConfigReader;
 
 class ConfigValidationServiceImplTest {
 
-  private static final Set<String> SUPPORTED = Set.of("ocbc", "uob", "revolut", "metro");
+  /** An OCBC investment account whose transactions are imported. */
+  private static final String INVESTMENT =
+      """
+      {"id": "Wealth Portfolio", "type": "investment", "banktivityAccount": "ocbc funds",
+       "loanAccount": "ocbc loan", "importFrom": "2027-01-01",
+       "funds": {"Example Income Fund": "EXMPL"}}\
+      """;
+
+  private static final String PRICES_ONLY =
+      """
+      {"id": "0123456789", "type": "investment", "funds": {"Example Fund": "GLEX"}}\
+      """;
 
   private final FakeBanktivity banktivity = new FakeBanktivity();
   private final ConfigValidationServiceImpl service = new ConfigValidationServiceImpl(banktivity);
 
+  // --- valid ---
+
   @Test
   void validConfigHasNoProblems() throws Exception {
-    Account acc =
-        new ObjectMapper()
-            .readValue(
-                "{\"accountId\":\"501-234567-001\",\"accountName\":\"360 Account\"}",
-                Account.class);
-    acc.setType("DEBIT");
-    acc.setBanktivityAccount("ocbc-savings");
-    acc.setCurrency("SGD");
+    String account =
+        """
+        {"id": "360 Account", "type": "debit", "banktivityAccount": "ocbc-savings",
+         "currency": "SGD"}\
+        """;
 
-    assertThat(service.validate(List.of(bank("ocbc", acc)), SUPPORTED)).isEmpty();
+    assertThat(problems(site("ocbc", account))).isEmpty();
   }
 
   @Test
-  void validInvestmentAccount() throws Exception {
-    banktivity.accounts = Set.of("ocbc funds", "ocbc loan");
-
-    assertThat(service.validate(List.of(bank("ocbc", investment())), SUPPORTED)).isEmpty();
+  void anOcbcInvestmentAccountWithTransactions() throws Exception {
+    assertThat(problems(site("ocbc", INVESTMENT))).isEmpty();
   }
 
   @Test
-  void investmentSettingsAreRequired() throws Exception {
-    banktivity.accounts = Set.of("ocbc funds");
-    Account acc = investment();
-    acc.setFunds(null);
-    acc.setLoanAccount(null);
-    acc.setImportFrom(null);
-
-    assertThat(service.validate(List.of(bank("ocbc", acc)), SUPPORTED))
-        .hasSize(3)
-        .anyMatch(p -> p.contains("\"funds\" is required"))
-        .anyMatch(p -> p.contains("\"loanAccount\" is required"))
-        .anyMatch(p -> p.contains("\"importFrom\" is required"));
+  void aPricesOnlyInvestmentAccount() throws Exception {
+    assertThat(problems(site("great eastern", PRICES_ONLY))).isEmpty();
+    assertThat(problems(site("ocbc", PRICES_ONLY))).isEmpty();
   }
 
   @Test
-  void wrongInvestmentSettings() throws Exception {
-    banktivity.accounts = Set.of("ocbc funds");
-    Account acc = investment();
-    acc.setImportFrom("01/01/2027");
-
-    assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
-        .hasSize(3)
-        .anyMatch(p -> p.contains("only supported for OCBC"))
-        .anyMatch(p -> p.contains("must be yyyy-MM-dd"))
-        .anyMatch(p -> p.contains("\"loanAccount\" \"ocbc loan\" does not exist"));
-  }
-
-  private static Account investment() throws Exception {
-    return new ObjectMapper()
-        .readValue(
-            """
-            {"accountId": "wealth-1", "accountName": "Wealth Portfolio", "type": "INVESTMENT",
-             "banktivityAccount": "ocbc funds", "loanAccount": "ocbc loan",
-             "importFrom": "2027-01-01", "funds": {"Example Income Fund": "EXMPL"}}
-            """,
-            Account.class);
+  void yahooWithFunds() throws Exception {
+    assertThat(problems(yahoo("D05.SI", "D05.SI"))).isEmpty();
   }
 
   @Test
-  void unknownBankName() {
-    assertThat(service.validate(List.of(bank("hsbc", account("1"))), SUPPORTED))
+  void aSymbolInAnotherCaseThanBanktivitys() throws Exception {
+    assertThat(problems(yahoo("D05.SI", "d05.si"))).isEmpty();
+  }
+
+  @Test
+  void usernameAndPasswordReplaceBitwarden() throws Exception {
+    String json =
+        """
+        {"uob": {"username": "u", "password": "p",
+                 "accounts": [{"id": "1", "banktivityAccount": "uob-checking"}]}}\
+        """;
+
+    assertThat(problems(json)).isEmpty();
+  }
+
+  @Test
+  void theSampleHasNoProblems() throws Exception {
+    banktivity.accounts = allBanktivityAccountsOfTheSample();
+
+    assertThat(problems(sample())).isEmpty();
+  }
+
+  // --- sites ---
+
+  @Test
+  void unknownSite() throws Exception {
+    assertThat(problems(site("hsbc", account("1"))))
         .singleElement()
         .asString()
-        .contains("Bank [hsbc]: unknown bank name")
-        .contains("[metro, ocbc, revolut, uob]");
+        .contains("Site [hsbc]: unknown site")
+        .contains(
+            "[amex, comm bank, credit mutuel, great eastern, metro, ocbc, revolut, royal london,"
+                + " uob, westpac, yahoo]");
   }
 
   @Test
-  void disabledBanksAreNotChecked() {
-    Bank bank = bank("hsbc", account(null));
-    bank.setEnabled(false);
+  void aSiteWithALoginNeedsCredentials() throws Exception {
+    for (String credentials : List.of("", "\"username\": \"u\",", "\"password\": \"p\",")) {
+      String json = "{\"uob\": {" + credentials + " \"accounts\": [" + account("1") + "]}}";
 
-    assertThat(service.validate(List.of(bank), SUPPORTED)).isEmpty();
+      assertThat(problems(json))
+          .singleElement()
+          .asString()
+          .contains("Site [uob]: \"bitwarden\" is required");
+    }
   }
 
   @Test
-  void missingAccountsAndAccountId() {
-    Bank noAccounts = bank("uob");
-    noAccounts.setAccounts(null);
-
-    assertThat(service.validate(List.of(noAccounts, bank("metro", account(null))), SUPPORTED))
-        .containsExactly(
-            "Bank [uob]: \"accounts\" is missing. Use [] if the bank has none to list.",
-            "Bank [metro]: an account has no \"accountId\".");
+  void aSiteWithoutAccountNorFund() throws Exception {
+    assertThat(problems("{\"uob\": {\"bitwarden\": \"x\"}, \"yahoo\": {}}"))
+        .hasSize(2)
+        .allMatch(p -> p.contains("nothing to do"));
   }
 
   @Test
-  void ocbcNeedsAccountNameAndType() {
-    assertThat(service.validate(List.of(bank("ocbc", account("1"))), SUPPORTED))
-        .anySatisfy(p -> assertThat(p).contains("\"accountName\" is required for OCBC"))
-        .anySatisfy(
-            p -> assertThat(p).contains("\"type\" (DEBIT, CREDIT or INVESTMENT) is required"));
+  void siteFundsAreOnlyForYahoo() throws Exception {
+    String json = "{\"ocbc\": {\"bitwarden\": \"x\", \"funds\": {\"F\": \"EXMPL\"}}}";
+
+    assertThat(problems(json))
+        .singleElement()
+        .asString()
+        .contains("\"funds\" belongs in an account");
   }
 
   @Test
-  void revolutNeedsStatementsDirectory() {
-    assertThat(service.validate(List.of(bank("revolut")), SUPPORTED))
+  void yahooHasNoAccounts() throws Exception {
+    String json =
+        """
+        {"yahoo": {"funds": {"D05.SI": "d05.si"},
+                   "accounts": [{"id": "1", "banktivityAccount": "uob-checking"}]}}\
+        """;
+
+    assertThat(problems(json)).singleElement().asString().contains("\"accounts\" isn't used");
+  }
+
+  @Test
+  void revolutNeedsStatementsDirectory() throws Exception {
+    assertThat(problems("{\"revolut\": {\"accounts\": [" + account("1") + "]}}"))
         .singleElement()
         .asString()
         .contains("\"statementsDirectory\" is required");
   }
 
   @Test
-  void badFieldValues() {
-    Account acc = account("1");
-    acc.setType("SAVINGS");
-    acc.setCurrency("XYZ1");
-    acc.setDateTolerance(-1);
-    acc.setDescriptionSimilarity(1.5);
+  void disabledSitesAreNotChecked() throws Exception {
+    assertThat(problems("{\"hsbc\": {\"enabled\": false}}")).isEmpty();
+    assertThat(banktivity.calls).isZero();
+  }
 
-    assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
-        .hasSize(4)
-        .anySatisfy(p -> assertThat(p).contains("must be DEBIT, CREDIT or INVESTMENT"))
-        .anySatisfy(p -> assertThat(p).contains("not an ISO 4217 code"))
-        .anySatisfy(p -> assertThat(p).contains("\"dateTolerance\" must be 0 or more"))
-        .anySatisfy(p -> assertThat(p).contains("\"descriptionSimilarity\" must be above 0"));
+  // --- accounts ---
+
+  @Test
+  void anAccountNeedsAnId() throws Exception {
+    assertThat(problems(site("uob", "{\"banktivityAccount\": \"uob-checking\"}")))
+        .singleElement()
+        .asString()
+        .contains("Site [uob]: an account has no \"id\"");
   }
 
   @Test
-  void duplicateAccount() {
-    assertThat(service.validate(List.of(bank("uob", account("1"), account("1"))), SUPPORTED))
+  void anOcbcAccountNeedsAType() throws Exception {
+    assertThat(problems(site("ocbc", account("1"))))
+        .singleElement()
+        .asString()
+        .contains("\"type\" (debit, credit or investment) is required");
+  }
+
+  @Test
+  void fundsNeedAnInvestmentAccount() throws Exception {
+    String account =
+        """
+        {"id": "1", "banktivityAccount": "uob-checking", "funds": {"F": "EXMPL"}}\
+        """;
+
+    assertThat(problems(site("uob", account)))
+        .singleElement()
+        .asString()
+        .contains("\"funds\" needs \"type\": \"investment\"");
+  }
+
+  @Test
+  void anInvestmentAccountNeedsFunds() throws Exception {
+    assertThat(problems(site("great eastern", "{\"id\": \"1\", \"type\": \"investment\"}")))
+        .singleElement()
+        .asString()
+        .contains("\"funds\" is required");
+  }
+
+  @Test
+  void emptyFundNamesAndSymbols() throws Exception {
+    String account =
+        """
+        {"id": "1", "type": "investment", "funds": {"F": "", "": "GLEX", "G": null}}\
+        """;
+
+    assertThat(problems(site("great eastern", account)))
+        .hasSize(3)
+        .allMatch(p -> p.contains("empty name or symbol"));
+  }
+
+  @Test
+  void anotherAccountNeedsABanktivityAccount() throws Exception {
+    assertThat(problems(site("uob", "{\"id\": \"1\"}")))
+        .singleElement()
+        .asString()
+        .contains("Site [uob], account [1]: \"banktivityAccount\" is required");
+  }
+
+  @Test
+  void importedInvestmentsNeedImportFrom() throws Exception {
+    String account = INVESTMENT.replace("\"importFrom\": \"2027-01-01\",", "");
+
+    assertThat(problems(site("ocbc", account)))
+        .singleElement()
+        .asString()
+        .contains("\"importFrom\" is required");
+  }
+
+  @Test
+  void importFromIsADate() throws Exception {
+    assertThat(problems(site("ocbc", INVESTMENT.replace("2027-01-01", "01/01/2027"))))
+        .singleElement()
+        .asString()
+        .contains("must be yyyy-MM-dd");
+  }
+
+  @Test
+  void importedOcbcInvestmentsNeedALoanAccount() throws Exception {
+    String account = INVESTMENT.replace("\"loanAccount\": \"ocbc loan\",", "");
+
+    assertThat(problems(site("ocbc", account)))
+        .singleElement()
+        .asString()
+        .contains("\"loanAccount\" is required");
+  }
+
+  @Test
+  void investmentTransactionsAreOnlyForOcbc() throws Exception {
+    assertThat(problems(site("great eastern", INVESTMENT)))
+        .singleElement()
+        .asString()
+        .contains("transactions are only supported for OCBC");
+  }
+
+  @Test
+  void theLoanAccountExistsInBanktivity() throws Exception {
+    assertThat(problems(site("ocbc", INVESTMENT.replace("ocbc loan", "typo"))))
+        .singleElement()
+        .asString()
+        .contains("\"loanAccount\" \"typo\" does not exist");
+  }
+
+  @Test
+  void anUnknownSymbolInAnAccount() throws Exception {
+    assertThat(problems(site("ocbc", INVESTMENT.replace("EXMPL", "nope"))))
+        .singleElement()
+        .asString()
+        .contains("account [Wealth Portfolio]")
+        .contains("\"nope\"")
+        .contains("Example Income Fund")
+        .contains("[D05.SI, EXMPL, GLEX, RLEX]");
+  }
+
+  @Test
+  void anUnknownSymbolAtYahoo() throws Exception {
+    assertThat(problems(yahoo("ABC.SI", "xyz")))
+        .singleElement()
+        .asString()
+        .contains("\"xyz\"")
+        .contains("ABC.SI")
+        .contains("[D05.SI, EXMPL, GLEX, RLEX]");
+  }
+
+  @Test
+  void securitiesAreReadOnce() throws Exception {
+    String json =
+        "{\"ocbc\": {\"bitwarden\": \"x\", \"accounts\": ["
+            + INVESTMENT
+            + "]}, \"yahoo\": {\"funds\": {\"D05.SI\": \"d05.si\"}}}";
+
+    assertThat(problems(json)).isEmpty();
+    assertThat(banktivity.securitiesCalls).isEqualTo(1);
+  }
+
+  @Test
+  void securitiesAreNotReadWithoutFunds() throws Exception {
+    problems(site("uob", account("1")));
+
+    assertThat(banktivity.securitiesCalls).isZero();
+  }
+
+  @Test
+  void anAccountListedTwice() throws Exception {
+    assertThat(problems(site("uob", account("1") + "," + account("1"))))
         .singleElement()
         .asString()
         .contains("listed twice");
   }
 
   @Test
-  void banktivityAccountIsRequired() {
-    Account acc = account("1");
-    acc.setBanktivityAccount(null);
+  void twoOcbcIdsThatAreTheSameOnTheWebsite() throws Exception {
+    String accounts =
+        """
+        {"id": "360 Account", "type": "debit", "banktivityAccount": "ocbc-savings"},
+        {"id": "360-account", "type": "debit", "banktivityAccount": "ocbc-savings"}\
+        """;
 
-    assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
+    assertThat(problems(site("ocbc", accounts)))
         .singleElement()
         .asString()
-        .contains("Bank [uob], account [1]: \"banktivityAccount\" is required");
+        .contains("listed twice");
+  }
+
+  /** Statements and their settings are found by id, whichever site they come from. */
+  @Test
+  void theSameIdAtTwoSites() throws Exception {
+    String json =
+        """
+        {"uob": {"bitwarden": "x",
+                 "accounts": [{"id": "AB-1", "banktivityAccount": "uob-checking"}]},
+         "ocbc": {"bitwarden": "x",
+                  "accounts": [{"id": "AB-1", "type": "debit",
+                                "banktivityAccount": "ocbc-savings"}]}}\
+        """;
+
+    assertThat(problems(json)).singleElement().asString().contains("listed twice");
   }
 
   @Test
-  void olderDedupSettingIsStillAccepted() throws Exception {
-    Account acc =
-        new ObjectMapper()
-            .readValue(
-                "{\"accountId\":\"1\",\"dedup\":true,\"banktivityAccount\":\"uob-checking\"}",
-                Account.class);
+  void badFieldValues() throws Exception {
+    String account =
+        """
+        {"id": "1", "type": "savings", "banktivityAccount": "uob-checking", "currency": "XYZ1",
+         "dateTolerance": -1, "descriptionSimilarity": 1.5}\
+        """;
 
-    assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED)).isEmpty();
+    assertThat(problems(site("uob", account)))
+        .hasSize(4)
+        .anySatisfy(p -> assertThat(p).contains("must be debit, credit or investment"))
+        .anySatisfy(p -> assertThat(p).contains("not an ISO 4217 code"))
+        .anySatisfy(p -> assertThat(p).contains("\"dateTolerance\" must be 0 or more"))
+        .anySatisfy(p -> assertThat(p).contains("\"descriptionSimilarity\" must be above 0"));
   }
 
-  @Test
-  void banktivityAccountMissingFromBanktivity() {
-    Account acc = account("1");
-    acc.setBanktivityAccount("uob-typo");
+  // --- Banktivity ---
 
-    assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
+  @Test
+  void banktivityAccountMissingFromBanktivity() throws Exception {
+    banktivity.accounts = Set.of("ocbc-savings", "uob-checking");
+    String account = "{\"id\": \"1\", \"banktivityAccount\": \"uob-typo\"}";
+
+    assertThat(problems(site("uob", account)))
         .singleElement()
         .asString()
-        .contains("Bank [uob], account [1]: \"banktivityAccount\" \"uob-typo\" does not exist")
+        .contains("Site [uob], account [1]: \"banktivityAccount\" \"uob-typo\" does not exist")
         .contains("[ocbc-savings, uob-checking]");
   }
 
   @Test
-  void banktivityUnreadable() {
+  void banktivityUnreadable() throws Exception {
     banktivity.failure = new BanktivityException("banktivity-cli failed: No such file");
-    Account acc = account("1");
-    acc.setBanktivityAccount("uob-checking");
 
-    assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
+    assertThat(problems(site("uob", account("1"))))
         .singleElement()
         .asString()
         .contains("Banktivity could not be read")
@@ -198,34 +377,60 @@ class ConfigValidationServiceImplTest {
   }
 
   @Test
-  void banktivityIsNotReadWhenNoBankIsEnabled() {
-    Bank bank = bank("uob", account("1"));
-    bank.setEnabled(false);
+  void unreadableBanktivityIsReportedOnce() throws Exception {
+    banktivity.failure = new BanktivityException("banktivity-cli failed");
+    banktivity.securitiesFailure = banktivity.failure;
 
-    service.validate(List.of(bank), SUPPORTED);
-
-    assertThat(banktivity.calls).isZero();
+    assertThat(problems(site("ocbc", INVESTMENT)))
+        .singleElement()
+        .asString()
+        .contains("Banktivity could not be read");
   }
 
-  private static Bank bank(String name, Account... accounts) {
-    Bank bank = new Bank();
-    bank.setName(name);
-    bank.setAccounts(new ArrayList<>(List.of(accounts)));
-    return bank;
+  private List<String> problems(String json) throws ConfigException {
+    return service.validate(ConfigReader.read(json));
   }
 
-  private static Account account(String id) {
-    Account account = new Account();
-    account.setAccountId(id);
-    account.setBanktivityAccount("uob-checking");
-    return account;
+  private static String site(String name, String accounts) {
+    return "{\"" + name + "\": {\"bitwarden\": \"x\", \"accounts\": [" + accounts + "]}}";
+  }
+
+  private static String account(String id) {
+    return "{\"id\": \"" + id + "\", \"banktivityAccount\": \"uob-checking\"}";
+  }
+
+  private static String yahoo(String ticker, String symbol) {
+    return "{\"yahoo\": {\"funds\": {\"" + ticker + "\": \"" + symbol + "\"}}}";
+  }
+
+  private static String sample() throws IOException {
+    return Files.readString(Path.of("banktivity-sync.json.sample"));
+  }
+
+  private static Set<String> allBanktivityAccountsOfTheSample()
+      throws IOException, ConfigException {
+    return ConfigReader.read(sample()).stream()
+        .flatMap(s -> s.getAccounts().stream())
+        .flatMap(a -> Stream.of(a.getBanktivityAccount(), a.getLoanAccount()))
+        .filter(Objects::nonNull)
+        .collect(Collectors.toSet());
   }
 
   private static class FakeBanktivity implements BanktivityService {
 
+    Set<String> symbols = Set.of("EXMPL", "GLEX", "D05.SI", "RLEX");
+    BanktivityException securitiesFailure;
+    int securitiesCalls;
+
     @Override
     public List<org.lolobored.banktivitysync.model.banktivity.Security> securities() {
-      throw new UnsupportedOperationException();
+      securitiesCalls++;
+      if (securitiesFailure != null) throw securitiesFailure;
+      return symbols.stream()
+          .sorted()
+          .map(s ->
+              new org.lolobored.banktivitysync.model.banktivity.Security(s, "Security " + s, "SGD"))
+          .toList();
     }
 
     @Override
@@ -235,7 +440,7 @@ class ConfigValidationServiceImplTest {
     }
 
     BanktivityException failure;
-    Set<String> accounts = Set.of("ocbc-savings", "uob-checking");
+    Set<String> accounts = Set.of("ocbc-savings", "uob-checking", "ocbc funds", "ocbc loan");
     int calls;
 
     @Override

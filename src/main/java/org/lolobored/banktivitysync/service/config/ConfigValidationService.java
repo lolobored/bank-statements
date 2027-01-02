@@ -1,19 +1,17 @@
 package org.lolobored.banktivitysync.service.config;
 
 import java.util.List;
-import java.util.Set;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 
-/** Checks the banks configuration before anything is scraped. */
+/** Checks the configuration before anything is scraped. */
 public interface ConfigValidationService {
 
   /**
    * Returns one human-readable problem per line, or an empty list when the configuration is usable.
-   * Only enabled banks are checked. Banktivity is read (once) only when an enabled account sets
-   * {@code banktivityAccount}.
+   * Banktivity is read only for what the configuration names in it: its accounts once, its
+   * securities once and only if a fund is configured.
    *
-   * @param banks the parsed configuration
-   * @param supportedBankNames bank names the application knows how to scrape
+   * @param sites the sites of the configuration, as {@link ConfigReader} returns them
    */
-  List<String> validate(List<Bank> banks, Set<String> supportedBankNames);
+  List<String> validate(List<Site> sites);
 }

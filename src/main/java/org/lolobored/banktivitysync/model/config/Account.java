@@ -1,39 +1,45 @@
 package org.lolobored.banktivitysync.model.config;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import lombok.Data;
-import org.lolobored.banktivitysync.utils.AccountUtils;
 
 @Data
-// an older switch: duplicates are always checked now
-@JsonIgnoreProperties("dedup")
 public class Account {
-  public static String DEBIT = "DEBIT";
-  public static String CREDIT = "CREDIT";
-  public static String INVESTMENT = "INVESTMENT";
+  public static final String DEBIT = "DEBIT";
+  public static final String CREDIT = "CREDIT";
+  public static final String INVESTMENT = "INVESTMENT";
 
-  private String accountName;
-  private String accountId;
+  // what the site itself calls the account: its number, or for OCBC its name on the dashboard
+  private String id;
+  // upper case
   private String type;
-  private String banktivitySuffix;
+  // the account's name in Banktivity, where its transactions are created
+  private String banktivityAccount;
+  // INVESTMENT only: the name in Banktivity of the loan that finances the funds
+  private String loanAccount;
+  // INVESTMENT only: yyyy-MM-dd, nothing older is imported
+  private String importFrom;
+  // INVESTMENT only: Banktivity's symbol by the site's fund name
+  private Map<String, String> funds = new LinkedHashMap<>();
   // ISO 4217 currency code — overrides the hardcoded default in the conversion service
   private String currency;
   // duplicate detection: max days a re-downloaded transaction's date may differ (default: 5)
   private Integer dateTolerance;
   // duplicate detection: minimum Jaro-Winkler similarity for label match (default: 0.85)
   private Double descriptionSimilarity;
-  // the account's name in Banktivity, where its transactions are created
-  private String banktivityAccount;
 
-  // INVESTMENT only: Banktivity's symbol by the bank's fund name
-  private Map<String, String> funds;
-  // INVESTMENT only: the name in Banktivity of the loan that finances the funds
-  private String loanAccount;
-  // INVESTMENT only: yyyy-MM-dd, nothing older is imported
-  private String importFrom;
+  public void setType(String type) {
+    this.type = type == null ? null : type.toUpperCase(Locale.ROOT);
+  }
 
-  private void setAccountName(String accountName) {
-    this.accountName = AccountUtils.getCleanedAccount(accountName);
+  public void setFunds(Map<String, String> funds) {
+    this.funds = funds == null ? new LinkedHashMap<>() : funds;
+  }
+
+  /** Without a Banktivity account, only the prices of its funds are wanted. */
+  public boolean importsTransactions() {
+    return banktivityAccount != null;
   }
 }

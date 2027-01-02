@@ -5,7 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import org.apache.commons.lang3.StringUtils;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.bitwarden.BitwardenService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,16 +43,16 @@ public class BitwardenServiceImpl implements BitwardenService {
   }
 
   @Override
-  public void resolveCredentials(Bank bank) throws IOException, InterruptedException {
-    if (StringUtils.isEmpty(bank.getBitwardenItemName())) {
+  public void resolveCredentials(Site site) throws IOException, InterruptedException {
+    if (StringUtils.isEmpty(site.getBitwarden())) {
       return;
     }
     logger.debug(
         "Fetching credentials for [{}] from Bitwarden item [{}]",
-        bank.getName(),
-        bank.getBitwardenItemName());
-    String json = runBwCommand(bank.getBitwardenItemName());
-    applyCredentials(bank, json);
+        site.getName(),
+        site.getBitwarden());
+    String json = runBwCommand(site.getBitwarden());
+    applyCredentials(site, json);
   }
 
   String runBwCommand(String itemName) throws IOException, InterruptedException {
@@ -72,18 +72,18 @@ public class BitwardenServiceImpl implements BitwardenService {
     return stdout;
   }
 
-  void applyCredentials(Bank bank, String json) throws IOException {
+  void applyCredentials(Site site, String json) throws IOException {
     JsonNode root = objectMapper.readTree(json);
 
     JsonNode login = root.get("login");
     if (login != null) {
       JsonNode username = login.get("username");
       if (username != null && !username.isNull()) {
-        bank.setUsername(username.asText());
+        site.setUsername(username.asText());
       }
       JsonNode password = login.get("password");
       if (password != null && !password.isNull()) {
-        bank.setPassword(password.asText());
+        site.setPassword(password.asText());
       }
     }
 
@@ -93,8 +93,8 @@ public class BitwardenServiceImpl implements BitwardenService {
         String name = field.path("name").asText();
         String value = field.path("value").asText();
         switch (name) {
-          case "securityPin" -> bank.setSecurityPin(value);
-          case "securityCode" -> bank.setSecurityCode(value);
+          case "securityPin" -> site.setSecurityPin(value);
+          case "securityCode" -> site.setSecurityCode(value);
         }
       }
     }

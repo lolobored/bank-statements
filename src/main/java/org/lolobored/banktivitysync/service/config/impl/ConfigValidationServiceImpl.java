@@ -3,23 +3,27 @@ package org.lolobored.banktivitysync.service.config.impl;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Currency;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
+import org.lolobored.banktivitysync.model.banktivity.Security;
 import org.lolobored.banktivitysync.model.config.Account;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.KnownSite;
+import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.config.ConfigValidationService;
+import org.lolobored.banktivitysync.utils.AccountUtils;
 import org.springframework.stereotype.Service;
 
 @Service
 public class ConfigValidationServiceImpl implements ConfigValidationService {
 
-  private static final String OCBC = "ocbc";
-  private static final String REVOLUT = "revolut";
   private static final Set<String> TYPES =
       Set.of(Account.DEBIT, Account.CREDIT, Account.INVESTMENT);
 
@@ -29,177 +33,243 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
     this.banktivityService = banktivityService;
   }
 
-  @Override
-  public List<String> validate(List<Bank> banks, Set<String> supportedBankNames) {
-    List<String> problems = new ArrayList<>();
-    Set<String> accountKeys = new HashSet<>();
-    // Banktivity account → where it is used and in which field, checked against Banktivity at the
-    // end
-    List<String[]> banktivityAccounts = new ArrayList<>();
+  /** A Banktivity account the config names, checked against Banktivity at the end. */
+  private record WantedAccount(String name, String where, String field) {}
 
-    for (Bank bank : banks) {
-      if (!bank.isEnabled()) continue;
-      String bankName = bank.getName();
-      if (bankName == null || bankName.isBlank()) {
-        problems.add(
-            "A bank has no \"name\". Supported banks: " + new TreeSet<>(supportedBankNames));
-        continue;
-      }
-      String where = "Bank [" + bankName + "]";
-      if (!supportedBankNames.contains(bankName)) {
-        problems.add(
-            where
-                + ": unknown bank name. Supported banks: "
-                + new TreeSet<>(supportedBankNames)
-                + ". Set \"enabled\": false to keep it in the file without running it.");
-      }
-      if (REVOLUT.equals(bankName) && isBlank(bank.getStatementsDirectory())) {
-        problems.add(
-            where
-                + ": \"statementsDirectory\" is required (the folder where Revolut CSVs are"
-                + " downloaded).");
-      }
-      if (bank.getAccounts() == null) {
-        problems.add(where + ": \"accounts\" is missing. Use [] if the bank has none to list.");
-        continue;
-      }
+  /** A symbol the config names, checked against Banktivity at the end. */
+  private record WantedSymbol(String symbol, String fund, String where) {}
 
-      for (Account account : bank.getAccounts()) {
-        if (isBlank(account.getAccountId())) {
-          problems.add(where + ": an account has no \"accountId\".");
-          continue;
-        }
-        String acc = where + ", account [" + account.getAccountId() + "]";
-
-        String key =
-            account.getAccountId()
-                + (account.getBanktivitySuffix() != null
-                    ? "-" + account.getBanktivitySuffix()
-                    : "");
-        if (!accountKeys.add(key)) {
-          problems.add(acc + ": listed twice (same accountId and banktivitySuffix).");
-        }
-
-        String type = account.getType();
-        if (type != null && !TYPES.contains(type)) {
-          problems.add(
-              acc + ": \"type\" must be DEBIT, CREDIT or INVESTMENT, not \"" + type + "\".");
-        }
-        if (Account.INVESTMENT.equals(type)) {
-          checkInvestment(bankName, account, acc, problems);
-          if (!isBlank(account.getLoanAccount())) {
-            banktivityAccounts.add(new String[] {account.getLoanAccount(), acc, "loanAccount"});
-          }
-        }
-        if (OCBC.equals(bankName)) {
-          if (isBlank(account.getAccountName())) {
-            problems.add(
-                acc
-                    + ": \"accountName\" is required for OCBC (the account's name on the OCBC"
-                    + " website).");
-          }
-          if (type == null) {
-            problems.add(acc + ": \"type\" (DEBIT, CREDIT or INVESTMENT) is required for OCBC.");
-          }
-        }
-
-        if (account.getCurrency() != null) {
-          try {
-            Currency.getInstance(account.getCurrency());
-          } catch (IllegalArgumentException e) {
-            problems.add(
-                acc
-                    + ": \"currency\" \""
-                    + account.getCurrency()
-                    + "\" is not an ISO 4217 code (e.g. EUR, SGD).");
-          }
-        }
-        if (account.getDateTolerance() != null && account.getDateTolerance() < 0) {
-          problems.add(acc + ": \"dateTolerance\" must be 0 or more.");
-        }
-        Double similarity = account.getDescriptionSimilarity();
-        if (similarity != null && (similarity <= 0 || similarity > 1)) {
-          problems.add(acc + ": \"descriptionSimilarity\" must be above 0 and at most 1.");
-        }
-
-        if (isBlank(account.getBanktivityAccount())) {
-          problems.add(
-              acc
-                  + ": \"banktivityAccount\" is required (the account's name in Banktivity, where"
-                  + " its transactions are created).");
-        } else {
-          banktivityAccounts.add(
-              new String[] {account.getBanktivityAccount(), acc, "banktivityAccount"});
-        }
-      }
-    }
-
-    if (!banktivityAccounts.isEmpty()) {
-      checkBanktivityAccounts(banktivityAccounts, problems);
-    }
-    return problems;
+  /** What was found in the sites checked so far. */
+  private static class Found {
+    final List<String> problems = new ArrayList<>();
+    final Set<String> ids = new HashSet<>();
+    // OCBC's ids as they are compared with the names on its website
+    final Set<String> ocbcNames = new HashSet<>();
+    final List<WantedAccount> accounts = new ArrayList<>();
+    final List<WantedSymbol> symbols = new ArrayList<>();
   }
 
-  private static void checkInvestment(
-      String bankName, Account account, String acc, List<String> problems) {
-    if (!OCBC.equals(bankName)) {
-      problems.add(acc + ": \"type\" INVESTMENT is only supported for OCBC.");
+  @Override
+  public List<String> validate(List<Site> sites) {
+    Found found = new Found();
+    sites.forEach(site -> checkSite(site, found));
+    if (!found.accounts.isEmpty()) {
+      checkBanktivityAccounts(found.accounts, found.problems);
     }
-    if (account.getFunds() == null || account.getFunds().isEmpty()) {
-      problems.add(
-          acc
-              + ": \"funds\" is required for INVESTMENT (Banktivity's symbol for each fund name on"
-              + " the OCBC website).");
+    if (!found.symbols.isEmpty()) {
+      checkSymbols(found.symbols, found.problems);
+    }
+    return found.problems;
+  }
+
+  private static void checkSite(Site site, Found found) {
+    String where = "Site [" + site.getName() + "]";
+    Optional<KnownSite> known = KnownSite.find(site.getName());
+    if (known.isEmpty()) {
+      found.problems.add(
+          where
+              + ": unknown site. Supported sites: "
+              + Arrays.stream(KnownSite.values())
+                  .map(KnownSite::key)
+                  .collect(Collectors.toCollection(TreeSet::new))
+              + ". Set \"enabled\": false to keep it in the file without running it.");
+      return;
+    }
+    KnownSite kind = known.get();
+    if (kind.hasLogin()
+        && isBlank(site.getBitwarden())
+        && (isBlank(site.getUsername()) || isBlank(site.getPassword()))) {
+      found.problems.add(where + ": \"bitwarden\" is required (or \"username\" and \"password\").");
+    }
+    if (kind == KnownSite.REVOLUT && isBlank(site.getStatementsDirectory())) {
+      found.problems.add(
+          where
+              + ": \"statementsDirectory\" is required (the folder where Revolut CSVs are"
+              + " downloaded).");
+    }
+    if (site.getAccounts().isEmpty() && site.getFunds().isEmpty()) {
+      found.problems.add(where + ": nothing to do, as it has no account and no fund.");
+    }
+
+    if (kind == KnownSite.YAHOO) {
+      if (!site.getAccounts().isEmpty()) {
+        found.problems.add(where + ": \"accounts\" isn't used: list the tickers in \"funds\".");
+      }
+      checkFunds(site.getFunds(), where, found);
+      return;
+    }
+    if (!site.getFunds().isEmpty()) {
+      found.problems.add(where + ": \"funds\" belongs in an account, except for yahoo.");
+    }
+    site.getAccounts().forEach(account -> checkAccount(kind, account, where, found));
+  }
+
+  private static void checkAccount(KnownSite site, Account account, String siteWhere, Found found) {
+    List<String> problems = found.problems;
+    if (isBlank(account.getId())) {
+      problems.add(siteWhere + ": an account has no \"id\".");
+      return;
+    }
+    String where = siteWhere + ", account [" + account.getId() + "]";
+
+    // statements are matched to their settings by id alone, whichever site they come from
+    boolean listedTwice = !found.ids.add(account.getId());
+    if (site == KnownSite.OCBC) {
+      listedTwice |= !found.ocbcNames.add(AccountUtils.getCleanedAccount(account.getId()));
+    }
+    if (listedTwice) {
+      problems.add(where + ": listed twice (same \"id\").");
+    }
+
+    String type = account.getType();
+    if (type != null && !TYPES.contains(type)) {
+      problems.add(where + ": \"type\" must be debit, credit or investment, not \"" + type + "\".");
+    }
+    if (site == KnownSite.OCBC && type == null) {
+      problems.add(where + ": \"type\" (debit, credit or investment) is required for OCBC.");
+    }
+
+    if (account.getCurrency() != null) {
+      try {
+        Currency.getInstance(account.getCurrency());
+      } catch (IllegalArgumentException e) {
+        problems.add(
+            where
+                + ": \"currency\" \""
+                + account.getCurrency()
+                + "\" is not an ISO 4217 code (e.g. EUR, SGD).");
+      }
+    }
+    if (account.getDateTolerance() != null && account.getDateTolerance() < 0) {
+      problems.add(where + ": \"dateTolerance\" must be 0 or more.");
+    }
+    Double similarity = account.getDescriptionSimilarity();
+    if (similarity != null && (similarity <= 0 || similarity > 1)) {
+      problems.add(where + ": \"descriptionSimilarity\" must be above 0 and at most 1.");
+    }
+
+    checkFunds(account.getFunds(), where, found);
+    if (Account.INVESTMENT.equals(type)) {
+      if (account.getFunds().isEmpty()) {
+        problems.add(
+            where
+                + ": \"funds\" is required for an investment account (Banktivity's symbol for each"
+                + " fund name on the website).");
+      }
+      if (account.importsTransactions()) {
+        checkImportedInvestment(site, account, where, found);
+      }
     } else {
-      account
-          .getFunds()
-          .forEach((fund, symbol) -> {
-            if (isBlank(fund) || isBlank(symbol)) {
-              problems.add(acc + ": \"funds\" has an empty name or symbol.");
-            }
-          });
+      if (!account.getFunds().isEmpty()) {
+        problems.add(where + ": \"funds\" needs \"type\": \"investment\".");
+      }
+      if (!account.importsTransactions()) {
+        problems.add(
+            where
+                + ": \"banktivityAccount\" is required (the account's name in Banktivity, where its"
+                + " transactions are created).");
+      }
     }
-    if (isBlank(account.getLoanAccount())) {
-      problems.add(
-          acc + ": \"loanAccount\" is required for INVESTMENT (the loan's name in Banktivity).");
+    if (account.importsTransactions()) {
+      found.accounts.add(
+          new WantedAccount(account.getBanktivityAccount(), where, "banktivityAccount"));
+    }
+  }
+
+  private static void checkImportedInvestment(
+      KnownSite site, Account account, String where, Found found) {
+    if (site != KnownSite.OCBC) {
+      found.problems.add(
+          where
+              + ": transactions are only supported for OCBC investment accounts. Remove"
+              + " \"banktivityAccount\" to only write prices.");
+    } else if (isBlank(account.getLoanAccount())) {
+      found.problems.add(
+          where
+              + ": \"loanAccount\" is required to import an investment account (the loan's name in"
+              + " Banktivity).");
+    } else {
+      found.accounts.add(new WantedAccount(account.getLoanAccount(), where, "loanAccount"));
     }
     // required, as older dividends may already be in Banktivity in another account
     if (isBlank(account.getImportFrom())) {
-      problems.add(acc + ": \"importFrom\" is required for INVESTMENT (yyyy-MM-dd).");
+      found.problems.add(
+          where + ": \"importFrom\" is required to import an investment account (yyyy-MM-dd).");
       return;
     }
     try {
       LocalDate.parse(account.getImportFrom());
     } catch (DateTimeParseException e) {
-      problems.add(
-          acc + ": \"importFrom\" \"" + account.getImportFrom() + "\" must be yyyy-MM-dd.");
+      found.problems.add(
+          where + ": \"importFrom\" \"" + account.getImportFrom() + "\" must be yyyy-MM-dd.");
     }
   }
 
-  private void checkBanktivityAccounts(List<String[]> wanted, List<String> problems) {
+  private static void checkFunds(java.util.Map<String, String> funds, String where, Found found) {
+    funds.forEach((fund, symbol) -> {
+      if (isBlank(fund) || isBlank(symbol)) {
+        found.problems.add(where + ": \"funds\" has an empty name or symbol.");
+      } else {
+        found.symbols.add(new WantedSymbol(symbol, fund, where));
+      }
+    });
+  }
+
+  private void checkBanktivityAccounts(List<WantedAccount> wanted, List<String> problems) {
     Set<String> existing;
     try {
       existing = banktivityService.accountNames();
     } catch (BanktivityException e) {
-      problems.add(
-          "Banktivity could not be read: "
-              + e.getMessage()
-              + ". Check that banktivity-cli is installed (or pass --banktivity-cli) and that"
-              + " macOS lets this process read Banktivity's vault.");
+      unreadable(e, problems);
       return;
     }
-    for (String[] w : wanted) {
-      if (!existing.contains(w[0])) {
+    for (WantedAccount w : wanted) {
+      if (!existing.contains(w.name())) {
         problems.add(
-            w[1]
+            w.where()
                 + ": \""
-                + w[2]
+                + w.field()
                 + "\" \""
-                + w[0]
+                + w.name()
                 + "\" does not exist in Banktivity. Banktivity accounts: "
                 + new TreeSet<>(existing));
       }
     }
+  }
+
+  private void checkSymbols(List<WantedSymbol> wanted, List<String> problems) {
+    // banktivity-cli finds a symbol whatever its case
+    Set<String> existing = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+    try {
+      banktivityService.securities().stream()
+          .map(Security::symbol)
+          .filter(symbol -> !isBlank(symbol))
+          .forEach(existing::add);
+    } catch (BanktivityException e) {
+      unreadable(e, problems);
+      return;
+    }
+    for (WantedSymbol w : wanted) {
+      if (!existing.contains(w.symbol())) {
+        problems.add(
+            w.where()
+                + ": symbol \""
+                + w.symbol()
+                + "\" of fund \""
+                + w.fund()
+                + "\" does not exist in Banktivity. Banktivity symbols: "
+                + existing);
+      }
+    }
+  }
+
+  private static void unreadable(BanktivityException e, List<String> problems) {
+    String problem =
+        "Banktivity could not be read: "
+            + e.getMessage()
+            + ". Check that banktivity-cli is installed (or pass --banktivity-cli) and that macOS"
+            + " lets this process read Banktivity's vault.";
+    if (!problems.contains(problem)) problems.add(problem);
   }
 
   private static boolean isBlank(String s) {

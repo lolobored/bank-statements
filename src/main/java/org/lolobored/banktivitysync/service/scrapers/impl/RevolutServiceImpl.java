@@ -9,7 +9,7 @@ import java.util.List;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.lolobored.banktivitysync.model.Statement;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.conversion.RevolutCSVConversionService;
 import org.lolobored.banktivitysync.service.scrapers.RevolutService;
 import org.lolobored.banktivitysync.utils.FileUtility;
@@ -23,7 +23,7 @@ public class RevolutServiceImpl implements RevolutService {
   @Autowired private RevolutCSVConversionService revolutCSVConversionService;
 
   @Override
-  public List<Statement> downloadStatements(WebDriver webDriver, Bank bank, String downloadDir)
+  public List<Statement> downloadStatements(WebDriver webDriver, Site site, String downloadDir)
       throws InterruptedException, IOException, ParseException {
 
     /** Delete the download directory */
@@ -32,7 +32,7 @@ public class RevolutServiceImpl implements RevolutService {
     downloads.mkdirs();
 
     List<Statement> statements = new ArrayList<>();
-    String statementsDirectoryPath = bank.getStatementsDirectory();
+    String statementsDirectoryPath = site.getStatementsDirectory();
     File statementsDirectory = new File(statementsDirectoryPath);
     File tempDirectory = new File(downloadDir);
 
@@ -44,8 +44,8 @@ public class RevolutServiceImpl implements RevolutService {
       for (File statement : statementFiles) {
         if (statement.getName().startsWith("Revolut-")) {
           FileUtils.moveFileToDirectory(statement, tempDirectory, true);
-          String fileName = FileUtility.getDownloadedFilename(tempDirectory, bank.getWaitTime());
-          String csv = FileUtility.readDownloadedFile(tempDirectory, bank.getWaitTime());
+          String fileName = FileUtility.getDownloadedFilename(tempDirectory, site.getWaitTime());
+          String csv = FileUtility.readDownloadedFile(tempDirectory, site.getWaitTime());
           String accountName = StringUtils.substringBefore(fileName, "-Statement").toLowerCase();
           statements.add(
               revolutCSVConversionService.convertTableToTransactions(

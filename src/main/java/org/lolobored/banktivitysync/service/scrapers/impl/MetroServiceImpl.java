@@ -8,7 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.apache.commons.io.FileUtils;
 import org.lolobored.banktivitysync.model.Statement;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.conversion.MetroCSVConversionService;
 import org.lolobored.banktivitysync.service.scrapers.MetroService;
 import org.lolobored.banktivitysync.service.scrapers.pages.metro.MetroAccountInfo;
@@ -27,19 +27,19 @@ public class MetroServiceImpl implements MetroService {
   @Autowired private MetroCSVConversionService metroCSVConversionService;
 
   @Override
-  public List<Statement> downloadStatements(WebDriver webDriver, Bank bank, String downloadDir)
+  public List<Statement> downloadStatements(WebDriver webDriver, Site site, String downloadDir)
       throws InterruptedException, IOException, ParseException {
-    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(bank.getWaitTime()));
+    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(site.getWaitTime()));
 
     File downloads = new File(downloadDir);
     FileUtils.deleteDirectory(downloads);
     downloads.mkdirs();
 
     MetroLoginPage loginPage = new MetroLoginPage(webDriver, wait);
-    loginPage.submitUsername(bank.getConnectionUrl(), bank.getUsername());
+    loginPage.submitUsername(site.getUrl(), site.getUsername());
 
     MetroSecurityPage securityPage = new MetroSecurityPage(webDriver, wait);
-    securityPage.completeSecurityChallenge(bank.getPassword(), bank.getSecurityPin());
+    securityPage.completeSecurityChallenge(site.getPassword(), site.getSecurityPin());
 
     MetroAccountsPage accountsPage = new MetroAccountsPage(webDriver, wait);
     List<MetroAccountInfo> accounts = accountsPage.collectAccounts();
@@ -48,7 +48,7 @@ public class MetroServiceImpl implements MetroService {
     for (MetroAccountInfo account : accounts) {
       accountsPage.openAccountById(account.getLinkId());
       accountsPage.downloadStatements();
-      String csv = FileUtility.readDownloadedFile(downloads, bank.getWaitTime());
+      String csv = FileUtility.readDownloadedFile(downloads, site.getWaitTime());
       statements.add(
           metroCSVConversionService.convertTableToTransactions(
               account.getAccountNumber(), account.getAccountType(), csv));

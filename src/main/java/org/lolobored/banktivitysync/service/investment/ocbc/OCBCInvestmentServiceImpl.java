@@ -13,6 +13,7 @@ import org.lolobored.banktivitysync.service.investment.InvestmentDownload;
 import org.lolobored.banktivitysync.service.investment.InvestmentService;
 import org.lolobored.banktivitysync.service.scrapers.pages.ocbc.OCBCAccountsOverviewPage;
 import org.lolobored.banktivitysync.service.scrapers.pages.ocbc.OCBCWealthPage;
+import org.lolobored.banktivitysync.utils.AccountUtils;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.support.ui.WebDriverWait;
 import org.springframework.stereotype.Service;
@@ -33,7 +34,7 @@ public class OCBCInvestmentServiceImpl implements InvestmentService {
     OCBCAccountsOverviewPage overview = new OCBCAccountsOverviewPage(driver, wait);
     overview.scrollToTop();
     overview.navigateToOverview();
-    overview.openInvestmentAccount(account.getAccountName());
+    overview.openInvestmentAccount(AccountUtils.getCleanedAccount(account.getId()));
 
     // the bank's own wait is long enough to approve a login, far too long for a page
     OCBCWealthPage page = new OCBCWealthPage(driver, new WebDriverWait(driver, PAGE_WAIT));

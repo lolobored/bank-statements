@@ -1,0 +1,85 @@
+{
+  // One entry per site, which is logged in to once. See "Configuration" in the README.
+  "ocbc": {
+    "bitwarden": "OCBC",
+    "accounts": [
+      { "id": "360 Account",        "type": "debit",  "banktivityAccount": "ocbc savings" },
+      { "id": "OCBC Cashback Card", "type": "credit", "banktivityAccount": "ocbc cashback" },
+      {
+        "id": "Wealth Portfolio - 1234567890-1",
+        "type": "investment",
+        "banktivityAccount": "ocbc funds",
+        "loanAccount": "ocbc loan",
+        "importFrom": "2027-01-01",
+        "funds": { "Example Income Fund": "exmpl" }
+      }
+    ]
+  },
+
+  "uob": {
+    "bitwarden": "UOB",
+    "accounts": [ { "id": "123-456-789-0", "banktivityAccount": "uob current" } ]
+  },
+
+  "metro": {
+    "bitwarden": "Metro Bank",
+    "accounts": [ { "id": "12345678", "banktivityAccount": "metro current" } ]
+  },
+
+  "amex": {
+    "bitwarden": "Amex",
+    "accounts": [ { "id": "XXX-16241", "banktivityAccount": "amex card" } ]
+  },
+
+  "credit mutuel": {
+    "bitwarden": "Credit Mutuel",
+    "accounts": [
+      { "id": "4352432423", "banktivityAccount": "cm eur" },
+      { "id": "3534643234", "currency": "CHF", "banktivityAccount": "cm chf" },
+      { "id": "325346573",  "currency": "GBP", "banktivityAccount": "cm gbp" }
+    ]
+  },
+
+  "comm bank": {
+    "bitwarden": "CommBank",
+    "accounts": [ { "id": "06200112345678", "banktivityAccount": "commbank" } ]
+  },
+
+  "westpac": {
+    "bitwarden": "Westpac",
+    "accounts": [ { "id": "732-123456", "banktivityAccount": "westpac card" } ]
+  },
+
+  // statements are downloaded by hand into statementsDirectory
+  "revolut": {
+    "statementsDirectory": "/Users/username/Downloads/revolut-statements",
+    "accounts": [
+      { "id": "revolut-gbp", "banktivityAccount": "revolut gbp" },
+      { "id": "revolut-eur", "banktivityAccount": "revolut eur" },
+      { "id": "revolut-chf", "banktivityAccount": "revolut chf" }
+    ]
+  },
+
+  // Prices only (no banktivityAccount). Not available yet: skipped
+  "great eastern": {
+    "bitwarden": "Great Eastern",
+    "otp": { "sender": "GE-LIFE", "keyword": "One-Time Password" },
+    "accounts": [
+      { "id": "0123456789", "type": "investment",
+        "funds": { "GreatLink Example Fund": "glex" } }
+    ]
+  },
+
+  // Prices only. Not available yet: skipped
+  "royal london": {
+    "bitwarden": "Royal London",
+    "otp": { "sender": "Likely-SCAM", "keyword": "one-time security code" },
+    "accounts": [
+      { "id": "9876543210", "type": "investment",
+        "funds": { "Example Pension Fund": "rlex" } }
+    ]
+  },
+
+  // No login and no accounts: ticker -> Banktivity symbol. Not available yet: skipped
+  "yahoo": { "funds": { "D05.SI": "d05.si" } }
+}

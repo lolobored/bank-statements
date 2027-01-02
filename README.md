@@ -29,82 +29,95 @@ This became a necessity when Banktivity and its provider (Yodlee) decided to **n
 
 ## Configuration
 
-The application is driven by a JSON file defining the banks and accounts to process. A complete `banktivity.json.sample` is provided at the root of the repository — copy it to your desired location and fill in your credentials.
+The application is driven by one JSON file, `banktivity-sync.json`, with one entry per site. A complete [`banktivity-sync.json.sample`](banktivity-sync.json.sample) is provided at the root of the repository: copy it, and keep the sites and accounts you have.
 
-### Bank-level parameters
+```jsonc
+{
+  "ocbc": {
+    "bitwarden": "OCBC",
+    "accounts": [
+      { "id": "360 Account",        "type": "debit",  "banktivityAccount": "ocbc savings" },
+      { "id": "OCBC Cashback Card", "type": "credit", "banktivityAccount": "ocbc cashback" },
+      {
+        "id": "Wealth Portfolio - 1234567890-1",
+        "type": "investment",
+        "banktivityAccount": "ocbc funds",
+        "loanAccount": "ocbc loan",
+        "importFrom": "2027-01-01",
+        "funds": { "Example Income Fund": "exmpl" }
+      }
+    ]
+  },
+
+  "uob": {
+    "bitwarden": "UOB",
+    "accounts": [ { "id": "123-456-789-0", "banktivityAccount": "uob current" } ]
+  },
+
+  // prices only: no banktivityAccount
+  "great eastern": {
+    "bitwarden": "Great Eastern",
+    "otp": { "sender": "GE-LIFE", "keyword": "One-Time Password" },
+    "accounts": [
+      { "id": "0123456789", "type": "investment",
+        "funds": { "GreatLink Example Fund": "glex" } }
+    ]
+  },
+
+  // no login and no accounts: ticker -> Banktivity symbol
+  "yahoo": { "funds": { "D05.SI": "d05.si" } }
+}
+```
+
+The sites are `metro`, `amex`, `credit mutuel`, `comm bank`, `westpac`, `uob`, `ocbc`, `revolut`, `great eastern`, `royal london` and `yahoo`.
+
+**Not available yet:** fund prices. `great eastern`, `royal london` and `yahoo` can be configured and are checked, but the run logs that they aren't available yet and skips them, without asking Bitwarden for their credentials. An OCBC investment account without a `banktivityAccount` is skipped too.
+
+### The rules to remember
+
+- The file is organised by site, and a site is logged in to once.
+- `id` is what the site itself calls the account: its number, or for OCBC its name on the dashboard. OCBC names are compared without spaces, hyphens and case.
+- **`banktivityAccount` means: import this account's transactions.**
+- **`funds` means: write these funds' prices.** It gives Banktivity's symbol for each fund name.
+
+An account can have both.
+
+### Site fields
 
 | Name | Required | Description |
 |------|----------|-------------|
-| `name` | yes | Bank identifier. One of: `metro`, `amex`, `credit mutuel`, `comm bank`, `westpac`, `uob`, `ocbc`, `revolut` |
-| `connectionUrl` | yes | Login page URL |
-| `username` | no | Login username (omit if using Bitwarden) |
-| `password` | no | Login password (omit if using Bitwarden) |
-| `securityCode` | no | AMEX only — card security code required at login |
-| `securityPin` | no | Metro only — 8-digit security PIN |
-| `bitwardenItemName` | no | If set, credentials are fetched from this Bitwarden item instead of the fields above |
-| `enabled` | no | Set to `false` to skip this bank without removing it from the config. Defaults to `true` |
-| `statementsDirectory` | no | Revolut only — directory where manually downloaded Revolut CSVs are stored (files are deleted after processing) |
-| `accounts` | yes | List of accounts. See below |
+| `bitwarden` | for a site with a login | Bitwarden item with its credentials. `username` and `password` work instead |
+| `accounts` | yes, except `yahoo` | List of accounts. See below |
+| `funds` | `yahoo` only | Banktivity's symbol by ticker |
+| `otp` | no | `sender` and `keyword` of the SMS with the one-time password |
+| `enabled` | no | `false` skips the site, whose content isn't read at all. Defaults to `true` |
+| `url`, `waitTime` | no | Override the site's login page, and how long in seconds to wait for its pages |
+| `statementsDirectory` | `revolut` only | Folder with the Revolut CSVs downloaded by hand (files are deleted after processing) |
+| `securityCode`, `securityPin` | no | AMEX card security code, Metro 8-digit PIN. Normally from Bitwarden |
 
-### Account-level parameters
+### Account fields
 
 | Name | Required | Description |
 |------|----------|-------------|
-| `accountId` | yes | Account number as it appears on the bank website |
-| `accountName` | no | OCBC only — account name used to identify the account on the website |
-| `type` | no | OCBC only — `DEBIT`, `CREDIT` or `INVESTMENT` (see [Investment accounts](#investment-accounts)) |
-| `funds` | `INVESTMENT` | Banktivity's symbol for each fund name on the OCBC website |
-| `loanAccount` | `INVESTMENT` | The name in Banktivity of the loan that finances the funds |
-| `importFrom` | `INVESTMENT` | `yyyy-MM-dd`. Nothing older is imported |
-| `banktivityAccount` | yes | The account's name in Banktivity, where its transactions are created |
-| `banktivitySuffix` | no | Suffix that tells apart two accounts with the same `accountId`, such as one per currency |
+| `id` | yes | The account's number on the website, or for OCBC its name on the dashboard. For `revolut`, the start of the file name, such as `revolut-gbp` |
+| `type` | OCBC and investment accounts | `debit`, `credit` or `investment`, in any case |
+| `banktivityAccount` | yes, except for a prices-only investment account | The account's name in Banktivity, where its transactions are created |
+| `funds` | `investment` | Banktivity's symbol for each fund name on the website |
+| `importFrom` | `investment` with a `banktivityAccount` | `yyyy-MM-dd`. Nothing older is imported |
+| `loanAccount` | the same, for OCBC | The name in Banktivity of the loan that finances the funds |
 | `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency. Set this when a bank holds accounts in multiple currencies |
 | `dateTolerance` | no | Days a transaction's date may differ and still be the same one. Defaults to 5. See [Duplicate detection](#duplicate-detection) |
 | `descriptionSimilarity` | no | How similar two descriptions must be, above 0 and at most 1. Defaults to 0.85 |
 
-### Sample configuration
-
-```json
-[
-  {
-    "name": "credit mutuel",
-    "connectionUrl": "https://www.creditmutuel.fr/fr/authentification.html",
-    "bitwardenItemName": "Credit Mutuel",
-    "accounts": [
-      { "accountId": "4352432423", "banktivityAccount": "cm eur" },
-      { "accountId": "3534643234", "currency": "CHF", "banktivityAccount": "cm chf" },
-      { "accountId": "325346573",  "currency": "GBP", "banktivityAccount": "cm gbp" }
-    ]
-  },
-  {
-    "name": "ocbc",
-    "connectionUrl": "https://internet.ocbc.com/internet-banking/digital/web/sg/cfo/login/login",
-    "bitwardenItemName": "OCBC",
-    "accounts": [
-      { "accountId": "501-234567-001", "accountName": "360 Account",             "type": "DEBIT",  "banktivityAccount": "ocbc savings" },
-      { "accountId": "5500-0000-0000-1234", "accountName": "OCBC Cashback Card", "type": "CREDIT", "banktivityAccount": "ocbc cashback" }
-    ]
-  },
-  {
-    "name": "revolut",
-    "statementsDirectory": "/Users/username/Downloads/revolut-statements",
-    "accounts": [
-      { "accountId": "revolut-gbp", "banktivityAccount": "revolut gbp" },
-      { "accountId": "revolut-eur", "banktivityAccount": "revolut eur" }
-    ]
-  }
-]
-```
-
 ### Investment accounts
 
-OCBC only, for its Wealth Portfolio. `accountName` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. It is read after the other accounts, in the same login; if that fails, they are still imported. OCBC shows about 180 days of transactions.
+OCBC only, for its Wealth Portfolio. The account's `id` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. It is read after the other accounts, in the same login; if that fails, they are still imported. OCBC shows about 180 days of transactions.
 
 ```json
 {
-  "accountId": "wealth-1", "accountName": "Wealth Portfolio - 1234567890-1", "type": "INVESTMENT",
+  "id": "Wealth Portfolio - 1234567890-1", "type": "investment",
   "banktivityAccount": "ocbc funds", "loanAccount": "ocbc loan", "importFrom": "2027-01-01",
-  "funds": { "Example Income Fund": "EXMPL" }
+  "funds": { "Example Income Fund": "exmpl" }
 }
 ```
 
@@ -123,7 +136,7 @@ Set `importFrom` after the last operation already in Banktivity: dividends enter
 | Interest Paid or Received | Category "Interest Paid", whatever its sign |
 | Anything else, such as a conversion, a purchase, an unknown fund or a sale that doesn't add up | Reported, never created |
 
-Each entry keeps OCBC's reference and row type as its bank description. It counts as already in Banktivity when these, the date and the amount are all the same. An entry made by hand has no reference, so the amount is enough if the dates are at most `dateTolerance` days apart. One entry made by hand for several OCBC rows, such as two repayments added up, isn't recognised. A Transfer is expected to be with the only `DEBIT` account of the same bank.
+Each entry keeps OCBC's reference and row type as its bank description. It counts as already in Banktivity when these, the date and the amount are all the same. An entry made by hand has no reference, so the amount is enough if the dates are at most `dateTolerance` days apart. One entry made by hand for several OCBC rows, such as two repayments added up, isn't recognised. A Transfer is expected to be with the only `debit` account of the same bank.
 
 After each run, the cash and the units of each fund are compared with OCBC's Holdings tab. Differences are logged, and a dry run also lists them in the import plan.
 
@@ -144,44 +157,82 @@ Each bank has a hardcoded default currency. Override it per account with the `cu
 
 ### Comments
 
-`banks.json` accepts `//` and `/* … */` comments and trailing commas, so an account or bank can be switched off by commenting it out:
+`banktivity-sync.json` accepts `//` and `/* … */` comments and trailing commas, so an account or site can be switched off by commenting it out:
 
-```json
+```jsonc
 "accounts": [
-  { "accountId": "501-234567-001", "accountName": "360 Account", "type": "DEBIT", "banktivityAccount": "ocbc savings" },
+  { "id": "360 Account", "type": "debit", "banktivityAccount": "ocbc savings" },
   // Not used yet:
-  // { "accountId": "4000-0000-0000-5678", "accountName": "OCBC PREMIER VISA INFINITE CREDIT CARD", "type": "CREDIT" },
+  // { "id": "OCBC Premier Visa Infinite Credit Card", "type": "credit" },
 ]
 ```
 
 For OCBC this also stops the account being scraped, since only listed accounts are opened.
 
-### Configuration check
+A name used twice, such as two `uob` entries or the same fund twice, is an error.
 
-Before any browser opens or any MFA prompt is sent, the configuration of every **enabled** bank is checked. If anything is wrong, the run stops and lists every problem it found, for example:
+### Startup check
 
-- an unknown bank `name`, a bank without `accounts`, or an account without `accountId`
-- OCBC accounts without `accountName` or `type`, or Revolut without `statementsDirectory`
-- a `type` other than `DEBIT`/`CREDIT`/`INVESTMENT`, an `INVESTMENT` account without `funds`, `loanAccount` or a valid `importFrom`, or outside OCBC, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
-- the same account listed twice
-- an account without `banktivityAccount`
-- a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names), or Banktivity that can't be read
-- Banktivity being open (except for a dry run)
+Before any browser opens or any MFA prompt is sent, the configuration of every **enabled** site is checked. If anything is wrong, the run stops and lists every problem it found. A file that can't be read is reported first, for example:
 
-Disabled banks (`"enabled": false`) aren't checked, so a half-configured bank can stay in the file.
+- an old-format file (a list of banks): see [the conversion](#converting-banksjson-and-quotesjson)
+- a syntax error, a name used twice, or an unknown field, named with its site
+
+Then:
+
+- an unknown site, a site with a login but no `bitwarden` (or `username` and `password`), or a site with nothing to do
+- `funds` at the wrong level, `accounts` in `yahoo`, or `revolut` without `statementsDirectory`
+- an account without `id`, an OCBC account without `type`, or the same account listed twice
+- a `type` other than `debit`/`credit`/`investment`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
+- an account with neither `banktivityAccount` nor `funds`, `funds` on an account that isn't `investment`, or an `investment` account without `funds`
+- an `investment` account with a `banktivityAccount` outside OCBC, or without `loanAccount` or a valid `importFrom`
+- a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names)
+- a symbol that doesn't exist in Banktivity, whatever its case (the error lists Banktivity's symbols)
+- Banktivity that can't be read, or that is open (except for a dry run)
+
+Disabled sites (`"enabled": false`) aren't checked, so a half-configured site can stay in the file.
+
+### Converting `banks.json` and `quotes.json`
+
+`banktivity-sync.json` replaces both files. Put it next to them: they aren't read any more, so they can stay until the switch is verified. The file is now an object with one entry per site, whose key is the old `name`. A site found in both files gets one entry.
+
+| Old field in `banks.json` | New |
+|---------------------------|-----|
+| `name` | The site's key |
+| `bitwardenItemName` | `bitwarden` |
+| `connectionUrl` | `url`, only needed to override the default |
+| `username`, `password`, `securityCode`, `securityPin`, `statementsDirectory`, `waitTime`, `enabled` | Unchanged |
+| `accountId` | `id`, except for OCBC |
+| `accountName` | OCBC: `id` is this name. Its old `accountId` goes |
+| `type` | `type`, in any case |
+| `banktivityAccount`, `funds`, `loanAccount`, `importFrom`, `currency`, `dateTolerance`, `descriptionSimilarity` | Unchanged |
+| `banktivitySuffix`, `dedup`, `multiplier` | Removed |
+
+| Old field in `quotes.json` | New |
+|----------------------------|-----|
+| `name` | The site's key |
+| `bitwardenItemName` | `bitwarden` |
+| `connectionUrl` | `url`, only needed to override the default |
+| `otpSender`, `otpKeyword` | `otp`: `sender`, `keyword` |
+| `waitTime`, `enabled` | Unchanged |
+| `portfolioName` | The `id` of an account of type `investment` |
+| `fundId` | The name in the account's `funds`, or for `yahoo` the ticker in the site's `funds` |
+| `banktivitySymbol` | The symbol in `funds`. A fund without one is left out |
+| `fundName`, a fund's `currency` | Removed |
+| The `ocbc` entry | Removed: its funds are listed in the investment account of `ocbc` |
 
 ## Bitwarden integration
 
-Credentials can optionally be stored in Bitwarden instead of the JSON config file. Set `bitwardenItemName` on a bank entry to the name of the corresponding item in your Bitwarden vault. The following fields are mapped:
+Credentials can optionally be stored in Bitwarden instead of the JSON config file. Set `bitwarden` on a site to the name of the corresponding item in your Bitwarden vault. The following fields are mapped:
 
-| Bitwarden field | Bank config field |
+| Bitwarden field | Site field |
 |-----------------|-------------------|
 | Login → Username | `username` |
 | Login → Password | `password` |
 | Custom field `securityPin` | `securityPin` (Metro) |
 | Custom field `securityCode` | `securityCode` (AMEX) |
 
-Banks without `bitwardenItemName` continue to use plain credentials from the JSON file — the two approaches can be mixed freely.
+Sites without `bitwarden` continue to use plain credentials from the JSON file — the two approaches can be mixed freely.
 
 ### Self-hosted Bitwarden / Vaultwarden
 
@@ -213,11 +264,11 @@ Download the latest `banktivity-sync-<version>.jar` and `banktivity-sync` from t
 # Make the script executable
 chmod +x banktivity-sync
 
-# Place your banks.json in the same directory
-cp /path/to/your/banks.json ~/banktivity/banks.json
+# Place your banktivity-sync.json in the same directory
+cp /path/to/your/banktivity-sync.json ~/banktivity/banktivity-sync.json
 ```
 
-The script expects `banks.json` and the jar to live alongside it.
+The script expects `banktivity-sync.json` and the jar to live alongside it.
 
 ### Daily usage
 
@@ -359,7 +410,7 @@ The exit code is 1 when something wasn't imported. The log says what and why.
 
 Each run that isn't a dry run:
 
-1. Copies the vault to `banktivity-imports/<date and time>/`, next to `banks.json`. The last 3 imports are kept. Without a copy, nothing is written.
+1. Copies the vault to `banktivity-imports/<date and time>/`, next to `banktivity-sync.json`. The last 3 imports are kept. Without a copy, nothing is written.
 2. Creates each new transaction with its payee and category, marked as cleared, and with the import record Banktivity keeps for its own imports. That record holds the bank's description, where duplicate detection finds it on the next run, and gives the line Banktivity's *NEW* badge.
 3. Creates a transfer between two downloaded accounts as one transaction, *NEW* on the first account and *MATCHED* on the second. One from the last 3 days whose other side isn't there yet, or whose other bank failed in this run, is left for a later run. After that it's created on its own, without a category.
 
@@ -404,7 +455,7 @@ In each pass, pairs are assigned best first: closest date, then most similar des
 Banktivity's import rules (a pattern on the bank's description that applies a payee and category) are what make imports land with the right payee and category. `--rules-report=<file>` checks how well they work on your recent imports, and what to change so you edit fewer transactions by hand. It reads the accounts that set `banktivityAccount` in your config. Nothing is scraped and **nothing is changed in Banktivity**.
 
 ```bash
-java -jar banktivity-sync-<VERSION>.jar --json=~/banks.json --rules-report=/tmp/rules-report.md
+java -jar banktivity-sync-<VERSION>.jar --json=~/banktivity-sync.json --rules-report=/tmp/rules-report.md
 ```
 
 For each imported line since `--rules-since` (default: 6 months ago), it compares the rules that match the bank's description with the payee and category the transaction has now. The report has:
@@ -450,13 +501,13 @@ An import logs the transactions marked ⚠ as `To check`, with the reason. A bac
 
 ```bash
 # All available transactions, headless Chrome
-java -jar banktivity-sync-<VERSION>.jar --json=~/banks.json
+java -jar banktivity-sync-<VERSION>.jar --json=~/banktivity-sync.json
 
 # Current month, headless Firefox
-java -jar banktivity-sync-<VERSION>.jar --json=~/banks.json --monthly --browser=firefox
+java -jar banktivity-sync-<VERSION>.jar --json=~/banktivity-sync.json --monthly --browser=firefox
 
 # From a specific date, visible Safari window
-java -jar banktivity-sync-<VERSION>.jar --json=~/banks.json --date=2024-01-01 --browser=safari
+java -jar banktivity-sync-<VERSION>.jar --json=~/banktivity-sync.json --date=2024-01-01 --browser=safari
 ```
 
 ## Building from source
@@ -502,6 +553,6 @@ Account numbers and types are detected automatically during scraping. The `accou
 | Westpac | Account number from the webpage | Always `DEBIT` |
 | Credit Mutuel | From the CSV filename | Always `DEBIT` |
 | UOB | Matched against the account number (spaces and dashes ignored) or account name shown on the dashboard | Always `DEBIT` |
-| OCBC | Matched against `accountName` in JSON config | Set by `type` in JSON config |
+| OCBC | The account whose `id` is the name shown on the dashboard | Set by `type` in JSON config |
 
 **UOB:** downloads the *Download as Excel* statement from the account's Transactions section once per account (clicking the Transactions tab first when UOB shows the narrow tabbed layout), using UOB's default period (last 60 days, so it always covers the current and previous month). Approve the push notification on your phone when prompted; the optional "Money lock" promotion is dismissed automatically and a "logged out" page (login detected elsewhere) is handled by logging in again. UOB's login form sometimes fails to load and leaves a blank page; the page is then reloaded automatically (up to 3 attempts).

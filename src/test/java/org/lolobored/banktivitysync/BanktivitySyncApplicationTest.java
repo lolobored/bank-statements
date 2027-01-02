@@ -2,15 +2,16 @@ package org.lolobored.banktivitysync;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.config.Account;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
+import org.lolobored.banktivitysync.service.config.ConfigReader;
 import org.lolobored.banktivitysync.service.dedup.DedupReport;
+import org.lolobored.banktivitysync.utils.AccountUtils;
 import org.openqa.selenium.chrome.ChromeOptions;
 
 class BanktivitySyncApplicationTest {
@@ -19,41 +20,6 @@ class BanktivitySyncApplicationTest {
   private static final String USER_AGENT =
       "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)"
           + " Chrome/158.0.0.0 Safari/537.36";
-
-  @Test
-  void configAllowsCommentsAndTrailingCommas() throws Exception {
-    String json =
-        """
-        [
-          // OCBC
-          {
-            "name": "ocbc",
-            "accounts": [
-              { "accountId": "501-234567-001", "type": "DEBIT" },
-              /* not used yet
-              { "accountId": "4000-0000-0000-5678", "type": "CREDIT" },
-              */
-            ],
-          },
-        ]
-        """;
-
-    List<Bank> banks =
-        BanktivitySyncApplication.configObjectMapper()
-            .readValue(json, new TypeReference<List<Bank>>() {});
-
-    assertThat(banks).singleElement().extracting(Bank::getName).isEqualTo("ocbc");
-    assertThat(banks.get(0).getAccounts())
-        .extracting(Account::getAccountId)
-        .containsExactly("501-234567-001");
-  }
-
-  @Test
-  void supportedBanksCoverEveryScraper() {
-    assertThat(BanktivitySyncApplication.SUPPORTED_BANKS)
-        .containsExactlyInAnyOrder(
-            "metro", "credit mutuel", "amex", "revolut", "comm bank", "westpac", "uob", "ocbc");
-  }
 
   @Test
   void ocbcIsBotProtected() {
@@ -161,36 +127,69 @@ class BanktivitySyncApplicationTest {
 
   @Test
   void anInvestmentAccountsCashComesFromTheBanksOnlyDebitAccount() throws Exception {
-    String json =
-        """
-        [{"name": "ocbc", "accounts": [
-            {"accountId": "1", "type": "DEBIT", "banktivityAccount": "savings"},
-            {"accountId": "2", "type": "CREDIT", "banktivityAccount": "card"},
-            {"accountId": "3", "type": "INVESTMENT", "banktivityAccount": "funds"}]}]
-        """;
-    List<Bank> banks =
-        BanktivitySyncApplication.configObjectMapper()
-            .readValue(json, new TypeReference<List<Bank>>() {});
+    List<Site> sites =
+        ConfigReader.read(
+            """
+            {"ocbc": {"accounts": [
+                {"id": "1", "type": "debit", "banktivityAccount": "savings"},
+                {"id": "2", "type": "credit", "banktivityAccount": "card"},
+                {"id": "3", "type": "investment", "banktivityAccount": "funds"},
+                {"id": "4", "type": "investment"}]}}
+            """);
 
-    assertThat(BanktivitySyncApplication.cashAccounts(banks))
-        .isEqualTo(java.util.Map.of("funds", "savings"));
+    assertThat(BanktivitySyncApplication.cashAccounts(sites)).isEqualTo(Map.of("funds", "savings"));
   }
 
   @Test
-  void enabledAccountsLeavesOutDisabledBanksAndUnmappedAccounts() throws Exception {
-    String json =
-        """
-        [{"name": "ocbc", "accounts": [{"accountId": "1", "banktivityAccount": "savings"},
-                                       {"accountId": "2"}]},
-         {"name": "uob", "accounts": [{"accountId": "3", "banktivityAccount": "joint"}]},
-         {"name": "amex", "enabled": false,
-          "accounts": [{"accountId": "4", "banktivityAccount": "card"}]}]
-        """;
-    List<Bank> banks =
-        BanktivitySyncApplication.configObjectMapper()
-            .readValue(json, new TypeReference<List<Bank>>() {});
+  void banktivityAccountsLeavesOutDisabledSitesAndUnmappedAccounts() throws Exception {
+    List<Site> sites =
+        ConfigReader.read(
+            """
+            {"ocbc": {"accounts": [{"id": "1", "banktivityAccount": "savings"}, {"id": "2"}]},
+             "uob": {"accounts": [{"id": "3", "banktivityAccount": "joint"}]},
+             "amex": {"enabled": false,
+                      "accounts": [{"id": "4", "banktivityAccount": "card"}]}}
+            """);
 
-    assertThat(BanktivitySyncApplication.enabledAccounts(banks))
+    assertThat(BanktivitySyncApplication.banktivityAccounts(sites))
         .containsExactly("savings", "joint");
+  }
+
+  @Test
+  void settingsAreFoundByIdAlone() throws Exception {
+    List<Site> sites =
+        ConfigReader.read(
+            """
+            {"ocbc": {"accounts": [
+                {"id": "360 Account", "banktivityAccount": "savings", "dateTolerance": 1},
+                {"id": "0123", "type": "investment", "funds": {"F": "s"}}]},
+             "uob": {"accounts": [{"id": "123-456", "banktivityAccount": "joint"}]}}
+            """);
+
+    Map<String, Account> settings = BanktivitySyncApplication.accountSettings(sites);
+
+    assertThat(settings).containsOnlyKeys("360 Account", "123-456");
+    assertThat(settings.get("360 Account").getDateTolerance()).isEqualTo(1);
+    assertThat(settings.get("123-456").getBanktivityAccount()).isEqualTo("joint");
+  }
+
+  @Test
+  void sitesNotAvailableYetAreNotOpened() throws Exception {
+    List<Site> sites =
+        ConfigReader.read(
+            """
+            {"great eastern": {}, "uob": {}, "royal london": {}, "yahoo": {}, "ocbc": {}}
+            """);
+
+    assertThat(BanktivitySyncApplication.sitesToOpen(sites))
+        .extracting(Site::getName)
+        .containsExactly("uob", "ocbc");
+  }
+
+  @Test
+  void spellingsOfAnOcbcNameAreTheSameOnTheWebsite() {
+    assertThat(List.of("360 Account", "360-account", "360ACCOUNT"))
+        .extracting(AccountUtils::getCleanedAccount)
+        .containsOnly("360account");
   }
 }

@@ -8,7 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.apache.commons.io.FileUtils;
 import org.lolobored.banktivitysync.model.Statement;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.conversion.CreditMutCSVConversionService;
 import org.lolobored.banktivitysync.service.scrapers.CreditMutService;
 import org.lolobored.banktivitysync.service.scrapers.pages.creditmut.CreditMutDownloadPage;
@@ -26,17 +26,17 @@ public class CreditMutServiceImpl implements CreditMutService {
   @Autowired private CreditMutCSVConversionService creditMutCSVConversionService;
 
   @Override
-  public List<Statement> downloadStatements(WebDriver webDriver, Bank bank, String downloadDir)
+  public List<Statement> downloadStatements(WebDriver webDriver, Site site, String downloadDir)
       throws IOException, InterruptedException, ParseException {
     List<Statement> statements = new ArrayList<>();
-    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(bank.getWaitTime()));
+    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(site.getWaitTime()));
 
     File downloads = new File(downloadDir);
     FileUtils.deleteDirectory(downloads);
     downloads.mkdirs();
 
     CreditMutLoginPage loginPage = new CreditMutLoginPage(webDriver, wait);
-    loginPage.login(bank.getConnectionUrl(), bank.getUsername(), bank.getPassword());
+    loginPage.login(site.getUrl(), site.getUsername(), site.getPassword());
 
     CreditMutDownloadPage downloadPage = new CreditMutDownloadPage(webDriver, wait);
     downloadPage.navigateToDownload();
@@ -52,9 +52,9 @@ public class CreditMutServiceImpl implements CreditMutService {
       checkbox.click();
       downloadPage.clickDownload();
 
-      String filename = FileUtility.getDownloadedFilename(downloads, bank.getWaitTime());
+      String filename = FileUtility.getDownloadedFilename(downloads, site.getWaitTime());
       String accountNumber = filename.replace(".csv", "");
-      String csv = FileUtility.readDownloadedFile(downloads, bank.getWaitTime());
+      String csv = FileUtility.readDownloadedFile(downloads, site.getWaitTime());
       statements.add(
           creditMutCSVConversionService.convertTableToTransactions(
               accountNumber, Statement.DEBIT_ACCOUNT, csv));

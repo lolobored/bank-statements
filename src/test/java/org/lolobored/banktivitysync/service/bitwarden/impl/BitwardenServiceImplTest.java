@@ -6,7 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.IOException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 
 class BitwardenServiceImplTest {
 
@@ -18,20 +18,20 @@ class BitwardenServiceImplTest {
   }
 
   @Test
-  void skipsResolutionWhenNoBitwardenItemName() throws IOException, InterruptedException {
-    Bank bank = new Bank();
-    bank.setUsername("plain-user");
-    bank.setPassword("plain-pass");
+  void skipsResolutionWhenNoBitwardenItem() throws IOException, InterruptedException {
+    Site site = new Site();
+    site.setUsername("plain-user");
+    site.setPassword("plain-pass");
 
-    service.resolveCredentials(bank);
+    service.resolveCredentials(site);
 
-    assertThat(bank.getUsername()).isEqualTo("plain-user");
-    assertThat(bank.getPassword()).isEqualTo("plain-pass");
+    assertThat(site.getUsername()).isEqualTo("plain-user");
+    assertThat(site.getPassword()).isEqualTo("plain-pass");
   }
 
   @Test
   void appliesUsernameAndPasswordFromLogin() throws IOException {
-    Bank bank = new Bank();
+    Site site = new Site();
     String json =
         """
         {
@@ -44,15 +44,15 @@ class BitwardenServiceImplTest {
         }
         """;
 
-    service.applyCredentials(bank, json);
+    service.applyCredentials(site, json);
 
-    assertThat(bank.getUsername()).isEqualTo("bw-user");
-    assertThat(bank.getPassword()).isEqualTo("bw-secret");
+    assertThat(site.getUsername()).isEqualTo("bw-user");
+    assertThat(site.getPassword()).isEqualTo("bw-secret");
   }
 
   @Test
   void appliesSecurityPinFromCustomField() throws IOException {
-    Bank bank = new Bank();
+    Site site = new Site();
     String json =
         """
         {
@@ -64,14 +64,14 @@ class BitwardenServiceImplTest {
         }
         """;
 
-    service.applyCredentials(bank, json);
+    service.applyCredentials(site, json);
 
-    assertThat(bank.getSecurityPin()).isEqualTo("12345");
+    assertThat(site.getSecurityPin()).isEqualTo("12345");
   }
 
   @Test
   void appliesSecurityCodeFromCustomField() throws IOException {
-    Bank bank = new Bank();
+    Site site = new Site();
     String json =
         """
         {
@@ -83,14 +83,14 @@ class BitwardenServiceImplTest {
         }
         """;
 
-    service.applyCredentials(bank, json);
+    service.applyCredentials(site, json);
 
-    assertThat(bank.getSecurityCode()).isEqualTo("67890");
+    assertThat(site.getSecurityCode()).isEqualTo("67890");
   }
 
   @Test
   void appliesAllFieldsInOneItem() throws IOException {
-    Bank bank = new Bank();
+    Site site = new Site();
     String json =
         """
         {
@@ -103,18 +103,18 @@ class BitwardenServiceImplTest {
         }
         """;
 
-    service.applyCredentials(bank, json);
+    service.applyCredentials(site, json);
 
-    assertThat(bank.getUsername()).isEqualTo("metro-user");
-    assertThat(bank.getPassword()).isEqualTo("metro-pass");
-    assertThat(bank.getSecurityPin()).isEqualTo("9876");
-    assertThat(bank.getSecurityCode()).isEqualTo("1234");
+    assertThat(site.getUsername()).isEqualTo("metro-user");
+    assertThat(site.getPassword()).isEqualTo("metro-pass");
+    assertThat(site.getSecurityPin()).isEqualTo("9876");
+    assertThat(site.getSecurityCode()).isEqualTo("1234");
   }
 
   @Test
   void doesNotOverwriteWhenFieldAbsent() throws IOException {
-    Bank bank = new Bank();
-    bank.setSecurityPin("existing-pin");
+    Site site = new Site();
+    site.setSecurityPin("existing-pin");
     String json =
         """
         {
@@ -124,14 +124,14 @@ class BitwardenServiceImplTest {
         }
         """;
 
-    service.applyCredentials(bank, json);
+    service.applyCredentials(site, json);
 
-    assertThat(bank.getSecurityPin()).isEqualTo("existing-pin");
+    assertThat(site.getSecurityPin()).isEqualTo("existing-pin");
   }
 
   @Test
   void ignoresUnknownCustomFields() throws IOException {
-    Bank bank = new Bank();
+    Site site = new Site();
     String json =
         """
         {
@@ -143,16 +143,16 @@ class BitwardenServiceImplTest {
         }
         """;
 
-    service.applyCredentials(bank, json);
+    service.applyCredentials(site, json);
 
-    assertThat(bank.getSecurityPin()).isNull();
-    assertThat(bank.getSecurityCode()).isNull();
+    assertThat(site.getSecurityPin()).isNull();
+    assertThat(site.getSecurityCode()).isNull();
   }
 
   @Test
   void throwsReadableErrorOnMalformedJson() {
-    Bank bank = new Bank();
-    assertThatThrownBy(() -> service.applyCredentials(bank, "not-json"))
+    Site site = new Site();
+    assertThatThrownBy(() -> service.applyCredentials(site, "not-json"))
         .isInstanceOf(IOException.class);
   }
 

@@ -1,9 +1,5 @@
 package org.lolobored.banktivitysync;
 
-import com.fasterxml.jackson.core.json.JsonReadFeature;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.json.JsonMapper;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.Charset;
@@ -17,14 +13,17 @@ import java.util.IdentityHashMap;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
 import org.apache.commons.io.FileUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
 import org.lolobored.banktivitysync.model.config.Account;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.bitwarden.BitwardenService;
+import org.lolobored.banktivitysync.service.config.ConfigException;
+import org.lolobored.banktivitysync.service.config.ConfigReader;
 import org.lolobored.banktivitysync.service.config.ConfigValidationService;
 import org.lolobored.banktivitysync.service.dedup.DedupReport;
 import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationService;
@@ -87,8 +86,9 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   private static final String WESTPAC = "westpac";
   private static final String UOB = "uob";
   private static final String OCBC = "ocbc";
-  static final Set<String> SUPPORTED_BANKS =
-      Set.of(METRO, CREDIT_MUT, AMEX, REVOLUT, COMM_BANK, WESTPAC, UOB, OCBC);
+  // Sites the config accepts, but that nothing reads yet
+  private static final Set<String> NOT_YET_AVAILABLE =
+      Set.of("great eastern", "royal london", "yahoo");
 
   // Banks whose bot protection (OCBC: Akamai Bot Manager) answers headless/automated browsers
   // with an "Access Denied" page. With Chrome they run headless with the automation markers hidden
@@ -142,14 +142,11 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     boolean dryRun = args.containsOption("import-plan");
     boolean succeeded = true;
     Path downloads = Files.createTempDirectory("statements");
-    Map<String, String> accountReplacements = new HashMap<>();
-    Map<String, String> accountCurrencies = new HashMap<>();
-    Map<String, Account> accountSettings = new HashMap<>();
     LocalDate startingDate = LocalDate.parse("1970-01-01");
 
     if (!args.containsOption("json")) {
       logger.error(
-          "Option --json is mandatory and should contain the json config file path for the banks");
+          "Option --json is mandatory and should contain the json config file path for the sites");
       System.exit(-1);
     }
 
@@ -213,27 +210,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     // Driver binaries are resolved by Selenium Manager on each driver creation, matching the
     // installed browser version (WebDriverManager cached a stale Chrome version after updates)
     try {
-      ObjectMapper objectMapper = configObjectMapper();
-      List<Bank> banks =
-          objectMapper.readValue(
-              Files.readString(Path.of(jsonFilePath)), new TypeReference<List<Bank>>() {});
-
-      // Collect per-account config from all accounts (including disabled banks)
-      for (Bank bank : banks) {
-        for (Account account : bank.getAccounts()) {
-          if (account.getBanktivitySuffix() != null) {
-            accountReplacements.put(account.getAccountId(), account.getBanktivitySuffix());
-          }
-          if (account.getCurrency() != null) {
-            accountCurrencies.put(account.getAccountId(), account.getCurrency());
-          }
-          // Build the same key that StatementsFilterServiceImpl produces
-          String settingsKey = account.getAccountId();
-          if (account.getBanktivitySuffix() != null)
-            settingsKey += "-" + account.getBanktivitySuffix();
-          accountSettings.put(settingsKey, account);
-        }
-      }
+      List<Site> sites = readConfig(jsonFilePath);
+      Map<String, Account> accountSettings = accountSettings(sites);
 
       banktivityService.configure(
           args.containsOption("banktivity-cli")
@@ -243,14 +221,9 @@ public class BanktivitySyncApplication implements ApplicationRunner {
               ? args.getOptionValues("banktivity-vault").get(0)
               : null);
       // Stop before any browser opens or MFA prompt is sent if the config can't work
-      List<String> configProblems = configValidationService.validate(banks, SUPPORTED_BANKS);
+      List<String> configProblems = configValidationService.validate(sites);
       if (!configProblems.isEmpty()) {
-        logger.error("╔══════════════════════════════════════╗");
-        logger.error("║  CONFIGURATION PROBLEMS — NOT RUN    ║");
-        logger.error("╚══════════════════════════════════════╝");
-        logger.error("In [{}]:", new File(jsonFilePath).getAbsolutePath());
-        configProblems.forEach(p -> logger.error("  - {}", p));
-        System.exit(-1);
+        refuse(jsonFilePath, configProblems);
       }
 
       Optional<String> notReady = dryRun ? Optional.empty() : directImporter.whyNotReady();
@@ -259,21 +232,22 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         System.exit(1);
       }
 
-      boolean anyBankUsesBitwarden =
-          banks.stream()
-              .anyMatch(
-                  b -> b.getBitwardenItemName() != null && !b.getBitwardenItemName().isEmpty());
-      if (anyBankUsesBitwarden) {
+      sites.stream()
+          .filter(site -> NOT_YET_AVAILABLE.contains(site.getName()))
+          .forEach(site -> logger.warn("Site [{}] isn't available yet: skipped", site.getName()));
+      List<Site> opened = sitesToOpen(sites);
+
+      if (opened.stream().anyMatch(site -> StringUtils.isNotEmpty(site.getBitwarden()))) {
         bitwardenService.checkVaultAccess();
       }
-      for (Bank bank : banks) {
-        bitwardenService.resolveCredentials(bank);
+      for (Site site : opened) {
+        bitwardenService.resolveCredentials(site);
       }
 
       String regularUserAgent = null;
       if (browserType == CHROME_BROWSER
           && !headed
-          && banks.stream().anyMatch(b -> b.isEnabled() && isBotProtected(b.getName()))) {
+          && opened.stream().anyMatch(site -> isBotProtected(site.getName()))) {
         regularUserAgent = ChromeUserAgent.detect().orElse(null);
         if (regularUserAgent == null) {
           logger.warn(
@@ -282,7 +256,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         }
       }
 
-      // Build one task per enabled bank — each gets its own WebDriver and download subdirectory
+      // Build one task per site — each gets its own WebDriver and download subdirectory
       final int finalBrowserType = browserType;
       final boolean finalHeaded = headed;
       final String finalUserAgent = regularUserAgent;
@@ -290,31 +264,27 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       List<Callable<List<Statement>>> tasks = new ArrayList<>();
       List<String> taskBankNames = new ArrayList<>();
 
-      for (Bank bank : banks) {
-        if (!bank.isEnabled()) {
-          logger.info("Skipping disabled bank [{}]", bank.getName());
-          continue;
-        }
-        BankGenericService service = resolveService(bank.getName());
+      for (Site site : opened) {
+        BankGenericService service = resolveService(site.getName());
         if (service == null) continue;
 
-        Path bankDownloadDir = downloads.resolve(bank.getName().replaceAll("\\s+", "-"));
+        Path bankDownloadDir = downloads.resolve(site.getName().replaceAll("\\s+", "-"));
         Files.createDirectories(bankDownloadDir);
 
-        taskBankNames.add(bank.getName());
+        taskBankNames.add(site.getName());
         tasks.add(() -> {
           WebDriver driver =
               createWebDriver(
                   finalBrowserType,
                   bankDownloadDir,
                   finalHeaded,
-                  isBotProtected(bank.getName()),
+                  isBotProtected(site.getName()),
                   finalUserAgent);
           activeDrivers.add(driver);
           try {
-            return service.downloadStatements(driver, bank, bankDownloadDir.toString());
+            return service.downloadStatements(driver, site, bankDownloadDir.toString());
           } catch (Exception e) {
-            saveErrorScreenshot(driver, bank.getName(), finalScreenshotsDirectory);
+            saveErrorScreenshot(driver, site.getName(), finalScreenshotsDirectory);
             throw e;
           } finally {
             activeDrivers.remove(driver);
@@ -358,11 +328,10 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         throw new RuntimeException("All banks failed — no statements to process");
       }
 
-      // Apply per-account currency overrides before filtering (filtering may modify account
-      // numbers)
+      // Apply per-account currency overrides
       statements.forEach(s -> {
-        String currency = accountCurrencies.get(s.getAccountNumber());
-        if (currency != null) s.setCurrency(currency);
+        Account account = accountSettings.get(s.getAccountNumber());
+        if (account != null && account.getCurrency() != null) s.setCurrency(account.getCurrency());
       });
 
       // by Banktivity account; the steps below only keep the transactions
@@ -370,13 +339,12 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       Map<String, Map<String, String>> funds = new HashMap<>();
       for (Statement s : statements) {
         if (s.getInvestment() == null) continue;
-        Account account = investmentAccount(banks, s.getAccountNumber());
+        Account account = accountSettings.get(s.getAccountNumber());
         investments.put(account.getBanktivityAccount(), s.getInvestment());
         funds.put(account.getBanktivityAccount(), account.getFunds());
       }
 
-      statements =
-          statementsFilterService.filterStatements(statements, startingDate, accountReplacements);
+      statements = statementsFilterService.filterStatements(statements, startingDate);
 
       statements = onlyConfigured(statements, accountSettings);
       DedupReport dedupReport = new DedupReport();
@@ -392,7 +360,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
               statements,
               accountSettings,
               unreadableAccounts(dedupReport),
-              cashAccounts(banks));
+              cashAccounts(sites));
       investments.forEach((account, download) ->
           download
               .toReport()
@@ -400,7 +368,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 plan.note("Not created, to check by hand: " + account, note);
                 logger.warn("Not created in [{}]: {}", account, note);
               }));
-      enabledAccounts(banks).stream()
+      banktivityAccounts(sites).stream()
           .filter(a -> !plan.getItemsByAccount().containsKey(a))
           .forEach(plan::notDownloaded);
       if (dryRun) {
@@ -423,32 +391,21 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     if (!succeeded) System.exit(1);
   }
 
-  private static Account investmentAccount(List<Bank> banks, String accountNumber) {
-    return banks.stream()
-        .filter(Bank::isEnabled)
-        .flatMap(b -> b.getAccounts().stream())
-        .filter(a -> Account.INVESTMENT.equals(a.getType()))
-        .filter(a -> accountNumber.equals(a.getAccountId()))
-        .findFirst()
-        .orElseThrow();
-  }
-
   /**
    * By investment account, the account its cash most likely comes from: the only debit account of
-   * the same bank. Both are names in Banktivity.
+   * the same site. Both are names in Banktivity.
    */
-  static Map<String, String> cashAccounts(List<Bank> banks) {
+  static Map<String, String> cashAccounts(List<Site> sites) {
     Map<String, String> cashAccounts = new HashMap<>();
-    for (Bank bank : banks) {
-      if (!bank.isEnabled() || bank.getAccounts() == null) continue;
+    for (Site site : sites) {
       List<String> debit =
-          bank.getAccounts().stream()
+          site.getAccounts().stream()
               .filter(a -> Account.DEBIT.equals(a.getType()))
               .map(Account::getBanktivityAccount)
               .toList();
       if (debit.size() != 1) continue;
-      bank.getAccounts().stream()
-          .filter(a -> Account.INVESTMENT.equals(a.getType()))
+      site.getAccounts().stream()
+          .filter(a -> Account.INVESTMENT.equals(a.getType()) && a.importsTransactions())
           .forEach(a -> cashAccounts.put(a.getBanktivityAccount(), debit.get(0)));
     }
     return cashAccounts;
@@ -638,16 +595,48 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     return plan;
   }
 
-  /** The Banktivity accounts of the enabled banks. */
-  static List<String> enabledAccounts(List<Bank> banks) {
-    return banks.stream()
-        .filter(Bank::isEnabled)
-        .filter(b -> b.getAccounts() != null)
-        .flatMap(b -> b.getAccounts().stream())
+  /** The Banktivity accounts the sites' transactions go to. */
+  static List<String> banktivityAccounts(List<Site> sites) {
+    return sites.stream()
+        .flatMap(site -> site.getAccounts().stream())
         .map(Account::getBanktivityAccount)
         .filter(a -> a != null && !a.isBlank())
         .distinct()
         .toList();
+  }
+
+  /** What the config says about each account whose transactions are imported, by its id. */
+  static Map<String, Account> accountSettings(List<Site> sites) {
+    Map<String, Account> settings = new HashMap<>();
+    sites.stream()
+        .flatMap(site -> site.getAccounts().stream())
+        .filter(Account::importsTransactions)
+        .forEach(account -> settings.put(account.getId(), account));
+    return settings;
+  }
+
+  /** The sites that are logged in to. */
+  static List<Site> sitesToOpen(List<Site> sites) {
+    return sites.stream().filter(site -> !NOT_YET_AVAILABLE.contains(site.getName())).toList();
+  }
+
+  /** The sites of the config file. Stops the run when it can't be read. */
+  private List<Site> readConfig(String jsonFilePath) throws IOException {
+    try {
+      return ConfigReader.read(Files.readString(Path.of(jsonFilePath)));
+    } catch (ConfigException e) {
+      refuse(jsonFilePath, e.problems());
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private void refuse(String jsonFilePath, List<String> problems) {
+    logger.error("╔══════════════════════════════════════╗");
+    logger.error("║  CONFIGURATION PROBLEMS — NOT RUN    ║");
+    logger.error("╚══════════════════════════════════════╝");
+    logger.error("In [{}]:", new File(jsonFilePath).getAbsolutePath());
+    problems.forEach(p -> logger.error("  - {}", p));
+    System.exit(-1);
   }
 
   private static LocalDate rulesSince(ApplicationArguments args) {
@@ -658,8 +647,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
   /**
    * Read-only: compares Banktivity's import rules with what was kept on the imported transactions
-   * of every enabled account that sets banktivityAccount, and writes the suggestions. Nothing is
-   * scraped.
+   * of every account that sets banktivityAccount, and writes the suggestions. Nothing is scraped.
    */
   private void runRulesReport(ApplicationArguments args) throws IOException {
     if (!args.containsOption("json")) {
@@ -667,10 +655,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       System.exit(-1);
     }
     String jsonFilePath = args.getOptionValues("json").get(0);
-    List<Bank> banks =
-        configObjectMapper()
-            .readValue(Files.readString(Path.of(jsonFilePath)), new TypeReference<List<Bank>>() {});
-    List<String> accounts = enabledAccounts(banks);
+    List<String> accounts = banktivityAccounts(readConfig(jsonFilePath));
     if (accounts.isEmpty()) {
       logger.error(
           "No enabled account in [{}] sets \"banktivityAccount\": nothing to analyse",
@@ -693,16 +678,6 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         rulesReportService.build(accounts, since).toMarkdown(),
         Charset.defaultCharset());
     logger.info("Rules report written to [{}]", reportFile.getAbsolutePath());
-  }
-
-  /**
-   * Reads banks.json allowing // and block comments and trailing commas, to comment out entries.
-   */
-  static ObjectMapper configObjectMapper() {
-    return JsonMapper.builder()
-        .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS)
-        .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
-        .build();
   }
 
   private BankGenericService resolveService(String bankName) {

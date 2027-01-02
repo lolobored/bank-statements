@@ -25,7 +25,8 @@ public final class HoldingsComparison {
     if (bank.cash().compareTo(banktivity.cash()) != 0) {
       differences.add(describe("Cash", bank.cash(), banktivity.cash()));
     }
-    Map<String, BigDecimal> expected = new TreeMap<>();
+    // the config may write a symbol in another case than Banktivity's
+    Map<String, BigDecimal> expected = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     bank.unitsByFund()
         .forEach((fund, units) -> {
           String symbol = FundSymbols.find(funds, fund);
@@ -35,7 +36,8 @@ public final class HoldingsComparison {
             expected.merge(symbol, units, BigDecimal::add);
           }
         });
-    Map<String, BigDecimal> actual = new TreeMap<>(banktivity.unitsBySymbol());
+    Map<String, BigDecimal> actual = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+    actual.putAll(banktivity.unitsBySymbol());
     actual.keySet().forEach(symbol -> expected.putIfAbsent(symbol, BigDecimal.ZERO));
     expected.forEach((symbol, units) -> {
       BigDecimal there = actual.getOrDefault(symbol, BigDecimal.ZERO);

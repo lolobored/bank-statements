@@ -8,7 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.apache.commons.io.FileUtils;
 import org.lolobored.banktivitysync.model.Statement;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.conversion.CommBankCSVConversionService;
 import org.lolobored.banktivitysync.service.scrapers.CommBankService;
 import org.lolobored.banktivitysync.service.scrapers.pages.commbank.CommBankAccountInfo;
@@ -27,17 +27,17 @@ public class CommBankServiceImpl implements CommBankService {
   @Autowired private CommBankCSVConversionService commBankCSVConversionService;
 
   @Override
-  public List<Statement> downloadStatements(WebDriver webDriver, Bank bank, String downloadDir)
+  public List<Statement> downloadStatements(WebDriver webDriver, Site site, String downloadDir)
       throws InterruptedException, IOException, ParseException {
     List<Statement> statements = new ArrayList<>();
-    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(bank.getWaitTime()));
+    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(site.getWaitTime()));
 
     File downloads = new File(downloadDir);
     FileUtils.deleteDirectory(downloads);
     downloads.mkdirs();
 
     CommBankLoginPage loginPage = new CommBankLoginPage(webDriver, wait);
-    loginPage.login(bank.getConnectionUrl(), bank.getUsername(), bank.getPassword());
+    loginPage.login(site.getUrl(), site.getUsername(), site.getPassword());
 
     CommBankAccountsPage accountsPage = new CommBankAccountsPage(webDriver);
     List<CommBankAccountInfo> accounts = accountsPage.collectAccounts();
@@ -46,7 +46,7 @@ public class CommBankServiceImpl implements CommBankService {
     for (CommBankAccountInfo account : accounts) {
       transactionsPage.navigateTo(account.getUrl());
       transactionsPage.downloadCsv();
-      String csv = FileUtility.readDownloadedFile(downloads, bank.getWaitTime());
+      String csv = FileUtility.readDownloadedFile(downloads, site.getWaitTime());
       statements.add(
           commBankCSVConversionService.convertTableToTransactions(
               account.getAccountNumber(), Statement.DEBIT_ACCOUNT, csv));

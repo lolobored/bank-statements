@@ -8,7 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.apache.commons.io.FileUtils;
 import org.lolobored.banktivitysync.model.Statement;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.conversion.AmexCSVConversionService;
 import org.lolobored.banktivitysync.service.scrapers.AmexService;
 import org.lolobored.banktivitysync.service.scrapers.pages.amex.AmexActivityPage;
@@ -25,18 +25,17 @@ public class AmexServiceImpl implements AmexService {
   @Autowired private AmexCSVConversionService amexCSVConversionService;
 
   @Override
-  public List<Statement> downloadStatements(WebDriver webDriver, Bank bank, String downloadDir)
+  public List<Statement> downloadStatements(WebDriver webDriver, Site site, String downloadDir)
       throws InterruptedException, IOException, ParseException {
     List<Statement> statements = new ArrayList<>();
-    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(bank.getWaitTime()));
+    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(site.getWaitTime()));
 
     File downloads = new File(downloadDir);
     FileUtils.deleteDirectory(downloads);
     downloads.mkdirs();
 
     AmexLoginPage loginPage = new AmexLoginPage(webDriver, wait);
-    loginPage.login(
-        bank.getConnectionUrl(), bank.getUsername(), bank.getPassword(), bank.getSecurityCode());
+    loginPage.login(site.getUrl(), site.getUsername(), site.getPassword(), site.getSecurityCode());
 
     AmexActivityPage activityPage = new AmexActivityPage(webDriver, wait);
     activityPage.navigateToActivity();
@@ -46,7 +45,7 @@ public class AmexServiceImpl implements AmexService {
     for (int i = 0; i < yearCount; i++) {
       activityPage.downloadCsvForYearIndex(i);
       String accountName = activityPage.getAccountName();
-      String csv = FileUtility.readDownloadedFile(downloads, bank.getWaitTime());
+      String csv = FileUtility.readDownloadedFile(downloads, site.getWaitTime());
       statements.add(
           amexCSVConversionService.convertTableToTransactions(
               accountName, Statement.CREDIT_CARD, csv));

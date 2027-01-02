@@ -9,7 +9,7 @@ import java.util.List;
 import org.apache.commons.io.FileUtils;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.config.Account;
-import org.lolobored.banktivitysync.model.config.Bank;
+import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.UOBXLSConversionService;
 import org.lolobored.banktivitysync.service.scrapers.UOBService;
 import org.lolobored.banktivitysync.service.scrapers.pages.uob.UOBAccountsPage;
@@ -27,31 +27,29 @@ public class UOBServiceImpl implements UOBService {
   @Autowired private UOBXLSConversionService uobxlsConversionService;
 
   @Override
-  public List<Statement> downloadStatements(WebDriver webDriver, Bank bank, String downloadDir)
+  public List<Statement> downloadStatements(WebDriver webDriver, Site site, String downloadDir)
       throws InterruptedException, IOException, ParseException {
     List<Statement> statements = new ArrayList<>();
-    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(bank.getWaitTime()));
+    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(site.getWaitTime()));
 
     File downloads = new File(downloadDir);
     FileUtils.deleteDirectory(downloads);
     downloads.mkdirs();
 
     UOBLoginPage loginPage = new UOBLoginPage(webDriver, wait);
-    loginPage.login(bank.getConnectionUrl(), bank.getUsername(), bank.getPassword());
+    loginPage.login(site.getUrl(), site.getUsername(), site.getPassword());
 
     UOBAccountsPage accountsPage = new UOBAccountsPage(webDriver, wait);
     UOBTransactionsPage transactionsPage = new UOBTransactionsPage(webDriver, wait);
 
-    for (Account bankAccount : bank.getAccounts()) {
-      accountsPage.openAccount(bankAccount.getAccountId());
+    for (Account account : site.getAccounts()) {
+      accountsPage.openAccount(account.getId());
 
       transactionsPage.downloadStatement();
-      String file = FileUtility.getDownloadedFilename(downloads, bank.getWaitTime());
+      String file = FileUtility.getDownloadedFilename(downloads, site.getWaitTime());
       Statement statement =
           uobxlsConversionService.convertTableToTransactions(
-              bankAccount.getAccountId(),
-              Statement.DEBIT_ACCOUNT,
-              downloads.getAbsolutePath() + "/" + file);
+              account.getId(), Statement.DEBIT_ACCOUNT, downloads.getAbsolutePath() + "/" + file);
       statements.add(statement);
       FileUtils.deleteDirectory(downloads);
       downloads.mkdirs();
