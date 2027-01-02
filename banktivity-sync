@@ -156,7 +156,7 @@ case "$BW_STATUS" in
     ;;
 esac
 
-# --dry-run is an option of this script, not of the jar. It writes nothing to Banktivity, and its
+# --dry-run is an option of this script, not of the jar, which refuses it. It writes nothing to Banktivity, and its
 # reports to ~/Downloads:
 #   import-plan.md   what would be created in Banktivity, with payee and category, and the prices
 #   dedup-report.md  per account, what is new and what was skipped as already in Banktivity. Not

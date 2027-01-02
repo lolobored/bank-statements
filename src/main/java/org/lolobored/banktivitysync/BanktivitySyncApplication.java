@@ -109,7 +109,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
   @Override
   public void run(ApplicationArguments args) throws Exception {
-    Optional<String> refusal = refusedCombination(args);
+    Optional<String> refusal = refusedOptions(args);
     if (refusal.isPresent()) {
       logger.error("Nothing was done: {}", refusal.get());
       exit(1);
@@ -135,9 +135,14 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
   /**
    * An undo deletes from the vault at once, and a report reads everything: what would limit either
-   * must not be silently ignored.
+   * must not be silently ignored. Nor must --dry-run, which the script replaces.
    */
-  private static Optional<String> refusedCombination(ApplicationArguments args) {
+  private static Optional<String> refusedOptions(ApplicationArguments args) {
+    if (args.containsOption("dry-run")) {
+      return Optional.of(
+          "--dry-run is an option of the banktivity-sync script, which takes it without a value."
+              + " The jar takes --import-plan=<file> instead");
+    }
     if (args.containsOption("undo-import")) {
       if (args.containsOption("import-plan")) {
         return Optional.of(

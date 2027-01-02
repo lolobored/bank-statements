@@ -623,17 +623,40 @@ class BanktivitySyncApplicationTest {
         "--rules-report=rules.md --only=price"
       })
   void optionsThatCannotBeCombinedEndTheRun(String options, CapturedOutput output) {
+    failOnAnyImporterCall();
+
+    assertThatThrownBy(() -> run(UOB_AND_YAHOO, options.split(" "))).hasMessage("exit code 1");
+
+    assertThat(output).contains("can't be combined", "Nothing was done");
+    verifyNoInteractions(banktivity, writer, bitwarden, openBrowsers);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "--dry-run",
+        "--dry-run=true",
+        "--undo-import --dry-run",
+        "--dry-run=true --undo-import",
+        "--rules-report=rules.md --dry-run"
+      })
+  void theScriptsDryRunOptionIsRefused(String options, CapturedOutput output) {
+    failOnAnyImporterCall();
+
+    assertThatThrownBy(() -> run(UOB_AND_YAHOO, options.split(" "))).hasMessage("exit code 1");
+
+    assertThat(output)
+        .contains("--dry-run is an option of the banktivity-sync script", "--import-plan=<file>");
+    verifyNoInteractions(banktivity, writer, bitwarden, openBrowsers);
+  }
+
+  private void failOnAnyImporterCall() {
     ReflectionTestUtils.setField(
         application,
         "directImporter",
         mock(
             DirectImporter.class,
             invocation -> fail("The importer was called: " + invocation.getMethod().getName())));
-
-    assertThatThrownBy(() -> run(UOB_AND_YAHOO, options.split(" "))).hasMessage("exit code 1");
-
-    assertThat(output).contains("can't be combined", "Nothing was done");
-    verifyNoInteractions(banktivity, writer, bitwarden, openBrowsers);
   }
 
   @Test

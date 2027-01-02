@@ -486,7 +486,7 @@ java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--banktivity-cli=<path>` | Path to `banktivity-cli`. Defaults to `~/.local/bin/banktivity-cli` if it exists, otherwise `banktivity-cli` on the `PATH` |
 | `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. Can't be combined with `--only`. See [Import rules report](#import-rules-report) |
 | `--rules-since=<yyyy-MM-dd>` | Learn payees and categories from transactions since this date. Defaults to 6 months ago |
-| `--import-plan=<file>` | **Dry run**: write what would be created, with payee and category, and the prices, to this file, and nothing to Banktivity |
+| `--import-plan=<file>` | **Dry run**: write what would be created, with payee and category, and the prices, to this file, and nothing to Banktivity. The jar refuses `--dry-run`, which is an option of the script |
 | `--undo-import` | Delete the transactions the last import created. Prices are left alone. Nothing is downloaded. Can't be combined with `--dry-run` (`--import-plan`), `--only` or `--rules-report` |
 | `--import-backups=<dir>` | Where an import copies the vault first. Defaults to `banktivity-imports` next to the JSON file |
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
