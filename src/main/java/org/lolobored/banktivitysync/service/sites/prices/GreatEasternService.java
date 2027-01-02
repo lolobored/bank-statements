@@ -51,8 +51,11 @@ public class GreatEasternService implements SiteService {
         wanted,
         fundPage::readFunds,
         fundPage::readDividends,
-        policy ->
-            FundTransactionTable.read(policy, fundPage.readFundTransactions(), LocalDate.now()),
+        policy -> {
+          LocalDate today = LocalDate.now();
+          LocalDate from = today.minusDays(FundTransactionTable.MAX_AGE_DAYS);
+          return FundTransactionTable.read(policy, fundPage.readFundTransactions(from), today);
+        },
         driver,
         openBrowsers,
         arguments);

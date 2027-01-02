@@ -1,10 +1,12 @@
 package org.lolobored.banktivitysync.service.sites.prices.pages;
 
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import org.lolobored.banktivitysync.service.dividends.DividendRow;
 import org.lolobored.banktivitysync.service.investment.policy.FundTransactionRow;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyRows;
 import org.lolobored.banktivitysync.service.prices.FundMatcher;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.openqa.selenium.By;
@@ -153,6 +155,18 @@ public class GreatEasternFundPage {
 
   private static final int MAX_TABLE_WAIT_SECONDS = 10;
 
+  /** Far more than 60 days of transactions need. */
+  private static final int MAX_LOADS = 20;
+
+  private static final int ORDER_MARGIN_DAYS = 7;
+
+  // The button is removed once everything is shown. A hidden one works too, in a collapsed section.
+  private static final String LOAD_MORE_TRANSACTIONS_JS =
+      "var more = document.querySelector('#fundTransRecordDetail [ng-click*=\"loadMore\"]');"
+          + "if (!more) return false;"
+          + "more.click();"
+          + "return true;";
+
   private final WebDriver driver;
   private final WebDriverWait wait;
   private final Duration tableWait;
@@ -181,9 +195,35 @@ public class GreatEasternFundPage {
         .toList();
   }
 
-  /** The purchases, fees and bonuses on that page, in the same way. */
-  public List<FundTransactionRow> readFundTransactions() {
-    return rows(FUND_TRANSACTIONS, "fund transaction").stream()
+  /**
+   * The purchases, fees and bonuses on that page, in the same way. It shows the latest 10, and 10
+   * more at each click: they are loaded until they go back to this date, so older ones may come
+   * too.
+   */
+  public List<FundTransactionRow> readFundTransactions(LocalDate from) {
+    List<Map<String, String>> rows = rows(FUND_TRANSACTIONS, "fund transaction");
+    JavascriptExecutor js = (JavascriptExecutor) driver;
+    for (int clicks = 0; !goBackTo(from, rows); clicks++) {
+      if (!Boolean.TRUE.equals(js.executeScript(LOAD_MORE_TRANSACTIONS_JS))) break;
+      int shown = rows.size();
+      try {
+        if (clicks == MAX_LOADS) throw new TimeoutException("still not there");
+        rows =
+            new WebDriverWait(driver, tableWait)
+                .until(d -> {
+                  List<Map<String, String>> more = extract(FUND_TRANSACTIONS);
+                  return more == null || more.size() <= shown ? null : more;
+                });
+      } catch (TimeoutException e) {
+        // those shown may not go back far enough
+        throw new RuntimeException(
+            "The older fund transactions didn't come with \"Load More\": page structure may have"
+                + " changed.",
+            e);
+      }
+      logger.info("Loaded more: {} fund transaction rows", rows.size());
+    }
+    return rows.stream()
         .map(row ->
             new FundTransactionRow(
                 Integer.parseInt(row.get("table")),
@@ -192,6 +232,13 @@ public class GreatEasternFundPage {
                 row.get("priceAndUnits"),
                 row.get("amount")))
         .toList();
+  }
+
+  /** The latest rows come first, but two were seen in the wrong order. */
+  private static boolean goBackTo(LocalDate from, List<Map<String, String>> rows) {
+    if (rows.isEmpty()) return true;
+    LocalDate last = PolicyRows.date(rows.get(rows.size() - 1).get("date"));
+    return last != null && last.isBefore(from.minusDays(ORDER_MARGIN_DAYS));
   }
 
   private List<Map<String, String>> rows(Table table, String what) {

@@ -214,7 +214,7 @@ Purchases and fees are read from the policy's *Fund Transaction Records* table. 
 | Welcome Bonus | Nothing, it's only logged: enter it by hand |
 | Anything else | Nothing. It's listed under *Not created, to check by hand* |
 
-Each is dated the day its price took effect. Rows more than 60 days old, or before the date asked with the date options, are left out. A row whose units and price don't agree with its amount, or whose fund isn't in the policy's `funds`, isn't created and is listed in the summary at the end of the run.
+Each is dated the day its price took effect. The page shows the latest 10 rows: older ones are loaded with its *Load More* button, as far back as 60 days. Rows more than 60 days old, or before the date asked with the date options, are left out. A row whose units and price don't agree with its amount, or whose fund isn't in the policy's `funds`, isn't created and is listed in the summary at the end of the run.
 
 They're compared with the purchases and sales of the same fund in the policy's account, at most `dateTolerance` days apart (5 by default). Each of those counts for one row:
 
