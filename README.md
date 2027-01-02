@@ -100,7 +100,7 @@ An account can have both.
 | Name | Required | Description |
 |------|----------|-------------|
 | `id` | yes | The account's number on the website, or for OCBC its name on the dashboard. For `revolut`, the start of the file name, such as `revolut-gbp` |
-| `type` | OCBC and investment accounts | `debit`, `credit` or `investment`, in any case |
+| `type` | OCBC and investment accounts | `debit`, `credit` or `investment`, in any case. `investment` only at `ocbc`, `great eastern` and `royal london` |
 | `banktivityAccount` | yes, except for a prices-only investment account | The account's name in Banktivity, where its transactions are created |
 | `funds` | `investment` | Banktivity's symbol for each fund name on the website |
 | `importFrom` | `investment` with a `banktivityAccount` | `yyyy-MM-dd`. Nothing older is imported |
@@ -185,6 +185,7 @@ Then:
 - an account without `id`, an OCBC account without `type`, or the same account listed twice
 - a `type` other than `debit`/`credit`/`investment`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
 - an account with neither `banktivityAccount` nor `funds`, `funds` on an account that isn't `investment`, or an `investment` account without `funds`
+- an `investment` account at a site other than `ocbc`, `great eastern` and `royal london`
 - an `investment` account with a `banktivityAccount` outside OCBC, or without `loanAccount` or a valid `importFrom`
 - a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names)
 - a symbol that doesn't exist in Banktivity, whatever its case (the error lists Banktivity's symbols)

@@ -5,33 +5,42 @@ import java.util.Optional;
 
 /** The sites a config can name, with what it doesn't have to say about them. */
 public enum KnownSite {
-  METRO("metro", "https://personal.metrobankonline.co.uk/MetroBankRetail", 60, true),
-  AMEX("amex", "https://global.americanexpress.com/login?inav=iNavLnkLog", 60, true),
-  CREDIT_MUTUEL("credit mutuel", "https://www.creditmutuel.fr/fr/authentification.html", 60, true),
-  COMM_BANK("comm bank", "https://www.commbank.com.au", 60, true),
-  WESTPAC("westpac", "https://www.westpac.com.au", 60, true),
-  UOB("uob", "https://pib.uob.com.sg/PIBLogin/Public/processPreCapture.do?keyId=lpc", 60, true),
+  METRO("metro", "https://personal.metrobankonline.co.uk/MetroBankRetail", 60, true, false),
+  AMEX("amex", "https://global.americanexpress.com/login?inav=iNavLnkLog", 60, true, false),
+  CREDIT_MUTUEL(
+      "credit mutuel", "https://www.creditmutuel.fr/fr/authentification.html", 60, true, false),
+  COMM_BANK("comm bank", "https://www.commbank.com.au", 60, true, false),
+  WESTPAC("westpac", "https://www.westpac.com.au", 60, true, false),
+  UOB(
+      "uob",
+      "https://pib.uob.com.sg/PIBLogin/Public/processPreCapture.do?keyId=lpc",
+      60,
+      true,
+      false),
   OCBC(
       "ocbc",
       "https://internet.ocbc.com/internet-banking/digital/web/sg/cfo/login/login",
       60,
+      true,
       true),
   GREAT_EASTERN(
-      "great eastern", "https://uip.greateasternlife.com/econnect-new/#/login", 120, true),
-  ROYAL_LONDON("royal london", "https://loading.royallondon.com/", 45, true),
-  REVOLUT("revolut", null, 60, false),
-  YAHOO("yahoo", null, 60, false);
+      "great eastern", "https://uip.greateasternlife.com/econnect-new/#/login", 120, true, true),
+  ROYAL_LONDON("royal london", "https://loading.royallondon.com/", 45, true, true),
+  REVOLUT("revolut", null, 60, false, false),
+  YAHOO("yahoo", null, 60, false, false);
 
   private final String key;
   private final String url;
   private final int waitTime;
   private final boolean login;
+  private final boolean investments;
 
-  KnownSite(String key, String url, int waitTime, boolean login) {
+  KnownSite(String key, String url, int waitTime, boolean login, boolean investments) {
     this.key = key;
     this.url = url;
     this.waitTime = waitTime;
     this.login = login;
+    this.investments = investments;
   }
 
   public static Optional<KnownSite> find(String name) {
@@ -55,5 +64,10 @@ public enum KnownSite {
 
   public boolean hasLogin() {
     return login;
+  }
+
+  /** Whether the site can have investment accounts. */
+  public boolean hasInvestments() {
+    return investments;
   }
 }

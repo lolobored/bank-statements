@@ -148,6 +148,19 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
       problems.add(where + ": \"descriptionSimilarity\" must be above 0 and at most 1.");
     }
 
+    // nothing else about such an account matters
+    if (Account.INVESTMENT.equals(type) && !site.hasInvestments()) {
+      problems.add(
+          where
+              + ": investment accounts are only supported for "
+              + Arrays.stream(KnownSite.values())
+                  .filter(KnownSite::hasInvestments)
+                  .map(KnownSite::key)
+                  .collect(Collectors.joining(", "))
+              + ".");
+      return;
+    }
+
     checkFunds(account.getFunds(), where, found);
     if (Account.INVESTMENT.equals(type)) {
       if (account.getFunds().isEmpty()) {

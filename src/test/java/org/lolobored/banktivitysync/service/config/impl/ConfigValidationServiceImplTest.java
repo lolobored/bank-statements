@@ -245,10 +245,28 @@ class ConfigValidationServiceImplTest {
 
   @Test
   void investmentTransactionsAreOnlyForOcbc() throws Exception {
-    assertThat(problems(site("great eastern", INVESTMENT)))
+    for (String name : List.of("great eastern", "royal london")) {
+      assertThat(problems(site(name, INVESTMENT)))
+          .singleElement()
+          .asString()
+          .contains("transactions are only supported for OCBC");
+    }
+  }
+
+  @Test
+  void aPricesOnlyInvestmentAccountAtABankWithoutInvestments() throws Exception {
+    assertThat(problems(site("uob", PRICES_ONLY)))
         .singleElement()
         .asString()
-        .contains("transactions are only supported for OCBC");
+        .contains("investment accounts are only supported for ocbc, great eastern, royal london");
+  }
+
+  @Test
+  void anImportedInvestmentAccountAtABankWithoutInvestments() throws Exception {
+    assertThat(problems(site("uob", INVESTMENT)))
+        .singleElement()
+        .asString()
+        .contains("investment accounts are only supported for ocbc, great eastern, royal london");
   }
 
   @Test
