@@ -34,6 +34,13 @@ class ConfigValidationServiceImplTest {
       {"id": "0123456789", "type": "investment", "funds": {"Example Fund": "GLEX"}}\
       """;
 
+  /** A Great Eastern policy whose dividends are imported. */
+  private static final String POLICY =
+      """
+      {"id": "0123456789", "type": "investment", "banktivityAccount": "life insurance",
+       "funds": {"Example Fund": "GLEX"}}\
+      """;
+
   private final FakeBanktivity banktivity = new FakeBanktivity();
   private final ConfigValidationServiceImpl service = new ConfigValidationServiceImpl(banktivity);
 
@@ -59,6 +66,18 @@ class ConfigValidationServiceImplTest {
   void aPricesOnlyInvestmentAccount() throws Exception {
     assertThat(problems(site("great eastern", PRICES_ONLY))).isEmpty();
     assertThat(problems(site("ocbc", PRICES_ONLY))).isEmpty();
+  }
+
+  @Test
+  void aGreatEasternPolicyWithABanktivityAccount() throws Exception {
+    assertThat(problems(site("great eastern", POLICY))).isEmpty();
+  }
+
+  @Test
+  void twoPoliciesMayShareABanktivityAccount() throws Exception {
+    String other = POLICY.replace("0123456789", "9876543210");
+
+    assertThat(problems(site("great eastern", POLICY + "," + other))).isEmpty();
   }
 
   @Test
@@ -244,12 +263,40 @@ class ConfigValidationServiceImplTest {
   }
 
   @Test
-  void investmentTransactionsAreOnlyForOcbc() throws Exception {
-    for (String name : List.of("great eastern", "royal london")) {
-      assertThat(problems(site(name, INVESTMENT)))
+  void royalLondonTransactionsAreNotSupported() throws Exception {
+    assertThat(problems(site("royal london", INVESTMENT)))
+        .singleElement()
+        .asString()
+        .contains("transactions are only supported for OCBC");
+  }
+
+  @Test
+  void aPolicyHasNoImportFromNorLoanAccount() throws Exception {
+    String account =
+        POLICY.replace(
+            "\"funds\"",
+            "\"importFrom\": \"2027-01-01\", \"loanAccount\": \"ocbc loan\", \"funds\"");
+
+    assertThat(problems(site("great eastern", account)))
+        .hasSize(2)
+        .anyMatch(p -> p.contains("\"importFrom\" only applies to an OCBC investment account"))
+        .anyMatch(p -> p.contains("\"loanAccount\" only applies to an OCBC investment account"));
+  }
+
+  @Test
+  void aPolicyWithABanktivityAccountIsAnInvestmentAccount() throws Exception {
+    String withoutType = POLICY.replace("\"type\": \"investment\", ", "");
+    String debitWithoutFunds =
+        """
+        {"id": "0123456789", "type": "debit", "banktivityAccount": "life insurance"}\
+        """;
+
+    for (String account : List.of(withoutType, debitWithoutFunds)) {
+      assertThat(problems(site("great eastern", account)))
           .singleElement()
           .asString()
-          .contains("transactions are only supported for OCBC");
+          .contains("\"life insurance\" needs \"type\": \"investment\"")
+          .doesNotContain("0123456789");
     }
   }
 
@@ -510,7 +557,8 @@ class ConfigValidationServiceImplTest {
     }
 
     BanktivityException failure;
-    Set<String> accounts = Set.of("ocbc-savings", "uob-checking", "ocbc funds", "ocbc loan");
+    Set<String> accounts =
+        Set.of("ocbc-savings", "uob-checking", "ocbc funds", "ocbc loan", "life insurance");
     int calls;
 
     @Override

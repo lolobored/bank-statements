@@ -51,6 +51,16 @@ final class SyncRun {
       results.add("Transactions: " + created + " created, " + failed + " failed");
     }
 
+    /** Says nothing when every credit of a policy was created, or is in Banktivity. */
+    void dividends(int notCreated) {
+      if (notCreated == 0) return;
+      results.add(
+          "Dividends: "
+              + notCreated
+              + (notCreated == 1 ? " credit" : " credits")
+              + " not created, to check by hand");
+    }
+
     void prices(SyncSummary prices) {
       results.add(
           "Prices: "

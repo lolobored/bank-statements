@@ -107,8 +107,12 @@ public class DirectImporter {
   /** A transaction to create, and why it should be checked. */
   private record Job(NewTransaction tx, List<String> reasons) {}
 
-  /** What would keep an import from writing, to find out before the banks are contacted. */
-  public Optional<String> whyNotReady() {
+  /**
+   * What would keep an import from writing, to find out before the banks are contacted.
+   *
+   * @param dividends whether it may create some whose cash goes to another account
+   */
+  public Optional<String> whyNotReady(boolean dividends) {
     if (writer.isOpen()) return Optional.of("Close Banktivity first, then run again");
     try {
       Path vault = writer.vault();
@@ -118,6 +122,12 @@ public class DirectImporter {
       if (!writer.canImport()) {
         return Optional.of(
             "banktivity-cli can't import transactions: install the version from " + CLI_SOURCE);
+      }
+      if (dividends && !writer.canImportIncome()) {
+        return Optional.of(
+            "banktivity-cli can't import dividends paid into another account: install the latest"
+                + " version from "
+                + CLI_SOURCE);
       }
       return Optional.empty();
     } catch (BanktivityException e) {

@@ -11,7 +11,6 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.*;
-import java.util.IdentityHashMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -39,6 +38,10 @@ import org.lolobored.banktivitysync.service.config.ConfigValidationService;
 import org.lolobored.banktivitysync.service.dedup.DedupReport;
 import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationService;
 import org.lolobored.banktivitysync.service.directimport.DirectImporter;
+import org.lolobored.banktivitysync.service.dividends.DividendMatches;
+import org.lolobored.banktivitysync.service.dividends.DividendService;
+import org.lolobored.banktivitysync.service.dividends.DividendTable;
+import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
 import org.lolobored.banktivitysync.service.investment.HoldingsComparison;
 import org.lolobored.banktivitysync.service.investment.InvestmentDownload;
@@ -82,6 +85,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   @Autowired private RulesReportService rulesReportService;
   @Autowired private CategorizationService categorizationService;
   @Autowired private DirectImporter directImporter;
+  @Autowired private InvestmentPlanner investmentPlanner;
+  @Autowired private DividendService dividendService;
   @Autowired private MetroService metroService;
   @Autowired private AmexService amexService;
   @Autowired private CreditMutService creditMutService;
@@ -193,7 +198,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       logger.error(e.getMessage());
       return 1;
     }
-    List<Site> sites = checkedConfig(args);
+    ConfigReader.Config config = checkedConfig(args);
+    List<Site> sites = config.sites();
     boolean dryRun = args.containsOption("import-plan");
     LocalDate startingDate = startingDate(args);
     Browser browser = browser(args);
@@ -213,7 +219,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         opened.stream().filter(site -> Wanted.of(site, only).transactions()).toList();
 
     if (!withTransactions.isEmpty() && !dryRun) {
-      Optional<String> notReady = directImporter.whyNotReady();
+      Optional<String> notReady =
+          directImporter.whyNotReady(!policies(withTransactions, List.of()).isEmpty());
       if (notReady.isPresent()) {
         logger.error("Not run, nothing was downloaded: {}", notReady.get());
         return 1;
@@ -253,7 +260,9 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                         || importTransactions(
                             args,
                             withTransactions,
+                            policies(withTransactions, config.disabledPolicies()),
                             outcome.statements(),
+                            outcome.dividends(),
                             startingDate,
                             plan,
                             importedFiles,
@@ -275,6 +284,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                   }
                   return true;
                 }));
+    summary.dividends(plan.getHeldCredits());
     if (openBrowsers.isClosing()) summary.problem("The run was interrupted before its end");
     else deleteFiles(importedFiles);
 
@@ -291,8 +301,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     return succeeded && !outcome.allFailed() ? 0 : 1;
   }
 
-  /** The config's sites, once checked. Stops the run if there is any problem. */
-  private List<Site> checkedConfig(ApplicationArguments args) throws IOException {
+  /** The config, its sites once checked. Stops the run if there is any problem. */
+  private ConfigReader.Config checkedConfig(ApplicationArguments args) throws IOException {
     if (!args.containsOption("json")) {
       logger.error(
           "Option --json is mandatory and should contain the json config file path for the sites");
@@ -304,11 +314,11 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       logger.error("JSON file does not exists at [" + jsonFilePath + "]");
       exit(1);
     }
-    List<Site> sites = readConfig(jsonFilePath);
+    ConfigReader.Config config = readConfig(jsonFilePath);
     configureBanktivity(args);
-    List<String> problems = configValidationService.validate(sites);
+    List<String> problems = configValidationService.validate(config.sites());
     if (!problems.isEmpty()) refuse(jsonFilePath, problems);
-    return sites;
+    return config;
   }
 
   private void configureBanktivity(ApplicationArguments args) {
@@ -418,13 +428,17 @@ public class BanktivitySyncApplication implements ApplicationRunner {
    * dry run.
    *
    * @param sites those read for their transactions
+   * @param policies those whose dividends' credits are recognised
+   * @param dividends those read for these policies
    * @param importedFiles gets the files downloaded by hand of which nothing is left to import
    * @return whether all went well
    */
   private boolean importTransactions(
       ApplicationArguments args,
       List<Site> sites,
+      List<Account> policies,
       List<Statement> statements,
+      List<PolicyDividend> dividends,
       LocalDate startingDate,
       ImportPlan plan,
       List<Path> importedFiles,
@@ -439,6 +453,10 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       Account account = accountSettings.get(s.getAccountNumber());
       if (account != null && account.getCurrency() != null) s.setCurrency(account.getCurrency());
     });
+
+    // with every credit, so that the dividend of one Banktivity has isn't taken for another's
+    DividendMatches matches =
+        dividendService.match(policies, dividends, statements, LocalDate.now());
 
     // by Banktivity account; the steps below only keep the transactions
     Map<String, InvestmentDownload> investments = new LinkedHashMap<>();
@@ -465,7 +483,17 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 + accountSettings.get(id).getBanktivityAccount()
                 + "] could not be read in Banktivity: nothing is imported into it"));
 
-    fill(plan, args, statements, accountSettings, unreadable, cashAccounts(sites), summary);
+    fill(
+        plan,
+        args,
+        statements,
+        accountSettings,
+        unreadable,
+        cashAccounts(sites),
+        policies,
+        matches,
+        dedupReport,
+        summary);
     investments.forEach((account, download) ->
         download
             .toReport()
@@ -476,6 +504,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     banktivityAccounts(sites).stream()
         .filter(a -> !plan.getItemsByAccount().containsKey(a))
         .forEach(plan::notDownloaded);
+    dividendService.noteExpected(plan, matches);
 
     if (dryRun) {
       compareHoldings(investments, funds)
@@ -486,7 +515,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       return plan.getErrors().isEmpty() && unreadable.isEmpty();
     }
     if (openBrowsers.isClosing()) return false;
-    Set<String> waiting = new HashSet<>();
+    Set<String> waiting = new HashSet<>(plan.getHeldAccounts());
     boolean imported =
         importIntoBanktivity(
             plan, accountSettings, dedupReport, importDirectory(args), waiting, summary);
@@ -635,17 +664,6 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         .resolveSibling("banktivity-imports");
   }
 
-  /** By identity: two purchases can be equal. */
-  static Map<Transaction, String> possibleDuplicates(DedupReport report) {
-    Map<Transaction, String> warnings = new IdentityHashMap<>();
-    report.getSections().stream()
-        .flatMap(s -> s.getCreated().stream())
-        .filter(r -> r.warning() != null)
-        .filter(r -> !r.warning().endsWith(DedupReport.MATCHED_ELSEWHERE))
-        .forEach(r -> warnings.put(r.tx(), r.warning()));
-    return warnings;
-  }
-
   /**
    * Creates the plan's transactions in Banktivity, and returns whether all went well.
    *
@@ -671,10 +689,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 // found again by its exact date only, so a transfer has to keep that one
                 Account.INVESTMENT.equals(a.getType())
                     ? Integer.valueOf(0)
-                    : a.getDateTolerance() != null
-                        ? a.getDateTolerance()
-                        : TransactionDeduplicationService.DEFAULT_DATE_TOLERANCE));
-    Map<Transaction, String> warnings = possibleDuplicates(dedupReport);
+                    : TransactionDeduplicationService.dateTolerance(a)));
+    Map<Transaction, String> warnings = dedupReport.possibleDuplicates();
 
     DirectImporter.Result result =
         directImporter.run(plan, dateTolerance, warnings, directory, LocalDate.now());
@@ -709,6 +725,9 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       Map<String, Account> accountSettings,
       Set<String> excludedAccounts,
       Map<String, String> cashAccounts,
+      List<Account> policies,
+      DividendMatches matches,
+      DedupReport dedupReport,
       SyncRun.Summary summary) {
     Map<Statement, String> banktivityAccountOf = new LinkedHashMap<>();
     for (Statement statement : statements) {
@@ -734,20 +753,38 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 .min(Comparator.naturalOrder())
                 .orElse(null);
         if (earliest != null) {
-          LocalDate from = earliest.minusDays(TransferPairer.MAX_DAYS_APART);
+          int daysBefore = TransferPairer.MAX_DAYS_APART;
+          if (!policies.isEmpty()) {
+            // a dividend may have been entered by hand on its payment date
+            daysBefore =
+                banktivityAccountOf.keySet().stream()
+                    .map(s -> accountSettings.get(s.getAccountNumber()))
+                    .mapToInt(TransactionDeduplicationService::dateTolerance)
+                    .map(tolerance -> DividendTable.MAX_DAYS + tolerance)
+                    .reduce(daysBefore, Math::max);
+          }
+          LocalDate from = earliest.minusDays(daysBefore);
           for (String account : new LinkedHashSet<>(banktivityAccountOf.values())) {
             existing.put(account, banktivityService.lines(account, from));
           }
         }
+        DividendMatches toPlan =
+            dividendService.compare(
+                matches,
+                policies,
+                banktivityAccountOf.keySet(),
+                accountSettings,
+                existing,
+                dedupReport);
         banktivityAccountOf.forEach((statement, banktivityAccount) -> {
           plan.account(banktivityAccount, statement.getCurrency());
           statement
               .getTransactions()
               .forEach(tx -> {
                 if (tx.getInvestment() != null) {
-                  InvestmentPlanner.add(
+                  investmentPlanner.add(
                       plan, banktivityAccount, tx, cashAccounts.get(banktivityAccount));
-                } else {
+                } else if (!dividendService.plan(plan, banktivityAccount, tx, toPlan)) {
                   plan.add(banktivityAccount, tx, categorizer.suggest(tx.getLabel()));
                 }
               });
@@ -768,11 +805,28 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   /** The Banktivity accounts the sites' transactions go to. */
   static List<String> banktivityAccounts(List<Site> sites) {
     return sites.stream()
+        // a policy's account only gets dividends, paid into a bank account
+        .filter(site -> !paysDividendsElsewhere(site))
         .flatMap(site -> site.getAccounts().stream())
         .map(Account::getBanktivityAccount)
         .filter(a -> a != null && !a.isBlank())
         .distinct()
         .toList();
+  }
+
+  /** The sites' policies whose dividends are imported, and the disabled ones. */
+  private static List<Account> policies(List<Site> sites, List<Account> disabled) {
+    List<Account> policies = new ArrayList<>(disabled);
+    sites.stream()
+        .filter(BanktivitySyncApplication::paysDividendsElsewhere)
+        .flatMap(site -> site.getAccounts().stream())
+        .filter(Account::importsTransactions)
+        .forEach(policies::add);
+    return policies;
+  }
+
+  private static boolean paysDividendsElsewhere(Site site) {
+    return KnownSite.find(site.getName()).map(KnownSite::paysDividendsElsewhere).orElse(false);
   }
 
   /** What the config says about each account whose transactions are imported, by its id. */
@@ -862,10 +916,10 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     }
   }
 
-  /** The sites of the config file. Stops the run when it can't be read. */
-  private List<Site> readConfig(String jsonFilePath) throws IOException {
+  /** The config file. Stops the run when it can't be read. */
+  private ConfigReader.Config readConfig(String jsonFilePath) throws IOException {
     try {
-      return ConfigReader.read(Files.readString(Path.of(jsonFilePath)));
+      return ConfigReader.readConfig(Files.readString(Path.of(jsonFilePath)));
     } catch (ConfigException e) {
       refuse(jsonFilePath, e.problems());
       throw new IllegalStateException(e);
@@ -903,10 +957,11 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       exit(1);
     }
     String jsonFilePath = args.getOptionValues("json").get(0);
-    List<String> accounts = banktivityAccounts(readConfig(jsonFilePath));
+    List<String> accounts = banktivityAccounts(readConfig(jsonFilePath).sites());
     if (accounts.isEmpty()) {
       logger.error(
-          "No enabled account in [{}] sets \"banktivityAccount\": nothing to analyse",
+          "No enabled account in [{}] sets \"banktivityAccount\" (Great Eastern policies don't"
+              + " count): nothing to analyse",
           jsonFilePath);
       exit(1);
     }

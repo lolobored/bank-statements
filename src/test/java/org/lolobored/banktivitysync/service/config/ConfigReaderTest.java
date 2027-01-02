@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.Site;
 
@@ -114,6 +116,47 @@ class ConfigReaderTest {
   @Test
   void disabledSitesAreLeftOutWhateverTheyContain() throws Exception {
     assertThat(read("{\"uob\": {\"enabled\": false, \"nonsense\": 1}}")).isEmpty();
+  }
+
+  @Test
+  void onlyThePoliciesOfADisabledGreatEasternAreKept() throws Exception {
+    ConfigReader.Config config =
+        ConfigReader.readConfig(
+            """
+            {"uob": {"accounts": [{"id": "1", "banktivityAccount": "joint"}]},
+             "ocbc": {"enabled": false, "accounts": [
+                 {"id": "2", "type": "investment", "banktivityAccount": "funds"}]},
+             "royal london": {"enabled": false, "accounts": [
+                 {"id": "3", "type": "investment", "banktivityAccount": "pension"}]},
+             "great eastern": {"enabled": false, "nonsense": 1, "waitTime": "x", "accounts": [
+                 {"id": "0123456789", "banktivityAccount": "life insurance", "funds": 3, "x": 1},
+                 {"id": "0987654321", "funds": {"F": "s"}},
+                 {"id": "1111111111", "banktivityAccount": " "},
+                 {"id": " ", "banktivityAccount": "life insurance"},
+                 {"banktivityAccount": "life insurance"},
+                 null,
+                 "text"]}}
+            """);
+
+    assertThat(config.sites()).extracting(Site::getName).containsExactly("uob");
+    assertThat(config.disabledPolicies())
+        .singleElement()
+        .satisfies(policy -> {
+          assertThat(policy.getId()).isEqualTo("0123456789");
+          assertThat(policy.getBanktivityAccount()).isEqualTo("life insurance");
+          assertThat(policy.getFunds()).isEmpty();
+        });
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "{\"great eastern\": {\"enabled\": false}}",
+        "{\"great eastern\": {\"enabled\": false, \"accounts\": 3}}",
+        "{\"great eastern\": {\"accounts\": [{\"id\": \"1\", \"banktivityAccount\": \"l\"}]}}"
+      })
+  void otherwiseThereIsNoDisabledPolicy(String json) throws Exception {
+    assertThat(ConfigReader.readConfig(json).disabledPolicies()).isEmpty();
   }
 
   @Test

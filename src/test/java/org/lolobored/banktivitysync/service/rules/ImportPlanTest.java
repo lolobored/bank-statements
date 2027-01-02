@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.service.prices.PriceChange;
 
 class ImportPlanTest {
@@ -138,5 +139,63 @@ class ImportPlanTest {
     plan.prices(List.of());
 
     assertThat(plan.toMarkdown()).doesNotContain("## Prices").contains("Would create");
+  }
+
+  @Test
+  void listsADividendWithTheAccountsOfItsCashAndItsFund() {
+    ImportPlan plan = new ImportPlan();
+    Transaction credit = tx("GREAT EASTERN LIFE", "50.25");
+    var fund = new NewTransaction.Security("glsif", null, null, null, new BigDecimal("50.25"));
+    plan.addReady(
+        new ImportPlan.Ready(
+            "ocbc savings",
+            credit,
+            new NewTransaction(
+                credit.getDate(),
+                "Dividend glsif",
+                null,
+                List.of(
+                    new NewTransaction.Line("ocbc savings", credit.getAmount(), credit.getLabel()),
+                    new NewTransaction.Line("life insurance", BigDecimal.ZERO, null, fund))),
+            "Investment Income"));
+
+    assertThat(plan.toMarkdown())
+        .contains(
+            "| 2026-12-28 | 50.25 | ocbc savings | Dividend glsif |  |  |  |"
+                + " Investment Income, fund in life insurance | GREAT EASTERN LIFE |")
+        .doesNotContain("transfer to");
+  }
+
+  @Test
+  void stillListsATransferToAnAccountThatIsNotDownloaded() {
+    ImportPlan plan = new ImportPlan();
+    Transaction repayment = tx("REF5 Loan Principal Repayment", "-400");
+    plan.addReady(
+        new ImportPlan.Ready(
+            "ocbc funds",
+            repayment,
+            new NewTransaction(
+                repayment.getDate(),
+                "Loan Principal Repayment",
+                null,
+                List.of(
+                    new NewTransaction.Line("ocbc funds", new BigDecimal("-400"), "REF5"),
+                    new NewTransaction.Line("ocbc loan", new BigDecimal("400"), null))),
+            null));
+
+    assertThat(plan.toMarkdown()).contains("| → transfer to ocbc loan |");
+  }
+
+  @Test
+  void remembersTheAccountsACreditWasLeftOutOf() {
+    ImportPlan plan = new ImportPlan();
+    assertThat(plan.getHeldAccounts()).isEmpty();
+    assertThat(plan.getHeldCredits()).isZero();
+
+    plan.hold("ocbc savings");
+    plan.hold("ocbc savings");
+
+    assertThat(plan.getHeldAccounts()).containsExactly("ocbc savings");
+    assertThat(plan.getHeldCredits()).isEqualTo(2);
   }
 }

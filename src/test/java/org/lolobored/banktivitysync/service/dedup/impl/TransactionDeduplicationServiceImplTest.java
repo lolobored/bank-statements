@@ -376,6 +376,7 @@ class TransactionDeduplicationServiceImplTest {
         .satisfies(r -> {
           assertThat(r.tx().getLabel()).isEqualTo("STARBUCKS");
           assertThat(r.warning()).contains("2026-01-12").contains("GRAB RIDES");
+          assertThat(r.matchDate()).isEqualTo(LocalDate.of(2026, 1, 12));
         });
     // -12.00 Grab on the 12th is outside the ±5 day match window of the download (3rd–4th)
     assertThat(section.getUnmatchedInBanktivity())

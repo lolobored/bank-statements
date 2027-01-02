@@ -10,6 +10,10 @@ public interface TransactionDeduplicationService {
   /** Days a transaction's date may differ when the account doesn't set {@code dateTolerance}. */
   int DEFAULT_DATE_TOLERANCE = 5;
 
+  static int dateTolerance(Account account) {
+    return account.getDateTolerance() != null ? account.getDateTolerance() : DEFAULT_DATE_TOLERANCE;
+  }
+
   /**
    * Drops the transactions that are already in Banktivity, and records every decision in {@code
    * report}. An account Banktivity can't be read for keeps all its transactions and is reported as

@@ -51,6 +51,7 @@ class DirectImporterTest {
     private final Map<String, String> refusals = new LinkedHashMap<>();
     private final List<Integer> calls = new ArrayList<>();
     private boolean canImport = true;
+    private boolean canImportIncome = true;
     private boolean open;
     private long nextId = 100;
     private Runnable duringImport = () -> {};
@@ -73,6 +74,11 @@ class DirectImporterTest {
     @Override
     public boolean canImport() {
       return canImport;
+    }
+
+    @Override
+    public boolean canImportIncome() {
+      return canImportIncome;
     }
 
     @Override
@@ -138,7 +144,8 @@ class DirectImporterTest {
                               new Category(2, "Rent", "Home:Rent", "R1", "expense"),
                               new Category(3, "Rent", "Income:Rent", "R2", "income"),
                               new Category(4, "Car", "Car", "C1", "expense"),
-                              new Category(5, "Car", "Insurance:Car", "C2", "expense"));
+                              new Category(5, "Car", "Insurance:Car", "C2", "expense"),
+                              new Category(6, "Investment Income", "Income:Fund", "I", "income"));
                       default -> throw new UnsupportedOperationException(method.getName());
                     });
     importer = new DirectImporter(reader, vault, guard);
@@ -220,6 +227,29 @@ class DirectImporterTest {
             new NewTransaction(fee.getDate(), "Redemption Fee", 1L, toCreate.lines()), sale);
 
     importer.undoLast(imports);
+    assertThat(vault.stored).isEmpty();
+  }
+
+  @Test
+  void createsAndUndoesADividendPaidIntoAnotherAccount() {
+    Transaction credit = tx(20, "50.25", "GIRO 0123456789 GREAT EASTERN LIFE");
+    var fund = new NewTransaction.Security("glsif", null, null, null, new BigDecimal("50.25"));
+    NewTransaction toCreate =
+        new NewTransaction(
+            credit.getDate(),
+            "Dividend glsif",
+            null,
+            List.of(
+                new NewTransaction.Line(OCBC, credit.getAmount(), credit.getLabel()),
+                new NewTransaction.Line("life insurance", BigDecimal.ZERO, null, fund)));
+    plan.addReady(new ImportPlan.Ready(OCBC, credit, toCreate, "Investment Income"));
+
+    assertThat(run().toCheck()).isEmpty();
+    assertThat(vault.created.values())
+        .containsExactly(
+            new NewTransaction(credit.getDate(), "Dividend glsif", 6L, toCreate.lines()));
+
+    assertThat(importer.undoLast(imports).finished()).isTrue();
     assertThat(vault.stored).isEmpty();
   }
 
@@ -486,23 +516,36 @@ class DirectImporterTest {
 
   @Test
   void readyOnlyWhenBanktivityIsClosedAndTheVaultIsThere() throws Exception {
-    assertThat(importer.whyNotReady()).isEmpty();
+    assertThat(importer.whyNotReady(false)).isEmpty();
 
     vault.open = true;
-    assertThat(importer.whyNotReady()).get().asString().contains("Close Banktivity");
+    assertThat(importer.whyNotReady(false)).get().asString().contains("Close Banktivity");
 
     vault.open = false;
     Files.delete(temp.resolve("Test.bank8/StoreContent/core.sql"));
     Files.delete(temp.resolve("Test.bank8/StoreContent"));
     Files.delete(temp.resolve("Test.bank8"));
-    assertThat(importer.whyNotReady()).get().asString().contains("Test.bank8");
+    assertThat(importer.whyNotReady(false)).get().asString().contains("Test.bank8");
   }
 
   @Test
   void notReadyWithoutTheImportCommand() {
     vault.canImport = false;
 
-    assertThat(importer.whyNotReady()).get().asString().contains("banktivity-cli");
+    assertThat(importer.whyNotReady(false)).get().asString().contains("banktivity-cli");
+  }
+
+  @Test
+  void onlyARunWithDividendsNeedsTheirSupport() {
+    assertThat(importer.whyNotReady(true)).isEmpty();
+
+    vault.canImportIncome = false;
+
+    assertThat(importer.whyNotReady(true))
+        .get()
+        .asString()
+        .contains("banktivity-cli can't import dividends paid into another account");
+    assertThat(importer.whyNotReady(false)).isEmpty();
   }
 
   @Test

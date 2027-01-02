@@ -15,7 +15,11 @@ public final class Failures {
 
   /** The failure's text, or its kind when it has none. */
   public static String text(Exception e, Collection<String> ids) {
-    String text = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+    return text(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(), ids);
+  }
+
+  /** A text that isn't ours, without these ids or any number that could be one. */
+  public static String text(String text, Collection<String> ids) {
     for (String id : ids) {
       // the pages compare ids without spaces and hyphens, and say them that way
       for (String form : new String[] {id, AccountUtils.getCleanedAccount(id)}) {

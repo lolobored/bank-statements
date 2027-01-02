@@ -14,7 +14,7 @@ public record NewTransaction(LocalDate date, String title, Long categoryId, List
 
   /**
    * @param memo the bank's description, which goes in the line's import record; null for a line the
-   *     bank didn't give, which has no record and isn't cleared
+   *     bank didn't give, which has no record and is only cleared when it has an income
    * @param security what was sold or paid income; null for plain cash
    */
   public record Line(String account, BigDecimal amount, String memo, Security security) {
@@ -26,6 +26,14 @@ public record NewTransaction(LocalDate date, String title, Long categoryId, List
 
   /**
    * @param units always positive, null for a dividend, as are the price and the fee
+   * @param income what a dividend paid into another account, whose line has the cash: this line's
+   *     amount is then 0. Null for anything else
    */
-  public record Security(String symbol, BigDecimal units, BigDecimal price, BigDecimal fee) {}
+  public record Security(
+      String symbol, BigDecimal units, BigDecimal price, BigDecimal fee, BigDecimal income) {
+
+    public Security(String symbol, BigDecimal units, BigDecimal price, BigDecimal fee) {
+      this(symbol, units, price, fee, null);
+    }
+  }
 }

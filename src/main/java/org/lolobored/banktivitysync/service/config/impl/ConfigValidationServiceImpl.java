@@ -161,10 +161,16 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
       return;
     }
 
-    if (!Account.INVESTMENT.equals(type) || !account.importsTransactions()) {
+    if (site.paysDividendsElsewhere()) {
+      // only dividends not yet in Banktivity are created, and there is no loan
+      String only = "an OCBC investment account";
+      checkUnused(account.getImportFrom(), "importFrom", only, where, problems);
+      checkUnused(account.getLoanAccount(), "loanAccount", only, where, problems);
+    } else if (!Account.INVESTMENT.equals(type) || !account.importsTransactions()) {
       // either would do nothing, and may mean that "banktivityAccount" was forgotten
-      checkUnused(account.getImportFrom(), "importFrom", where, problems);
-      checkUnused(account.getLoanAccount(), "loanAccount", where, problems);
+      String only = "an investment account with a \"banktivityAccount\"";
+      checkUnused(account.getImportFrom(), "importFrom", only, where, problems);
+      checkUnused(account.getLoanAccount(), "loanAccount", only, where, problems);
     }
 
     checkFunds(account.getFunds(), where, found);
@@ -175,11 +181,18 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
                 + ": \"funds\" is required for an investment account (Banktivity's symbol for each"
                 + " fund name on the website).");
       }
-      if (account.importsTransactions()) {
+      if (account.importsTransactions() && !site.paysDividendsElsewhere()) {
         checkImportedInvestment(site, account, where, found);
       }
     } else {
-      if (!account.getFunds().isEmpty()) {
+      if (site.paysDividendsElsewhere() && account.importsTransactions()) {
+        // without the policy's number
+        problems.add(
+            siteWhere
+                + ": the policy with \"banktivityAccount\" \""
+                + account.getBanktivityAccount()
+                + "\" needs \"type\": \"investment\".");
+      } else if (!account.getFunds().isEmpty()) {
         problems.add(where + ": \"funds\" needs \"type\": \"investment\".");
       }
       if (!account.importsTransactions()) {
@@ -195,13 +208,10 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
     }
   }
 
-  private static void checkUnused(String value, String field, String where, List<String> problems) {
+  private static void checkUnused(
+      String value, String field, String appliesTo, String where, List<String> problems) {
     if (value != null) {
-      problems.add(
-          where
-              + ": \""
-              + field
-              + "\" only applies to an investment account with a \"banktivityAccount\".");
+      problems.add(where + ": \"" + field + "\" only applies to " + appliesTo + ".");
     }
   }
 

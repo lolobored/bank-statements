@@ -15,7 +15,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.stereotype.Service;
 
-/** The fund prices of Great Eastern policies. */
+/** The fund prices and dividends of Great Eastern policies. */
 @Service
 public class GreatEasternService implements SiteService {
 
@@ -44,6 +44,13 @@ public class GreatEasternService implements SiteService {
     String dashboardUrl = driver.getCurrentUrl();
     GreatEasternFundPage fundPage =
         new GreatEasternFundPage(driver, site.getWaitTime(), dashboardUrl);
-    return PolicyPrices.read(site, fundPage::readFunds, driver, openBrowsers, arguments);
+    return PolicyPrices.read(
+        site,
+        wanted,
+        fundPage::readFunds,
+        fundPage::readDividends,
+        driver,
+        openBrowsers,
+        arguments);
   }
 }

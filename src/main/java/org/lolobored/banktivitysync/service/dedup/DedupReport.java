@@ -4,7 +4,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
 import org.lolobored.banktivitysync.model.Transaction;
 
@@ -25,7 +27,11 @@ public class DedupReport {
     BANKTIVITY_UNREADABLE
   }
 
-  /** A downloaded transaction and, when it matched, what it matched. */
+  /**
+   * A downloaded transaction and, when it matched, what it matched.
+   *
+   * @param matchDate also set with a warning: the date of the entry it is about
+   */
   public record Row(Transaction tx, LocalDate matchDate, String matchLabel, String warning) {}
 
   public static class AccountSection {
@@ -43,8 +49,11 @@ public class DedupReport {
       this.banktivityAccount = banktivityAccount;
     }
 
-    public void created(Transaction tx, String warning) {
-      created.add(new Row(tx, null, null, warning));
+    /**
+     * @param suspectDate the date of the entry the warning is about, null without one
+     */
+    public void created(Transaction tx, LocalDate suspectDate, String warning) {
+      created.add(new Row(tx, suspectDate, null, warning));
     }
 
     public void matched(Transaction tx, LocalDate matchDate, String matchLabel) {
@@ -61,6 +70,10 @@ public class DedupReport {
 
     public String getAccountNumber() {
       return accountNumber;
+    }
+
+    public String getBanktivityAccount() {
+      return banktivityAccount;
     }
 
     public Mode getMode() {
@@ -95,6 +108,22 @@ public class DedupReport {
 
   public List<AccountSection> getSections() {
     return sections;
+  }
+
+  /** The new transactions that may already be in Banktivity. */
+  public List<Row> getSuspects() {
+    return sections.stream()
+        .flatMap(s -> s.getCreated().stream())
+        .filter(r -> r.warning() != null)
+        .filter(r -> !r.warning().endsWith(MATCHED_ELSEWHERE))
+        .toList();
+  }
+
+  /** Why each new transaction may already be in Banktivity. By identity: two can be equal. */
+  public Map<Transaction, String> possibleDuplicates() {
+    Map<Transaction, String> warnings = new IdentityHashMap<>();
+    getSuspects().forEach(r -> warnings.put(r.tx(), r.warning()));
+    return warnings;
   }
 
   public String toMarkdown() {
