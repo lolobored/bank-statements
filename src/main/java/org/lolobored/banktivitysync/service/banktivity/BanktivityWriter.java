@@ -19,6 +19,15 @@ public interface BanktivityWriter {
   /** How banktivity-cli says that a transaction was refused, and that it created none. */
   String NOTHING_IMPORTED = "Nothing was imported";
 
+  /** How banktivity-cli says that it refused to match a line, and changed nothing. */
+  String NOTHING_MATCHED = "Nothing was matched";
+
+  /** How it says that it refused to unmatch a line, and changed nothing. */
+  String NOTHING_UNMATCHED = "Nothing was unmatched";
+
+  /** How it says that a line to unmatch isn't matched. */
+  String NOT_MATCHED = "has no import record";
+
   /** Whether Banktivity is running: nothing can be changed until it is closed. */
   boolean isOpen();
 
@@ -40,6 +49,22 @@ public interface BanktivityWriter {
 
   /** Whether it can also import a dividend that bought units. */
   boolean canImportReinvested();
+
+  /** Whether it can also mark an existing line as matched. */
+  boolean canMatch();
+
+  /**
+   * Clears a line the user entered, and shows it as matched with the bank's download. Nothing else
+   * of its transaction changes. When this fails with {@link #NOTHING_MATCHED} in the message, the
+   * line wasn't changed.
+   *
+   * @param amount what the bank shows, which has to be the line's amount
+   * @param details the bank's own description
+   */
+  void match(long lineId, BigDecimal amount, LocalDate date, String details);
+
+  /** Reverses {@link #match}, given the same description. */
+  void unmatch(long lineId, String details);
 
   /**
    * Creates the transactions as Banktivity's own import does: cleared, and shown as new, or as

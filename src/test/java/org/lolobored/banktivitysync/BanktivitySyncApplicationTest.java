@@ -39,6 +39,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.lolobored.banktivitysync.model.BanktivityEntry;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
@@ -834,6 +835,51 @@ class BanktivitySyncApplicationTest {
     verify(writer).importAll(any());
     verify(writer).importPrices(eq("exgr"), any());
     assertThat(output).contains("Transactions: 1 created, 0 failed", "Prices: 1 imported");
+  }
+
+  /** Duplicate detection confirms one entry and has a doubt about another. */
+  private void confirmOneEntry() {
+    LocalDate day = LocalDate.of(2027, 1, 2);
+    Transaction download = new Transaction();
+    download.setDate(day);
+    download.setAmount(new BigDecimal("-50.00"));
+    download.setLabel("ECH LOAN 1");
+    BanktivityEntry entry =
+        new BanktivityEntry(day.plusDays(1), new BigDecimal("-50.00"), "loan", null, 7, false);
+    dedupDecides =
+        report -> {
+          report.confirmed(new DedupReport.Confirmed("a", entry, download));
+          report.unsure("2027-01-04 -9.00 coffee (a): another one nearby has the same amount");
+        };
+  }
+
+  @Test
+  void anEntryTheBankConfirmsIsMarked(CapturedOutput output) throws Exception {
+    when(writer.canMatch()).thenReturn(true);
+    confirmOneEntry();
+
+    importOneTransaction(new AtomicBoolean());
+
+    verify(writer).match(7, new BigDecimal("-50.00"), LocalDate.of(2027, 1, 2), "ECH LOAN 1");
+    assertThat(output)
+        .contains(
+            "Transactions: 1 created, 1 matched, 0 failed",
+            "Left uncleared, to check by hand: 2027-01-04 -9.00 coffee");
+  }
+
+  @Test
+  void aDryRunOnlyListsTheEntriesTheBankConfirms() throws Exception {
+    when(writer.canMatch()).thenReturn(true);
+    confirmOneEntry();
+    Path plan = directory.resolve("plan.md");
+
+    importOneTransaction(new AtomicBoolean(), () -> {}, List.of(), "--import-plan=" + plan);
+
+    verify(writer, never()).match(anyLong(), any(), any(), any());
+    assertThat(Files.readString(plan))
+        .contains(
+            "| 2027-01-03 | -50.00 | a | loan | 2027-01-02 | ECH LOAN 1 |",
+            "## Left uncleared, to check by hand");
   }
 
   private void failOnAnyImporterCall() {

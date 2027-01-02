@@ -114,6 +114,21 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
             match.date(),
             match.matchLabel());
         section.matched(tx, match.date(), match.matchLabel());
+        if (match.awaitsBank() && tx.getInvestment() == null) {
+          if (isOnlyCandidate(tx, match, transactions, entries, candidates, dateTolerance)) {
+            report.confirmed(new DedupReport.Confirmed(banktivityAccount, match, tx));
+          } else {
+            report.unsure(
+                match.date()
+                    + " "
+                    + match.amount().toPlainString()
+                    + " "
+                    + match.title()
+                    + " ("
+                    + banktivityAccount
+                    + "): another one nearby has the same amount");
+          }
+        }
       } else {
         deduped.addTransaction(tx);
         BanktivityEntry suspect = suspect(tx, entries);
@@ -134,6 +149,36 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
         skipped,
         transactions.size() - skipped);
     return deduped;
+  }
+
+  /**
+   * Whether the match is sure enough to change the user's entry: nothing else with the same amount
+   * is near, be it another download, another entry waiting for the bank, or one that no download
+   * matched.
+   */
+  private static boolean isOnlyCandidate(
+      Transaction tx,
+      BanktivityEntry match,
+      List<Transaction> transactions,
+      List<BanktivityEntry> entries,
+      List<BanktivityEntry> unmatched,
+      int dateTolerance) {
+    boolean otherDownload =
+        transactions.stream()
+            .filter(other -> other != tx)
+            .filter(other -> other.getAmount().compareTo(match.amount()) == 0)
+            .anyMatch(other -> isNear(other.getDate(), match.date(), dateTolerance));
+    boolean otherEntry =
+        entries.stream()
+            .filter(other -> other != match)
+            .filter(other -> other.amount().compareTo(tx.getAmount()) == 0)
+            .filter(other -> isNear(other.date(), tx.getDate(), dateTolerance))
+            .anyMatch(other -> other.awaitsBank() || unmatched.stream().anyMatch(u -> u == other));
+    return !otherDownload && !otherEntry;
+  }
+
+  private static boolean isNear(LocalDate one, LocalDate other, int days) {
+    return Math.abs(ChronoUnit.DAYS.between(one, other)) <= days;
   }
 
   /**

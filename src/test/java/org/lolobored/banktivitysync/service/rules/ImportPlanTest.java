@@ -198,4 +198,22 @@ class ImportPlanTest {
     assertThat(plan.getHeldAccounts()).containsExactly("ocbc savings");
     assertThat(plan.getHeldCredits()).isEqualTo(2);
   }
+
+  @Test
+  void listsTheEntriesToMarkAsMatched() {
+    ImportPlan plan = new ImportPlan();
+    org.lolobored.banktivitysync.model.Transaction download =
+        new org.lolobored.banktivitysync.model.Transaction();
+    download.setDate(java.time.LocalDate.of(2026, 11, 23));
+    download.setAmount(new java.math.BigDecimal("-12.50"));
+    download.setLabel("ECH LOAN 1");
+    plan.addMatch(
+        new ImportPlan.Match(
+            "checking", 7, java.time.LocalDate.of(2026, 11, 24), "loan", download));
+
+    assertThat(plan.toMarkdown())
+        .contains(
+            "## Existing entries to mark as matched",
+            "| 2026-11-24 | -12.50 | checking | loan | 2026-11-23 | ECH LOAN 1 |");
+  }
 }

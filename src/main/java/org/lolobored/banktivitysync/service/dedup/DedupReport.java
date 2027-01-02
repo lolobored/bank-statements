@@ -34,6 +34,10 @@ public class DedupReport {
    */
   public record Row(Transaction tx, LocalDate matchDate, String matchLabel, String warning) {}
 
+  /** An entry the user made before the bank showed it, and the download that confirms it. */
+  public record Confirmed(
+      String banktivityAccount, BanktivityEntry entry, Transaction transaction) {}
+
   public static class AccountSection {
     private final String accountNumber;
     private final Mode mode;
@@ -98,6 +102,8 @@ public class DedupReport {
   }
 
   private final List<AccountSection> sections = new ArrayList<>();
+  private final List<Confirmed> confirmed = new ArrayList<>();
+  private final List<String> unsure = new ArrayList<>();
 
   public synchronized AccountSection section(
       String accountNumber, Mode mode, String banktivityAccount) {
@@ -108,6 +114,27 @@ public class DedupReport {
 
   public List<AccountSection> getSections() {
     return sections;
+  }
+
+  /** Two statements of the same account can show the same transaction: the entry counts once. */
+  public synchronized void confirmed(Confirmed match) {
+    if (confirmed.stream().noneMatch(c -> c.entry().lineId() == match.entry().lineId())) {
+      confirmed.add(match);
+    }
+  }
+
+  /** The uncleared entries that can be marked as matched. */
+  public List<Confirmed> getConfirmed() {
+    return confirmed;
+  }
+
+  public synchronized void unsure(String entry) {
+    unsure.add(entry);
+  }
+
+  /** The matched uncleared entries that aren't the only ones the download could be, as text. */
+  public List<String> getUnsure() {
+    return unsure;
   }
 
   /** The new transactions that may already be in Banktivity. */

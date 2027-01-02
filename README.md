@@ -490,13 +490,13 @@ Transactions and prices are written independently: when one fails, the other sti
 
 ```
 Summary
-  Transactions: 12 created, 1 failed
+  Transactions: 12 created, 2 matched, 1 failed
   Prices: 5 imported, 0 updated, 3 unchanged, 1 pending
   Dividends: 1 credit not created, to check by hand
   Problem: uob: the login was not approved
 ```
 
-The *Dividends* line is only there when there is such a credit, and a *Policy transactions* line when purchases, fees or reinvested dividends are left to check (see [Investment accounts](#investment-accounts)). Neither changes the exit code.
+*matched* counts your own entries that the bank now confirms, and is left out when there is none. The *Dividends* line is only there when there is such a credit, and a *Policy transactions* line when purchases, fees or reinvested dividends are left to check (see [Investment accounts](#investment-accounts)). Neither changes the exit code.
 
 The exit code is 1 when:
 
@@ -612,7 +612,7 @@ java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--rules-report=<file>` | Don't scrape: write a read-only report on Banktivity's import rules instead. Can't be combined with `--only`. See [Import rules report](#import-rules-report) |
 | `--rules-since=<yyyy-MM-dd>` | Learn payees and categories from transactions since this date. Defaults to 6 months ago |
 | `--import-plan=<file>` | **Dry run**: write what would be created, with payee and category, and the prices, to this file, and nothing to Banktivity. The jar refuses `--dry-run`, which is an option of the script |
-| `--undo-import` | Delete the transactions the last import created. Nothing is downloaded. See [Import](#import) |
+| `--undo-import` | Delete the transactions the last import created, and give the entries it marked as *MATCHED* their former state. Nothing is downloaded. See [Import](#import) |
 | `--import-backups=<dir>` | Where an import copies the vault first. Defaults to `banktivity-imports` next to the JSON file |
 | `--dedup-report=<file>` | Write a Markdown report of every duplicate-detection decision to this file. See [Dedup report](#dedup-report) |
 | `--banktivity-vault=<path>` | Banktivity `.bank8` vault to use. Defaults to `BANKTIVITY_FILE_PATH`, or else the single Banktivity 10 vault. With several vaults, it has to be set |
@@ -631,6 +631,7 @@ Each run that isn't a dry run:
 2. Creates each new transaction with its payee and category, marked as cleared, and with the import record Banktivity keeps for its own imports. That record holds the bank's description, where duplicate detection finds it on the next run, and gives the line Banktivity's *NEW* badge.
 3. Creates a transfer between two downloaded accounts as one transaction, *NEW* on the first account and *MATCHED* on the second. One from the last 3 days whose other side isn't there yet, or whose other bank failed in this run, is left for a later run. After that it's created on its own, without a category.
 4. Creates a Great Eastern dividend with a line in the bank account, *NEW*, and a cleared one in the policy's account (see [Investment accounts](#investment-accounts)). `--undo-import` deletes it as a whole. The same goes for a policy fee and a reinvested dividend, which are one transaction with their category.
+5. Marks the entries the bank now confirms: see [Entries made before the bank shows them](#entries-made-before-the-bank-shows-them).
 
 **Ctrl-C during an import** lets the write in progress finish and be recorded, so that `--undo-import` can delete it, then stops without writing anything else. It waits 2 minutes at most, and says so if it has to give up: check Banktivity then. An interrupted `--undo-import` can be run again.
 
@@ -646,7 +647,7 @@ Good to know:
 - When a rule's template is a split, such as a salary with several categories, the transaction gets no category: split it in Banktivity.
 - Two categories with the same name are told apart by income or expense. If that isn't enough, the transaction gets no category.
 - Scheduled transactions aren't changed: skip the occurrence in Banktivity.
-- An undo only deletes transactions: the prices the run wrote stay. It always deletes, so it refuses to run with `--dry-run` (`--import-plan`), `--only` or `--rules-report`.
+- An undo deletes transactions and unmarks matched entries: the prices the run wrote stay. It always deletes, so it refuses to run with `--dry-run` (`--import-plan`), `--only` or `--rules-report`.
 - An undo keeps a transaction whose amount, account or memo you changed since. What it deletes is downloaded again next time.
 - The copy holds your financial data. Prefer `--undo-import` to putting a copy back: if you sync with iCloud, restoring an old vault can conflict with it.
 - macOS asks for permission the first time a process reads Banktivity's vault folder. If the run comes from launchd, grant access when prompted (see banktivity-cli's *Granting access on macOS*).
@@ -667,6 +668,15 @@ In each pass, pairs are assigned best first: closest date, then most similar des
 **Choosing `dateTolerance`:** a wide tolerance catches a bank that moves a transaction's date between downloads, but it can also pair a new purchase with an older identical one (the same coffee every other day). If an account's dates never move, as with OCBC card statements, set `"dateTolerance": 0`.
 
 **Accounts you used to fill in by hand:** your titles ("taxes") rarely look like the bank's text, so the first import would create those transactions again. Set `"descriptionSimilarity": 0.01` on the account: the amount and a date within `dateTolerance` are then enough. Check the first run with `--dry-run`.
+
+### Entries made before the bank shows them
+
+An entry you make ahead of time, such as a loan payment, is **uncleared**. Once a download matches it, the run clears its line in that account and shows it as *MATCHED*, as Banktivity's own import does. The bank's description goes into the line's import record. Your payee, category, date, amount and notes stay as they are, and so does the other side of a transfer: it's marked when its own bank shows it.
+
+- **Only when there's no doubt.** If another download, another uncleared entry, or a cleared one that no download matched has the same amount within `dateTolerance`, nothing is marked. The entry is logged, and listed in the import plan under *Left uncleared, to check by hand*.
+- **Not for investment entries**, such as purchases, sales and dividends, nor for a transfer recognised only from its other side (*Transfers already in Banktivity* in the import plan).
+- The dry run lists them under *Existing entries to mark as matched*.
+- It needs a `banktivity-cli` with `transactions match`. With an older one, the entries stay uncleared and the log says so.
 
 ### Dedup report
 

@@ -50,24 +50,27 @@ class TransactionDeduplicationServiceImplTest {
 
     assertThat(
             service.isNearDuplicate(
-                tx, new BanktivityEntry(day, amount, "x", "REF1 Dividends"), 5, 0.85))
+                tx, new BanktivityEntry(day, amount, "x", "REF1 Dividends", 0, true), 5, 0.85))
         .isTrue();
     assertThat(
             service.isNearDuplicate(
-                tx, new BanktivityEntry(day, amount, "x", "REF2 Dividends"), 5, 0.85))
+                tx, new BanktivityEntry(day, amount, "x", "REF2 Dividends", 0, true), 5, 0.85))
         .isFalse();
     assertThat(
             service.isNearDuplicate(
-                tx, new BanktivityEntry(day.plusDays(1), amount, "x", "REF1 Dividends"), 5, 0.85))
+                tx,
+                new BanktivityEntry(day.plusDays(1), amount, "x", "REF1 Dividends", 0, true),
+                5,
+                0.85))
         .isFalse();
     // entered by hand, so without a reference
     assertThat(
             service.isNearDuplicate(
-                tx, new BanktivityEntry(day.plusDays(5), amount, "x", null), 5, 0.85))
+                tx, new BanktivityEntry(day.plusDays(5), amount, "x", null, 0, true), 5, 0.85))
         .isTrue();
     assertThat(
             service.isNearDuplicate(
-                tx, new BanktivityEntry(day.plusDays(6), amount, "x", null), 5, 0.85))
+                tx, new BanktivityEntry(day.plusDays(6), amount, "x", null, 0, true), 5, 0.85))
         .isFalse();
   }
 
@@ -127,7 +130,7 @@ class TransactionDeduplicationServiceImplTest {
   }
 
   private static BanktivityEntry imported(LocalDate date, String amount, String bankText) {
-    return new BanktivityEntry(date, new BigDecimal(amount), "renamed", bankText);
+    return new BanktivityEntry(date, new BigDecimal(amount), "renamed", bankText, 0, true);
   }
 
   @Test
@@ -214,7 +217,7 @@ class TransactionDeduplicationServiceImplTest {
     banktivity.entries =
         List.of(
             new BanktivityEntry(
-                LocalDate.of(2026, 11, 30), new BigDecimal("50.70"), "cash rebate", null));
+                LocalDate.of(2026, 11, 30), new BigDecimal("50.70"), "cash rebate", null, 0, true));
     Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 11, 30), "50.7", ""));
 
     List<Statement> result =
@@ -227,9 +230,10 @@ class TransactionDeduplicationServiceImplTest {
   void labelledEntryIsPreferredOverEmptyOne() {
     banktivity.entries =
         List.of(
-            new BanktivityEntry(LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "", null),
             new BanktivityEntry(
-                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"));
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "", null, 0, true),
+            new BanktivityEntry(
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING", 0, true));
     Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 1, 3), "-5.00", "KOPI KING"));
     DedupReport report = new DedupReport();
 
@@ -245,7 +249,12 @@ class TransactionDeduplicationServiceImplTest {
     banktivity.entries =
         List.of(
             new BanktivityEntry(
-                LocalDate.of(2026, 1, 2), new BigDecimal("-50.00"), "uber", "UBER EATS SINGAPORE"));
+                LocalDate.of(2026, 1, 2),
+                new BigDecimal("-50.00"),
+                "uber",
+                "UBER EATS SINGAPORE",
+                0,
+                true));
     Statement stmt =
         statement(
             "ACC1",
@@ -282,7 +291,7 @@ class TransactionDeduplicationServiceImplTest {
     banktivity.entries =
         List.of(
             new BanktivityEntry(
-                LocalDate.of(2026, 1, 3), new BigDecimal("-12.00"), "Starbucks", null));
+                LocalDate.of(2026, 1, 3), new BigDecimal("-12.00"), "Starbucks", null, 0, true));
     Statement stmt = statement("ACC1", tx(LocalDate.of(2026, 1, 3), "-12.00", "STARBUCKS 123"));
 
     List<Statement> result =
@@ -296,7 +305,7 @@ class TransactionDeduplicationServiceImplTest {
     banktivity.entries =
         List.of(
             new BanktivityEntry(
-                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"));
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING", 0, true));
     Statement stmt =
         statement(
             "ACC1",
@@ -316,9 +325,19 @@ class TransactionDeduplicationServiceImplTest {
     banktivity.entries =
         List.of(
             new BanktivityEntry(
-                LocalDate.of(2026, 12, 9), new BigDecimal("47.42"), "bonus", "360 INVEST BONUS"),
+                LocalDate.of(2026, 12, 9),
+                new BigDecimal("47.42"),
+                "bonus",
+                "360 INVEST BONUS",
+                0,
+                true),
             new BanktivityEntry(
-                LocalDate.of(2026, 12, 9), new BigDecimal("47.42"), "bonus", "360 SALARY BONUS"));
+                LocalDate.of(2026, 12, 9),
+                new BigDecimal("47.42"),
+                "bonus",
+                "360 SALARY BONUS",
+                0,
+                true));
     Statement stmt =
         statement(
             "ACC1",
@@ -349,11 +368,11 @@ class TransactionDeduplicationServiceImplTest {
     banktivity.entries =
         List.of(
             new BanktivityEntry(
-                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"),
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING", 0, true),
             new BanktivityEntry(
-                LocalDate.of(2026, 1, 12), new BigDecimal("-12.00"), "Grab", "GRAB RIDES"),
+                LocalDate.of(2026, 1, 12), new BigDecimal("-12.00"), "Grab", "GRAB RIDES", 0, true),
             new BanktivityEntry(
-                LocalDate.of(2026, 1, 4), new BigDecimal("-99.00"), "transfer", null));
+                LocalDate.of(2026, 1, 4), new BigDecimal("-99.00"), "transfer", null, 0, true));
     Statement stmt =
         statement(
             "ACC1",
@@ -390,7 +409,7 @@ class TransactionDeduplicationServiceImplTest {
     banktivity.entries =
         List.of(
             new BanktivityEntry(
-                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING"));
+                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI KING", 0, true));
     Statement stmt =
         statement(
             "ACC1",
@@ -426,7 +445,12 @@ class TransactionDeduplicationServiceImplTest {
     banktivity.entries =
         List.of(
             new BanktivityEntry(
-                LocalDate.of(2026, 1, 3), new BigDecimal("-5.00"), "coffee", "KOPI | KING"));
+                LocalDate.of(2026, 1, 3),
+                new BigDecimal("-5.00"),
+                "coffee",
+                "KOPI | KING",
+                0,
+                true));
     DedupReport report = new DedupReport();
     service.dropKnown(
         List.of(
@@ -551,7 +575,7 @@ class TransactionDeduplicationServiceImplTest {
   }
 
   private static BanktivityEntry historical(String date, String amount, String label) {
-    return new BanktivityEntry(LocalDate.parse(date), new BigDecimal(amount), label, null);
+    return new BanktivityEntry(LocalDate.parse(date), new BigDecimal(amount), label, null, 0, true);
   }
 
   private Statement statement(String accountNumber, Transaction... txs) {
@@ -561,5 +585,97 @@ class TransactionDeduplicationServiceImplTest {
     stmt.setAccountType(Statement.DEBIT_ACCOUNT);
     for (Transaction tx : txs) stmt.addTransaction(tx);
     return stmt;
+  }
+
+  // --- entries the download confirms ---
+
+  private static final LocalDate DUE = LocalDate.of(2026, 5, 6);
+
+  private static BanktivityEntry entry(
+      long lineId, LocalDate date, String amount, String bankText, boolean cleared) {
+    return new BanktivityEntry(date, new BigDecimal(amount), "loan", bankText, lineId, cleared);
+  }
+
+  private DedupReport compare(Transaction... downloaded) {
+    Map<String, Account> settings = withBanktivity("ACC1", "checking");
+    settings.get("ACC1").setDescriptionSimilarity(0.01);
+    DedupReport report = new DedupReport();
+    service.dropKnown(List.of(statement("ACC1", downloaded)), settings, report);
+    return report;
+  }
+
+  @Test
+  void anUnclearedEntryIsConfirmedByItsDownload() {
+    BanktivityEntry entry = entry(7, DUE, "-50.00", null, false);
+    banktivity.entries = List.of(entry, entry(8, DUE, "-9.00", null, false));
+    Transaction download = tx(DUE.minusDays(1), "-50.00", "ECH LOAN 1");
+
+    DedupReport report = compare(download);
+
+    assertThat(report.getConfirmed())
+        .containsExactly(new DedupReport.Confirmed("checking", entry, download));
+    assertThat(report.getUnsure()).isEmpty();
+  }
+
+  @Test
+  void aClearedOrImportedEntryIsNotConfirmedAgain() {
+    banktivity.entries =
+        List.of(entry(7, DUE, "-50.00", null, true), entry(8, DUE, "-60.00", "ECH LOAN 1", false));
+
+    DedupReport report = compare(tx(DUE, "-50.00", "ECH LOAN 1"), tx(DUE, "-60.00", "ECH LOAN 1"));
+
+    assertThat(report.getConfirmed()).isEmpty();
+    assertThat(report.getUnsure()).isEmpty();
+  }
+
+  @Test
+  void anotherEntryItCouldBeLeavesItUnsure() {
+    for (boolean cleared : new boolean[] {true, false}) {
+      banktivity.entries =
+          List.of(
+              entry(7, DUE, "-50.00", null, false),
+              entry(8, DUE.plusDays(3), "-50.00", null, cleared));
+
+      DedupReport report = compare(tx(DUE, "-50.00", "ECH LOAN 1"));
+
+      assertThat(report.getConfirmed()).isEmpty();
+      assertThat(report.getUnsure()).hasSize(1).first().asString().contains("-50.00", "loan");
+    }
+  }
+
+  @Test
+  void aClearedEntryWithItsOwnDownloadLeavesNoDoubt() {
+    BanktivityEntry cleared = entry(8, DUE.minusDays(30), "-50.00", "ECH LOAN 1", true);
+    BanktivityEntry open = entry(7, DUE, "-50.00", null, false);
+    banktivity.entries = List.of(cleared, open);
+
+    DedupReport report =
+        compare(tx(DUE.minusDays(30), "-50.00", "ECH LOAN 1"), tx(DUE, "-50.00", "ECH LOAN 1"));
+
+    assertThat(report.getConfirmed())
+        .extracting(DedupReport.Confirmed::entry)
+        .containsExactly(open);
+  }
+
+  @Test
+  void anotherDownloadItCouldBeLeavesItUnsure() {
+    banktivity.entries = List.of(entry(7, DUE, "-50.00", null, false));
+
+    DedupReport report =
+        compare(tx(DUE, "-50.00", "ECH LOAN 1"), tx(DUE.plusDays(4), "-50.00", "SHOP"));
+
+    assertThat(report.getConfirmed()).isEmpty();
+    assertThat(report.getUnsure()).hasSize(1);
+  }
+
+  @Test
+  void anInvestmentEntryIsNotConfirmed() {
+    banktivity.entries = List.of(entry(7, DUE, "-50.00", null, false));
+    Transaction download = tx(DUE, "-50.00", "REF1 BUY");
+    download.setInvestment(
+        new org.lolobored.banktivitysync.service.investment.InvestmentEntry.Categorised(
+            "REF1", "Fee", DUE, new BigDecimal("-50.00"), "Fees"));
+
+    assertThat(compare(download).getConfirmed()).isEmpty();
   }
 }

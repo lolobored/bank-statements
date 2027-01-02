@@ -482,6 +482,23 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                 + accountSettings.get(id).getBanktivityAccount()
                 + "] could not be read in Banktivity: nothing is imported into it"));
 
+    dedupReport
+        .getConfirmed()
+        .forEach(c ->
+            plan.addMatch(
+                new ImportPlan.Match(
+                    c.banktivityAccount(),
+                    c.entry().lineId(),
+                    c.entry().date(),
+                    c.entry().title(),
+                    c.transaction())));
+    dedupReport
+        .getUnsure()
+        .forEach(entry -> {
+          plan.note("Left uncleared, to check by hand", entry);
+          logger.info("Left uncleared, to check by hand: {}", entry);
+        });
+
     boolean tradesCompared = planTrades(plan, outcome, startingDate, summary);
     fill(
         plan,
@@ -744,7 +761,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     DirectImporter.Result result =
         directImporter.run(plan, dateTolerance, warnings, directory, LocalDate.now());
     waiting.addAll(result.waitingAccounts());
-    summary.transactions(result.created(), result.failed().size());
+    summary.transactions(result.created(), result.matched(), result.failed().size());
     if (result.alreadyThere() > 0) {
       logger.info("Transfers already there from the other account: {}", result.alreadyThere());
     }
@@ -752,13 +769,13 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       logger.info("Recent transfers left for a later run: {}", result.waiting());
     }
     result.toCheck().forEach(c -> logger.info("To check: {}", c));
-    result.failed().forEach(f -> logger.error("Not created: {}", f));
+    result.failed().forEach(f -> logger.error("Not imported: {}", f));
     // the summary already says that the run was interrupted
     if (result.error() != null && !result.error().equals(WriteGuard.INTERRUPTED)) {
       summary.problem("The import stopped: " + result.error());
     }
     if (result.error() == null && result.failed().isEmpty()) return true;
-    logger.error("What wasn't created is tried again on the next run");
+    logger.error("What wasn't imported is tried again on the next run");
     return false;
   }
 
