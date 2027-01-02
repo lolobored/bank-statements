@@ -20,7 +20,7 @@ This became a necessity when Banktivity and its provider (Yodlee) decided to **n
 | [UOB](https://www.uob.com.sg) | `uob` | SG | XLS (scraped) | |
 | [OCBC](https://www.ocbc.com) | `ocbc` | SG | CSV (scraped), and the Wealth Portfolio | Funds of the Wealth Portfolio |
 | [Revolut](https://www.revolut.com) | `revolut` | Multi | CSV (manual download) | |
-| [Great Eastern](https://www.greateasternlife.com) | `great eastern` | SG | | Funds of your policies |
+| [Great Eastern](https://www.greateasternlife.com) | `great eastern` | SG | Dividends of your policies | Funds of your policies |
 | [Royal London](https://www.royallondon.com) | `royal london` | UK | | Funds of your policies |
 | [Yahoo Finance](https://finance.yahoo.com) | `yahoo` | Multi | | One price per ticker. No login |
 
@@ -60,12 +60,13 @@ The application is driven by one JSON file, `banktivity-sync.json`, with one ent
     "accounts": [ { "id": "123-456-789-0", "banktivityAccount": "uob current" } ]
   },
 
-  // prices only: no banktivityAccount
+  // prices, and the dividends of the policy
   "great eastern": {
     "bitwarden": "Great Eastern",
     "otp": { "sender": "GE-LIFE", "keyword": "One-Time Password" },
     "accounts": [
       { "id": "0123456789", "type": "investment",
+        "banktivityAccount": "life insurance",
         "funds": { "GreatLink Example Fund": "glex" } }
     ]
   },
@@ -81,7 +82,7 @@ The names of the sites are in [Supported sites](#supported-sites).
 
 - The file is organised by site, and a site is logged in to once.
 - `id` is what the site itself calls the account. See [Account ids](#account-ids).
-- **`banktivityAccount` means: import this account's transactions.**
+- **`banktivityAccount` means: import this account's transactions.** For a Great Eastern policy, its dividends.
 - **`funds` means: write these funds' prices.** It gives Banktivity's symbol for each fund name.
 
 An account can have both.
@@ -105,10 +106,10 @@ An account can have both.
 |------|----------|-------------|
 | `id` | yes | See [Account ids](#account-ids) |
 | `type` | OCBC and investment accounts | `debit`, `credit` or `investment`, in any case. `investment` only at `ocbc`, `great eastern` and `royal london` |
-| `banktivityAccount` | yes, except for a prices-only investment account | The account's name in Banktivity, where its transactions are created |
+| `banktivityAccount` | yes, except for a prices-only investment account | The account's name in Banktivity, where its transactions are created. For a Great Eastern policy, the account of its dividends: several policies can have the same one |
 | `funds` | `investment` | Banktivity's symbol for each fund, by its full name on the website |
-| `importFrom` | `investment` with a `banktivityAccount` | `yyyy-MM-dd`. Nothing older is imported |
-| `loanAccount` | the same, for OCBC | The name in Banktivity of the loan that finances the funds |
+| `importFrom` | OCBC `investment` with a `banktivityAccount` | `yyyy-MM-dd`. Nothing older is imported |
+| `loanAccount` | the same | The name in Banktivity of the loan that finances the funds |
 | `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency for the whole account. Set this when a bank holds accounts in multiple currencies. On an OCBC investment account it covers the cash, the transactions and the prices of all its funds: set it only for an account entirely in that currency. An account mixing currencies isn't supported: funds in the other currency are reported and not priced |
 | `dateTolerance` | no | Days a transaction's date may differ and still be the same one. Defaults to 5. See [Duplicate detection](#duplicate-detection) |
 | `descriptionSimilarity` | no | How similar two descriptions must be, above 0 and at most 1. Defaults to 0.85 |
@@ -137,7 +138,9 @@ Account numbers and types are read from the sites, except at Westpac. The `accou
 
 ### Investment accounts
 
-Transactions of investment accounts are imported for OCBC's Wealth Portfolio only. OCBC shows about 180 days of them.
+Transactions of investment accounts are imported for OCBC's Wealth Portfolio, and dividends for Great Eastern policies (see the end of this section). Royal London only gives prices.
+
+OCBC shows about 180 days of them.
 
 One OCBC login gives everything: the debit and credit accounts, then each Wealth Portfolio, whose fund prices are read from its Holdings tab before its transactions. A part that fails doesn't stop the others: what was read is kept, and the failure is listed in the summary at the end of the run. A debit or credit account that can't be read is named there as in Banktivity. OCBC fails as a whole only when nothing could be read. Without a `banktivityAccount`, only the prices are read.
 
@@ -167,6 +170,16 @@ Set `importFrom` after the last operation already in Banktivity: dividends enter
 Each entry keeps OCBC's reference and row type as its bank description. It counts as already in Banktivity when these, the date and the amount are all the same. An entry made by hand has no reference, so the amount is enough if the dates are at most `dateTolerance` days apart. One entry made by hand for several OCBC rows, such as two repayments added up, isn't recognised. A Transfer is expected to be with the only `debit` account of the same bank.
 
 After each run, the cash and the units of each fund are compared with OCBC's Holdings tab. Differences are logged, and a dry run also lists them in the import plan.
+
+A Great Eastern policy with a `banktivityAccount` has its dividends imported into it. Without one, only its prices are read. It takes no `importFrom` or `loanAccount`.
+
+```json
+{
+  "id": "0123456789", "type": "investment",
+  "banktivityAccount": "life insurance",
+  "funds": { "GreatLink Example Fund": "glex" }
+}
+```
 
 ### Currency defaults
 
@@ -213,8 +226,8 @@ Then:
 - a `type` other than `debit`/`credit`/`investment`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
 - an account with neither `banktivityAccount` nor `funds`, `funds` on an account that isn't `investment`, or an `investment` account without `funds`
 - an `investment` account at a site other than `ocbc`, `great eastern` and `royal london`
-- `importFrom` or `loanAccount` on an account that isn't an `investment` account with a `banktivityAccount`
-- an `investment` account with a `banktivityAccount` outside OCBC, or without `loanAccount` or a valid `importFrom`
+- `importFrom` or `loanAccount` on a Great Eastern policy, or on an account that isn't an `investment` account with a `banktivityAccount`
+- an `investment` account with a `banktivityAccount` at Royal London, or an OCBC one without `loanAccount` or a valid `importFrom`
 - a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names)
 - a symbol that doesn't exist in Banktivity, whatever its case (the error lists Banktivity's symbols)
 - Banktivity that can't be read
@@ -400,7 +413,7 @@ The dry run writes two reports to `~/Downloads`: `import-plan.md` (see [Payees, 
 
 ### One half only
 
-`--only=prices` and `--only=transactions` limit a run to one half. Any other value is an error. A site that has nothing for that half isn't opened, and its credentials aren't read. At OCBC, `--only=prices` goes straight to the Wealth Portfolio. The date options only apply to transactions, and the holdings are only compared when transactions are wanted.
+`--only=prices` and `--only=transactions` limit a run to one half. Any other value is an error. A site that has nothing for that half isn't opened, and its credentials aren't read. At OCBC, `--only=prices` goes straight to the Wealth Portfolio. At Great Eastern, `--only=prices` doesn't read dividends, and `--only=transactions` opens the site for the policies with a `banktivityAccount`. The date options only apply to transactions, and the holdings are only compared when transactions are wanted.
 
 ### Summary and exit code
 
@@ -591,7 +604,7 @@ In each pass, pairs are assigned best first: closest date, then most similar des
 
 ### Import rules report
 
-Banktivity's import rules (a pattern on the bank's description that applies a payee and category) are what make imports land with the right payee and category. `--rules-report=<file>` checks how well they work on your recent imports, and what to change so you edit fewer transactions by hand. It reads the accounts that set `banktivityAccount` in your config. Nothing is scraped and **nothing is changed in Banktivity**.
+Banktivity's import rules (a pattern on the bank's description that applies a payee and category) are what make imports land with the right payee and category. `--rules-report=<file>` checks how well they work on your recent imports, and what to change so you edit fewer transactions by hand. It reads the accounts that set `banktivityAccount` in your config, except Great Eastern policies. Nothing is scraped and **nothing is changed in Banktivity**.
 
 ```bash
 java -jar banktivity-sync-<VERSION>.jar --json=~/banktivity-sync.json --rules-report=/tmp/rules-report.md

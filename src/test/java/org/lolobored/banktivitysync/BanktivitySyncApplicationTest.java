@@ -175,6 +175,23 @@ class BanktivitySyncApplicationTest {
         .containsExactly("savings", "joint");
   }
 
+  /** Its transactions are never downloaded: a transfer to it has no other side to wait for. */
+  @Test
+  void aPolicysAccountIsNotOneToPairWith() throws Exception {
+    List<Site> sites =
+        ConfigReader.read(
+            """
+            {"ocbc": {"accounts": [
+                {"id": "1", "type": "debit", "banktivityAccount": "savings"},
+                {"id": "2", "type": "investment", "banktivityAccount": "funds"}]},
+             "great eastern": {"accounts": [
+                {"id": "3", "type": "investment", "banktivityAccount": "life insurance"}]}}
+            """);
+
+    assertThat(BanktivitySyncApplication.banktivityAccounts(sites))
+        .containsExactly("savings", "funds");
+  }
+
   @Test
   void settingsAreFoundByIdAlone() throws Exception {
     List<Site> sites =

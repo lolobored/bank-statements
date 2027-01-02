@@ -768,6 +768,9 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   /** The Banktivity accounts the sites' transactions go to. */
   static List<String> banktivityAccounts(List<Site> sites) {
     return sites.stream()
+        // a policy's account only gets dividends, paid into a bank account
+        .filter(site ->
+            !KnownSite.find(site.getName()).map(KnownSite::paysDividendsElsewhere).orElse(false))
         .flatMap(site -> site.getAccounts().stream())
         .map(Account::getBanktivityAccount)
         .filter(a -> a != null && !a.isBlank())

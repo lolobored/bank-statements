@@ -72,6 +72,14 @@ public enum KnownSite {
     return investments;
   }
 
+  /**
+   * Whether the site's dividends are paid into a bank account, so that a policy's own transactions
+   * are never downloaded.
+   */
+  public boolean paysDividendsElsewhere() {
+    return this == GREAT_EASTERN;
+  }
+
   /** The kind of browser the site needs. */
   public BrowserProfile profile() {
     return switch (this) {

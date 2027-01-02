@@ -46,6 +46,21 @@ class WantedTest {
   }
 
   @Test
+  void aPolicyWithABanktivityAccountHasBoth() throws Exception {
+    Site greatEastern =
+        site(
+            """
+            {"great eastern": {"accounts": [
+                {"id": "1", "type": "investment", "banktivityAccount": "life insurance",
+                 "funds": {"F": "f"}}]}}
+            """);
+
+    assertThat(Wanted.of(greatEastern, Only.EVERYTHING)).isEqualTo(new Wanted(true, true));
+    assertThat(Wanted.of(greatEastern, Only.PRICES)).isEqualTo(new Wanted(false, true));
+    assertThat(Wanted.of(greatEastern, Only.TRANSACTIONS)).isEqualTo(new Wanted(true, false));
+  }
+
+  @Test
   void aSitesOwnFundsArePrices() throws Exception {
     assertPricesOnly(site("{\"yahoo\": {\"funds\": {\"D05.SI\": \"d05.si\"}}}"));
   }
