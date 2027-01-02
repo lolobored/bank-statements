@@ -3,9 +3,13 @@ package org.lolobored.banktivitysync.service.investment.policy;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationService;
 import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade.Kind;
@@ -105,14 +109,30 @@ public final class FundTransactionTable {
     return new Result(trades, toCheck, problems);
   }
 
-  /** The page may hold its table twice. Equal rows of one table are different transactions. */
+  /**
+   * The page may show a table more than once, and a copy may be incomplete or have other spaces.
+   * Equal rows of one table are different transactions: each row is kept as often as in the table
+   * that has it most.
+   */
   private static List<FundTransactionRow> shownOnce(List<FundTransactionRow> rows) {
-    int half = rows.size() / 2;
-    boolean twice =
-        half > 0
-            && rows.size() % 2 == 0
-            && rows.subList(0, half).equals(rows.subList(half, rows.size()));
-    return twice ? rows.subList(0, half) : rows;
+    List<FundTransactionRow> kept = new ArrayList<>();
+    Map<List<String>, Integer> timesKept = new HashMap<>();
+    Map<Integer, Map<List<String>, Integer>> timesInTable = new HashMap<>();
+    for (FundTransactionRow row : rows) {
+      List<String> texts =
+          Stream.of(row.typeAndFund(), row.date(), row.priceAndUnits(), row.amount())
+              .map(text -> PolicyRows.withoutSpaces(text).toLowerCase(Locale.ROOT))
+              .toList();
+      int times =
+          timesInTable
+              .computeIfAbsent(row.table(), t -> new HashMap<>())
+              .merge(texts, 1, Integer::sum);
+      if (times > timesKept.getOrDefault(texts, 0)) {
+        timesKept.put(texts, times);
+        kept.add(row);
+      }
+    }
+    return kept;
   }
 
   private static Kind kind(String type) {

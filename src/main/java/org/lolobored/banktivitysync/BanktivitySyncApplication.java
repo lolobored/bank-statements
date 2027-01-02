@@ -284,6 +284,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                   return true;
                 }));
     summary.dividends(plan.getHeldCredits());
+    summary.policyTrades(plan.getHeldTrades());
     if (openBrowsers.isClosing()) summary.problem("The run was interrupted before its end");
     else deleteFiles(importedFiles);
 
@@ -543,7 +544,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         .toCheck()
         .forEach((account, notes) ->
             notes.forEach(note -> {
-              plan.note("Not created, to check by hand: " + account, note);
+              plan.holdTrade(account, note);
               logger.warn("Not created in [{}]: {}", account, note);
             }));
     Map<String, List<PolicyTrade>> byAccount =

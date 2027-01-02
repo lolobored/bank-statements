@@ -23,7 +23,12 @@ class FundTransactionTableTest {
       row("10001-Policy Fee--" + FUND, "14 Dec 2026", "1.250 SGD40.00", "50.00 SGD");
 
   private static FundTransactionRow row(String type, String date, String units, String amount) {
-    return new FundTransactionRow(type, date, units, amount);
+    return new FundTransactionRow(0, type, date, units, amount);
+  }
+
+  private static FundTransactionRow in(int table, FundTransactionRow row) {
+    return new FundTransactionRow(
+        table, row.typeAndFund(), row.date(), row.priceAndUnits(), row.amount());
   }
 
   private static Account policy(Map<String, String> funds) {
@@ -173,7 +178,27 @@ class FundTransactionTableTest {
     FundTransactionRow bonusFee =
         row("10001-Policy Fee--" + FUND, "15 Dec 2026", "1.250 SGD8.00", "10.00 SGD");
 
-    assertThat(read(FEE, bonusFee, FEE, bonusFee).trades()).hasSize(2);
+    assertThat(read(FEE, bonusFee, in(1, FEE), in(1, bonusFee)).trades()).hasSize(2);
+    // any number of times
+    assertThat(
+            read(FEE, bonusFee, in(1, FEE), in(1, bonusFee), in(2, FEE), in(2, bonusFee)).trades())
+        .hasSize(2);
+    // or not wholly there yet, whichever comes first
+    assertThat(read(FEE, bonusFee, in(1, FEE)).trades()).hasSize(2);
+    assertThat(read(FEE, in(1, FEE), in(1, bonusFee)).trades()).hasSize(2);
+  }
+
+  @Test
+  void aTableShownAgainWithOtherSpacesIsReadOnce() {
+    FundTransactionRow spaced =
+        row("10001-Policy Fee-- " + FUND, "14  Dec 2026", "1.250 SGD 40.00", "50.00\nSGD");
+
+    assertThat(read(FEE, in(1, spaced)).trades()).hasSize(1);
+  }
+
+  @Test
+  void equalRowsOfATableShownTwiceAreAllRead() {
+    assertThat(read(FEE, FEE, in(1, FEE), in(1, FEE)).trades()).hasSize(2);
   }
 
   @Test

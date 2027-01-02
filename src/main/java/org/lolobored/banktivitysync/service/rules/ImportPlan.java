@@ -63,6 +63,7 @@ public class ImportPlan {
   private final Set<String> notDownloaded = new HashSet<>();
   private final Set<String> heldAccounts = new HashSet<>();
   private int heldCredits;
+  private int heldTrades;
 
   public void add(String banktivityAccount, Transaction tx, ImportSuggestion suggestion) {
     itemsByAccount
@@ -93,6 +94,17 @@ public class ImportPlan {
   /** How many credits were left out. */
   public int getHeldCredits() {
     return heldCredits;
+  }
+
+  /** Notes a purchase, sale or fee of a policy that is left out, for the user to check. */
+  public void holdTrade(String banktivityAccount, String text) {
+    note("Not created, to check by hand: " + banktivityAccount, text);
+    heldTrades++;
+  }
+
+  /** How many purchases, sales and fees of policies were left out. */
+  public int getHeldTrades() {
+    return heldTrades;
   }
 
   public Set<String> getHeldAccounts() {

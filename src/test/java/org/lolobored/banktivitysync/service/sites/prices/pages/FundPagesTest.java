@@ -223,6 +223,7 @@ class FundPagesTest {
   void greatEasternFundTransactions() {
     Map<String, String> row =
         Map.of(
+            "table", "2",
             "typeAndFund", "1-Policy Fee--Fund A",
             "date", "14 Dec 2026",
             "priceAndUnits", "1.250 SGD40.00",
@@ -231,7 +232,7 @@ class FundPagesTest {
     assertThat(greatEasternTransactionsOf(null, List.of(), List.of(row)))
         .containsExactly(
             new FundTransactionRow(
-                "1-Policy Fee--Fund A", "14 Dec 2026", "1.250 SGD40.00", "50.00 SGD"));
+                2, "1-Policy Fee--Fund A", "14 Dec 2026", "1.250 SGD40.00", "50.00 SGD"));
   }
 
   @Test

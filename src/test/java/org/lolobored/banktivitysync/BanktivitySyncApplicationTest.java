@@ -1432,7 +1432,9 @@ class BanktivitySyncApplicationTest {
             tuple("shop", null), tuple("Buy glsif", null), tuple("Policy fee glsif", 12L));
     // once, from the oldest date an entry may have
     verify(banktivity).trades("life insurance", fee.date().minusDays(5));
-    assertThat(output).contains("Transactions: 3 created, 0 failed");
+    assertThat(output)
+        .contains("Transactions: 3 created, 0 failed")
+        .doesNotContain("Purchases and fees:");
   }
 
   @Test
@@ -1484,6 +1486,22 @@ class BanktivitySyncApplicationTest {
             "## Not created, to check by hand: life insurance\n\n"
                 + "- 2027-01-01 Fund Switch of [glsif]");
     verify(writer, never()).importAll(any());
+  }
+
+  @Test
+  void theSummaryCountsThePurchasesAndFeesNotCreated(CapturedOutput output) throws Exception {
+    greatEasternGivesTrades(
+        Map.of("life insurance", List.of("2027-01-01 Fund Switch of [glsif]")), purchase, fee);
+    when(banktivity.trades(eq("life insurance"), any()))
+        .thenReturn(
+            List.of(
+                new BanktivityTrade(
+                    credited, "GLSIF", new BigDecimal("1600"), new BigDecimal("-2001"))));
+
+    runSites(List.of(GREAT_EASTERN));
+
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("Policy fee glsif");
+    assertThat(output).contains("  Purchases and fees: 2 not created, to check by hand");
   }
 
   @Test

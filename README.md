@@ -221,6 +221,8 @@ They're compared with the purchases and sales of the same fund in the policy's a
 - **Only the units or only the amount are the same:** one of them may be a typing mistake, so the row isn't created. It's listed under *Not created, to check by hand*.
 - **Otherwise:** the row is created.
 
+The summary at the end of the run has the number of rows to check.
+
 If Banktivity's purchases and sales can't be read, none is created, and the run ends with an error once the rest is imported. Without exactly one expense category named "Fees", fees aren't created either.
 
 ### Currency defaults

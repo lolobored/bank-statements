@@ -76,7 +76,7 @@ public class InvestmentPlanner {
               + entry.amount().abs().toPlainString()
               + " on "
               + entry.date();
-      plan.note("Not created, to check by hand: " + trade.banktivityAccount(), note);
+      plan.holdTrade(trade.banktivityAccount(), note);
       logger.warn("Not created in [{}]: {}", trade.banktivityAccount(), note);
     }
     for (PolicyTrade trade : comparison.missing()) {

@@ -381,10 +381,11 @@ class PolicyPricesTest {
   private List<FundTransactionRow> transactionsOfTheOpenPolicy() {
     String date = LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM uuuu", Locale.ENGLISH));
     return List.of(
-        new FundTransactionRow("1-Policy Fee--Example Growth", date, "1.250 SGD40.00", "50.00 SGD"),
         new FundTransactionRow(
-            "1-Fund Switch--Example Growth", date, "1.250 SGD40.00", "50.00 SGD"),
-        new FundTransactionRow("1-Policy Fee--Example Growth", date, "unknown", "50.00 SGD"));
+            0, "1-Policy Fee--Example Growth", date, "1.250 SGD40.00", "50.00 SGD"),
+        new FundTransactionRow(
+            0, "1-Fund Switch--Example Growth", date, "1.250 SGD40.00", "50.00 SGD"),
+        new FundTransactionRow(0, "1-Policy Fee--Example Growth", date, "unknown", "50.00 SGD"));
   }
 
   @Test

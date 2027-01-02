@@ -70,12 +70,12 @@ public class GreatEasternFundPage {
 
   // The rows of every table with a header row that has all the titles, each in a cell of its own: a
   // table used for the page's layout has them all in one. Arguments: the titles, the names their
-  // texts are returned under, and a text that only the cells of a real row have.
+  // texts are returned under, and a text that only the cells of a real row have. Each row also has
+  // the number of its "table".
   // Only screenshots of these tables were seen (January 2027), not their HTML, so:
   // - titles are compared without spaces and case, in th or td cells
   // - textContent is read, as the section may be collapsed
-  // - columns are counted with colSpan and rowSpan. The first title's cell may span rows, but
-  // another
+  // - columns are counted with colSpan and rowSpan. The first title's cell may span rows. Another
   //   that does is left blank, which is reported: whose it is isn't sure
   // - a row with a single cell is a message such as "No records found"
   // Empty only when such a message is all there is. Null when nothing is understood: no such table,
@@ -124,7 +124,7 @@ public class GreatEasternFundPage {
           + "      cells = [cells.join('')]; columns.forEach(function(x, i) { if (i) spanned[x] = true; });"
           + "      cells[columns[0]] = cells[0];"
           + "    }"
-          + "    var texts = {};"
+          + "    var texts = { table: String(t) };"
           + "    columns.forEach(function(x, i) {"
           + "      texts[keys[i]] = i > 0 && spanned[x] ? '' : cells[x] || '';"
           + "    });"
@@ -186,6 +186,7 @@ public class GreatEasternFundPage {
     return rows(FUND_TRANSACTIONS, "fund transaction").stream()
         .map(row ->
             new FundTransactionRow(
+                Integer.parseInt(row.get("table")),
                 row.get("typeAndFund"),
                 row.get("date"),
                 row.get("priceAndUnits"),
