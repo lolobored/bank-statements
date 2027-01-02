@@ -81,7 +81,7 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
               DedupReport.Mode.BANKTIVITY_UNREADABLE,
               banktivityAccount);
       section.error(e.getMessage());
-      transactions.forEach(tx -> section.created(tx, null));
+      transactions.forEach(tx -> section.created(tx, null, null));
       logger.error(
           "Could not read Banktivity account [{}], not importing the {} transactions of [{}]: {}",
           banktivityAccount,
@@ -116,7 +116,9 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
         section.matched(tx, match.date(), match.matchLabel());
       } else {
         deduped.addTransaction(tx);
-        section.created(tx, suspectWarning(tx, entries, candidates));
+        BanktivityEntry suspect = suspect(tx, entries);
+        if (suspect == null) section.created(tx, null, null);
+        else section.created(tx, suspect.date(), warning(suspect, candidates));
       }
     }
     // candidates still in the list matched nothing
@@ -135,11 +137,10 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
   }
 
   /**
-   * For a transaction about to be created, describes the nearest Banktivity entry with the same
-   * amount within {@link DedupReport#SUSPECT_WINDOW_DAYS}, or returns null if there is none.
+   * For a transaction about to be created, the nearest Banktivity entry with the same amount within
+   * {@link DedupReport#SUSPECT_WINDOW_DAYS}, or null if there is none.
    */
-  private String suspectWarning(
-      Transaction tx, List<BanktivityEntry> entries, List<BanktivityEntry> unmatched) {
+  private static BanktivityEntry suspect(Transaction tx, List<BanktivityEntry> entries) {
     BanktivityEntry nearest = null;
     long nearestDiff = Long.MAX_VALUE;
     for (BanktivityEntry entry : entries) {
@@ -150,13 +151,15 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
         nearestDiff = diff;
       }
     }
-    if (nearest == null) return null;
-    BanktivityEntry found = nearest;
-    boolean free = unmatched.stream().anyMatch(e -> e == found);
+    return nearest;
+  }
+
+  private static String warning(BanktivityEntry suspect, List<BanktivityEntry> unmatched) {
+    boolean free = unmatched.stream().anyMatch(e -> e == suspect);
     return "same amount in Banktivity on "
-        + nearest.date()
+        + suspect.date()
         + ": \""
-        + nearest.matchLabel()
+        + suspect.matchLabel()
         + "\""
         + (free ? "" : DedupReport.MATCHED_ELSEWHERE);
   }

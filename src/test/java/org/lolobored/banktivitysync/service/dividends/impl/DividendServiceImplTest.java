@@ -116,7 +116,7 @@ class DividendServiceImplTest {
 
     DividendMatches matches = match(List.of(dividend()), bank(credit));
 
-    assertUnclear(matches, "no matching dividend", credit);
+    assertUnclear(matches, "no matching dividend was read", credit);
     assertThat(matches.expected()).containsExactly(dividend());
   }
 
@@ -132,7 +132,7 @@ class DividendServiceImplTest {
     DividendMatches matches =
         match(List.of(dividend()), statement(Statement.DEBIT_ACCOUNT, currency, credit));
 
-    assertUnclear(matches, "no matching dividend", credit);
+    assertUnclear(matches, "no matching dividend was read", credit);
     assertThat(matches.expected()).containsExactly(dividend());
   }
 
@@ -221,7 +221,7 @@ class DividendServiceImplTest {
   void aCreditWithoutADividendIsUnclear() {
     Transaction credit = credit();
 
-    assertUnclear(match(List.of(), bank(credit)), "no matching dividend", credit);
+    assertUnclear(match(List.of(), bank(credit)), "no matching dividend was read", credit);
   }
 
   @Test
@@ -336,7 +336,7 @@ class DividendServiceImplTest {
 
     assertThat(service.plan(plan, "ocbc savings", credit, matches)).isTrue();
 
-    String note = "2026-12-31 50.25, credit of a policy: no matching dividend";
+    String note = "2026-12-31 50.25, credit of a policy: no matching dividend was read";
     assertThat(plan.getReady()).isEmpty();
     assertThat(plan.getNotes())
         .isEqualTo(Map.of("Not created, to check by hand: ocbc savings", List.of(note)));
@@ -399,6 +399,8 @@ class DividendServiceImplTest {
     }
   }
 
+  private static final LocalDate SUSPECT = LocalDate.of(2026, 12, 29);
+
   private static final String HELD = "Not created, to check by hand: ocbc savings";
 
   private final DedupReport report = new DedupReport();
@@ -419,9 +421,7 @@ class DividendServiceImplTest {
   /** Matches, compares with these lines of Banktivity, and plans every credit. */
   private void planned(
       List<PolicyDividend> dividends, List<Transaction> credits, BanktivityLine... lines) {
-    Account account = new Account();
-    account.setBanktivityAccount("ocbc savings");
-    planned(account, dividends, credits, lines);
+    planned(savings(null), dividends, credits, lines);
   }
 
   private void planned(
@@ -461,7 +461,7 @@ class DividendServiceImplTest {
   @ValueSource(strings = {"", "Dividend glsif"})
   void aDividendEnteredByHandIsDone(String title, CapturedOutput output) {
     Transaction credit = credit();
-    section.created(credit, "same amount in Banktivity on 2027-01-02: \"" + title + "\"");
+    section.created(credit, SUSPECT, "same amount in Banktivity on 2027-01-02: \"" + title + "\"");
 
     planned(
         List.of(dividend()),
@@ -486,7 +486,7 @@ class DividendServiceImplTest {
   @Test
   void aDividendHasToBeInItsOwnPolicysAccount() {
     Transaction credit = credit();
-    section.created(credit, "same amount in Banktivity on 2026-12-31: \"GE\"");
+    section.created(credit, SUSPECT, "same amount in Banktivity on 2026-12-31: \"GE\"");
 
     planned(
         List.of(dividend()),
@@ -495,13 +495,13 @@ class DividendServiceImplTest {
 
     assertHeld(
         "2026-12-31 50.25, credit of a policy: maybe already in Banktivity:"
-            + " same amount in Banktivity on 2026-12-31: \"GE\"");
+            + " same amount on 2026-12-29");
   }
 
   @Test
   void anEntryWithoutThePolicysAccountLeavesADoubt(CapturedOutput output) {
     Transaction credit = credit();
-    section.created(credit, "same amount in Banktivity on 2026-12-31: \"Dividend glsif\"");
+    section.created(credit, SUSPECT, "same amount in Banktivity on 2026-12-31: \"Dividend glsif\"");
 
     planned(
         List.of(dividend()),
@@ -510,7 +510,7 @@ class DividendServiceImplTest {
 
     String note =
         "2026-12-31 50.25, credit of a policy: maybe already in Banktivity:"
-            + " same amount in Banktivity on 2026-12-31: \"Dividend glsif\"";
+            + " same amount on 2026-12-29";
     assertHeld(note);
     assertThat(output).contains("WARN").contains("Not created in [ocbc savings]: " + note);
   }
@@ -519,13 +519,14 @@ class DividendServiceImplTest {
   @ValueSource(strings = {NUMBER, "01234-56789", "0123 456 789", OTHER_NUMBER})
   void aDoubtDoesNotShowAPolicysNumber(String number, CapturedOutput output) {
     Transaction credit = credit();
-    section.created(credit, "same amount in Banktivity on 2026-12-31: \"GE " + number + "\"");
+    section.created(
+        credit, SUSPECT, "same amount in Banktivity on 2026-12-31: \"GE " + number + "\"");
 
     planned(List.of(dividend()), List.of(credit));
 
     assertHeld(
         "2026-12-31 50.25, credit of a policy: maybe already in Banktivity:"
-            + " an entry with the same amount");
+            + " same amount on 2026-12-29");
     assertThat(output).doesNotContain(number);
   }
 
@@ -533,7 +534,7 @@ class DividendServiceImplTest {
   @Test
   void anEntryOfAnotherDownloadLeavesNoDoubt() {
     Transaction credit = credit();
-    section.created(credit, "same amount" + DedupReport.MATCHED_ELSEWHERE);
+    section.created(credit, SUSPECT, "same amount" + DedupReport.MATCHED_ELSEWHERE);
 
     planned(List.of(dividend()), List.of(credit));
 
@@ -546,14 +547,14 @@ class DividendServiceImplTest {
     planned(
         List.of(), List.of(credit()), line(PAID.plusDays(10), "GE", "GIRO 77", "life insurance"));
 
-    assertHeld("2026-12-31 50.25, credit of a policy: no matching dividend");
+    assertHeld("2026-12-31 50.25, credit of a policy: no matching dividend was read");
   }
 
   @Test
   void anotherAmountIsNotTheCredit() {
     planned(List.of(), List.of(credit("50.26", PAID, TEXT)), byHand(PAID));
 
-    assertHeld("2026-12-21 50.26, credit of a policy: no matching dividend");
+    assertHeld("2026-12-21 50.26, credit of a policy: no matching dividend was read");
   }
 
   @Test
@@ -573,7 +574,7 @@ class DividendServiceImplTest {
 
     planned(List.of(), List.of(first, second), byHand(second.getDate()));
 
-    assertHeld("2026-12-28 50.25, credit of a policy: no matching dividend");
+    assertHeld("2026-12-28 50.25, credit of a policy: no matching dividend was read");
   }
 
   @Test
@@ -594,19 +595,94 @@ class DividendServiceImplTest {
 
     planned(List.of(), List.of(credit()), byHand(PAID.plusDays(10)));
 
-    assertHeld("2026-12-31 50.25, credit of a policy: no matching dividend");
+    assertHeld("2026-12-31 50.25, credit of a policy: no matching dividend was read");
   }
 
+  /** Without a dividend, it may have been entered on any payment date the credit can have. */
   @ParameterizedTest
-  @CsvSource({", 5, true", ", -5, true", ", 6, false", ", -6, false", "1, 1, true", "1, 2, false"})
-  void anEntryByHandIsWithinTheAccountsTolerance(Integer tolerance, int days, boolean done) {
+  @CsvSource({
+    ", 5, true",
+    ", 6, false",
+    ", -26, true",
+    ", -27, false",
+    "1, 1, true",
+    "1, 2, false",
+    "1, -22, true",
+    "1, -23, false"
+  })
+  void anUnclearCreditsEntryByHandIsAtMostThatFarAway(Integer tolerance, int days, boolean done) {
+    planned(savings(tolerance), List.of(), List.of(credit()), byHand(PAID.plusDays(10 + days)));
+
+    if (done) assertSettled();
+    else assertHeld("2026-12-31 50.25, credit of a policy: no matching dividend was read");
+  }
+
+  /** The credit is 10 days after the payment. */
+  @ParameterizedTest
+  @CsvSource({
+    ", 0, true",
+    ", -5, true",
+    ", -6, false",
+    ", 15, true",
+    ", 16, false",
+    "1, -1, true",
+    "1, -2, false",
+    "1, 11, true",
+    "1, 12, false"
+  })
+  void aDividendsEntryByHandIsFromItsPaymentToItsCredit(
+      Integer tolerance, int daysAfterPayment, boolean done) {
+    planned(
+        savings(tolerance),
+        List.of(dividend()),
+        List.of(credit()),
+        byHand(PAID.plusDays(daysAfterPayment)));
+
+    if (done) assertSettled();
+    else assertThat(plan.getReady()).hasSize(1);
+  }
+
+  @Test
+  void onThePaymentDateADividendHasToBeInItsOwnPolicysAccountToo() {
+    planned(List.of(dividend()), List.of(credit()), line(PAID, "GE", null, "other insurance"));
+
+    assertThat(plan.getReady()).hasSize(1);
+  }
+
+  private static Account savings(Integer tolerance) {
     Account account = new Account();
     account.setBanktivityAccount("ocbc savings");
     account.setDateTolerance(tolerance);
+    return account;
+  }
 
-    planned(account, List.of(), List.of(credit()), byHand(PAID.plusDays(10 + days)));
+  @ParameterizedTest
+  @CsvSource({
+    "0123456789, GIRO 01234-56789 GE",
+    "0123456789, GIRO 0123 456 789 GE",
+    "01234-56789, GIRO 0123456789 GE",
+    "0123 456 789, GIRO 01234 - 56789 GE"
+  })
+  void aNumberIsRecognisedWhateverItsSpacesAndHyphens(String number, String text) {
+    Transaction credit = credit("50.25", PAID, text);
+    PolicyDividend dividend = dividend(number, "glsif", "50.25", PAID);
 
-    if (done) assertSettled();
-    else assertHeld("2026-12-31 50.25, credit of a policy: no matching dividend");
+    DividendMatches matches =
+        service.match(List.of(policy(number)), List.of(dividend), List.of(bank(credit)), TODAY);
+
+    assertThat(matches.matched().get(credit)).isEqualTo(dividend);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"GIRO 90123-456789 GE", "GIRO 0123-4567890 GE", "GIRO 0123/456789 GE"})
+  void aLongerNumberIsNotThePolicys(String text) {
+    DividendMatches matches =
+        service.match(
+            List.of(policy("01234-56789")),
+            List.of(),
+            List.of(bank(credit("50.25", PAID, text))),
+            TODAY);
+
+    assertThat(matches.unclear()).isEmpty();
   }
 }

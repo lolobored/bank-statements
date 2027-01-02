@@ -190,10 +190,12 @@ class ImportPlanTest {
   void remembersTheAccountsACreditWasLeftOutOf() {
     ImportPlan plan = new ImportPlan();
     assertThat(plan.getHeldAccounts()).isEmpty();
+    assertThat(plan.getHeldCredits()).isZero();
 
     plan.hold("ocbc savings");
     plan.hold("ocbc savings");
 
     assertThat(plan.getHeldAccounts()).containsExactly("ocbc savings");
+    assertThat(plan.getHeldCredits()).isEqualTo(2);
   }
 }

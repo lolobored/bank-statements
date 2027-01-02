@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -151,8 +152,8 @@ class BanktivitySyncApplicationTest {
     DedupReport report = new DedupReport();
     DedupReport.AccountSection section =
         report.section("1", DedupReport.Mode.BANKTIVITY, "ocbc-savings");
-    section.created(weekly, "same amount last week" + DedupReport.MATCHED_ELSEWHERE);
-    section.created(suspect, "same amount last week");
+    section.created(weekly, credited, "same amount last week" + DedupReport.MATCHED_ELSEWHERE);
+    section.created(suspect, credited, "same amount last week");
 
     Map<Transaction, String> found = report.possibleDuplicates();
 
@@ -1192,7 +1193,7 @@ class BanktivitySyncApplicationTest {
     assertThat(statement.getSource()).doesNotExist();
     assertThat(output)
         .contains("Transactions: 2 created, 0 failed")
-        .doesNotContain("Not created", "Dividend expected", POLICY);
+        .doesNotContain("Not created", "Dividend expected", "  Dividends: ", POLICY);
   }
 
   @Test
@@ -1210,12 +1211,15 @@ class BanktivitySyncApplicationTest {
     assertThat(statement.getSource()).exists();
     assertThat(output)
         .contains("Not created in [ocbc savings]: " + credited + " 50.26")
+        .contains("  Dividends: 1 credit not created, to check by hand")
         .doesNotContain("Problem:", POLICY);
   }
 
   @Test
   void aDryRunListsUnclearCreditsAndExpectedDividends(CapturedOutput output) throws Exception {
-    gives(ocbcService, debit("360 Account", transaction("50.26", CREDIT_TEXT)));
+    gives(
+        ocbcService,
+        debit("360 Account", transaction("50.26", CREDIT_TEXT), transaction("12.34", CREDIT_TEXT)));
     greatEasternGives(dividend);
 
     String plan = planOf(OCBC, GREAT_EASTERN);
@@ -1224,7 +1228,9 @@ class BanktivitySyncApplicationTest {
         .contains("## Not created, to check by hand: ocbc savings\n\n- " + credited + " 50.26")
         .contains("## Dividends expected\n\n- " + dividend.paid() + " 50.25 SGD of [glsif]")
         .doesNotContain("Investment entries", POLICY);
-    assertThat(output).doesNotContain(POLICY);
+    assertThat(output)
+        .contains("  Dividends: 2 credits not created, to check by hand")
+        .doesNotContain(POLICY);
   }
 
   @Test
@@ -1292,11 +1298,11 @@ class BanktivitySyncApplicationTest {
     gives(ocbcService, statement);
     greatEasternGives(dividend);
     // as far back as an entry may be
-    when(banktivity.lines("ocbc savings", credited.minusDays(5)))
+    when(banktivity.lines("ocbc savings", credited.minusDays(26)))
         .thenReturn(
             List.of(
                 new BanktivityLine(
-                    credited.minusDays(5),
+                    dividend.paid(),
                     new BigDecimal("50.25"),
                     "Dividend glsif",
                     List.of("life insurance", "Investment Income"),
@@ -1322,14 +1328,14 @@ class BanktivitySyncApplicationTest {
         report ->
             report
                 .section("360 Account", DedupReport.Mode.BANKTIVITY, "ocbc savings")
-                .created(credit, "same amount in Banktivity: \"GE\"");
+                .created(credit, credited.minusDays(1), "same amount: \"GE " + POLICY + "\"");
 
     runSites(List.of(OCBC, GREAT_EASTERN));
 
     verify(writer, never()).importAll(any());
     assertThat(statement.getSource()).exists();
     assertThat(output)
-        .contains("maybe already in Banktivity: same amount in Banktivity: \"GE\"")
+        .contains("maybe already in Banktivity: same amount on " + credited.minusDays(1))
         .doesNotContain("Problem:", POLICY);
   }
 
@@ -1342,7 +1348,31 @@ class BanktivitySyncApplicationTest {
     runSites(List.of(OCBC, pricesOnly));
 
     verify(categorizer).suggest(CREDIT_TEXT);
+    // without policies, only as far as a transfer's other side may be
+    verify(banktivity).lines("ocbc savings", credited.minusDays(3));
     assertThat(created()).extracting(NewTransaction::title).containsExactly("shop");
+  }
+
+  @Test
+  void aDisabledGreatEasternsCreditsAreHeldAndNotCreated(CapturedOutput output) throws Exception {
+    gives(
+        ocbcService,
+        debit("360 Account", transaction("50.25", CREDIT_TEXT), transaction("-1", "SHOP")));
+    String disabled = GREAT_EASTERN.replace("{\"accounts\"", "{\"enabled\": false, \"accounts\"");
+    assertThat(disabled).isNotEqualTo(GREAT_EASTERN);
+
+    runSites(List.of(OCBC, disabled));
+
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("shop");
+    verify(categorizer, never()).suggest(CREDIT_TEXT);
+    verifyNoInteractions(greatEasternService);
+    verify(bitwarden, never()).resolveCredentials(argThat(s -> s.getName().contains("great")));
+    // nothing can be created for it
+    verify(writer, never()).canImportIncome();
+    assertThat(output)
+        .contains("Not created in [ocbc savings]: " + credited + " 50.25")
+        .contains("  Dividends: 1 credit not created, to check by hand")
+        .doesNotContain(POLICY);
   }
 
   @Test

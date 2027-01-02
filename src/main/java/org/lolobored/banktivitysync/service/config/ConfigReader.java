@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
 import org.slf4j.Logger;
@@ -44,13 +45,25 @@ public final class ConfigReader {
   private ConfigReader() {}
 
   /**
+   * @param sites the enabled ones
+   * @param disabledPolicies the policies with a Banktivity account of a disabled site, only to
+   *     recognise their dividends' credits. Just their id and that account, and nothing is checked
+   */
+  public record Config(List<Site> sites, List<Account> disabledPolicies) {}
+
+  /** Only the enabled sites: see {@link #readConfig}. */
+  public static List<Site> read(String json) throws ConfigException {
+    return readConfig(json).sites();
+  }
+
+  /**
    * Returns the sites in the file's order, with their defaults filled in. Disabled sites are left
-   * out, and what they contain isn't read. Whether the sites make sense is checked by {@link
-   * ConfigValidationService}.
+   * out, and nothing of them is read but the policies of Great Eastern. Whether the sites make
+   * sense is checked by {@link ConfigValidationService}.
    *
    * @throws ConfigException listing everything that can't be read
    */
-  public static List<Site> read(String json) throws ConfigException {
+  public static Config readConfig(String json) throws ConfigException {
     JsonNode root = parse(json);
     if (root.isArray()) {
       throw problem(
@@ -62,12 +75,28 @@ public final class ConfigReader {
     }
 
     List<Site> sites = new ArrayList<>();
+    List<Account> disabledPolicies = new ArrayList<>();
     List<String> problems = new ArrayList<>();
     for (Map.Entry<String, JsonNode> entry : root.properties()) {
-      readSite(entry.getKey(), entry.getValue(), sites, problems);
+      readSite(entry.getKey(), entry.getValue(), sites, disabledPolicies, problems);
     }
     if (!problems.isEmpty()) throw new ConfigException(problems);
-    return sites;
+    return new Config(sites, disabledPolicies);
+  }
+
+  /** What can't be a policy is ignored, as nothing of a disabled site is checked. */
+  private static List<Account> policies(JsonNode accounts) {
+    List<Account> policies = new ArrayList<>();
+    for (JsonNode account : accounts) {
+      String id = account.path("id").asText("");
+      String banktivityAccount = account.path("banktivityAccount").asText("");
+      if (id.isBlank() || banktivityAccount.isBlank()) continue;
+      Account policy = new Account();
+      policy.setId(id);
+      policy.setBanktivityAccount(banktivityAccount);
+      policies.add(policy);
+    }
+    return policies;
   }
 
   private static JsonNode parse(String json) throws ConfigException {
@@ -103,7 +132,11 @@ public final class ConfigReader {
   }
 
   private static void readSite(
-      String name, JsonNode node, List<Site> sites, List<String> problems) {
+      String name,
+      JsonNode node,
+      List<Site> sites,
+      List<Account> disabledPolicies,
+      List<String> problems) {
     String where = "Site [" + name + "]";
     if (!(node instanceof ObjectNode fields)) {
       problems.add(where + ": must be { ... }.");
@@ -116,6 +149,9 @@ public final class ConfigReader {
     }
     if (enabled != null && !enabled.booleanValue()) {
       logger.info("Skipping disabled site [{}]", name);
+      if (KnownSite.find(name).map(KnownSite::paysDividendsElsewhere).orElse(false)) {
+        disabledPolicies.addAll(policies(fields.path("accounts")));
+      }
       return;
     }
 

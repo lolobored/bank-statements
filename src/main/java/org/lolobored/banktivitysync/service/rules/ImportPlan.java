@@ -62,6 +62,7 @@ public class ImportPlan {
   private final Map<String, String> errors = new LinkedHashMap<>();
   private final Set<String> notDownloaded = new HashSet<>();
   private final Set<String> heldAccounts = new HashSet<>();
+  private int heldCredits;
 
   public void add(String banktivityAccount, Transaction tx, ImportSuggestion suggestion) {
     itemsByAccount
@@ -86,6 +87,12 @@ public class ImportPlan {
   /** A credit was left out of this account, to check by hand. */
   public void hold(String banktivityAccount) {
     heldAccounts.add(banktivityAccount);
+    heldCredits++;
+  }
+
+  /** How many credits were left out. */
+  public int getHeldCredits() {
+    return heldCredits;
   }
 
   public Set<String> getHeldAccounts() {

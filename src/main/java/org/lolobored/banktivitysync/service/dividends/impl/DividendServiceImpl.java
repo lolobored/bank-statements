@@ -29,7 +29,6 @@ import org.lolobored.banktivitysync.service.dividends.DividendTable;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
-import org.lolobored.banktivitysync.utils.AccountUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -77,7 +76,7 @@ public class DividendServiceImpl implements DividendService {
     for (Credit credit : credits) {
       List<PolicyDividend> candidates = credit.dividends();
       if (candidates.isEmpty()) {
-        unclear.put(credit.transaction(), "no matching dividend");
+        unclear.put(credit.transaction(), "no matching dividend was read");
       } else if (credit.policies().size() == 1
           && candidates.size() == 1
           && possible.get(candidates.get(0)) == 1) {
@@ -117,18 +116,20 @@ public class DividendServiceImpl implements DividendService {
     byHand.forEach(matched::remove);
     byHand.forEach(unclear::remove);
     report
-        .possibleDuplicates()
-        .forEach((transaction, warning) -> {
-          if (matched.remove(transaction) == null) return;
+        .getSuspects()
+        .forEach(suspect -> {
+          if (matched.remove(suspect.tx()) == null) return;
+          // not the warning: it quotes the entry, which may have a policy's number
           unclear.put(
-              transaction,
-              "maybe already in Banktivity: "
-                  + (hasNumber(warning, policies) ? "an entry with the same amount" : warning));
+              suspect.tx(), "maybe already in Banktivity: same amount on " + suspect.matchDate());
         });
     return new DividendMatches(matched, unclear, byHand, matches.expected());
   }
 
-  /** Nearest dates first, as in duplicate detection: a line is the entry of one credit. */
+  /**
+   * Nearest dates first, as in duplicate detection: a line is the entry of one credit. It may be
+   * dated from the payment to the credit, and the account's tolerance around them.
+   */
   private static Set<Transaction> byHand(
       DividendMatches matches,
       List<Account> policies,
@@ -153,11 +154,16 @@ public class DividendServiceImpl implements DividendService {
         if (dividend == null && !matches.unclear().containsKey(credit)) continue;
         Set<String> wanted =
             dividend != null ? Set.of(dividend.banktivityAccount()) : policyAccounts;
+        LocalDate paid =
+            dividend != null ? dividend.paid() : credit.getDate().minusDays(DividendTable.MAX_DAYS);
+        LocalDate from = paid.minusDays(tolerance);
+        LocalDate to = credit.getDate().plusDays(tolerance);
         for (BanktivityLine line : lines) {
-          long days = Math.abs(ChronoUnit.DAYS.between(line.date(), credit.getDate()));
-          if (days <= tolerance
+          if (!line.date().isBefore(from)
+              && !line.date().isAfter(to)
               && line.amount().compareTo(credit.getAmount()) == 0
               && line.otherAccounts().stream().anyMatch(wanted::contains)) {
+            long days = Math.abs(ChronoUnit.DAYS.between(line.date(), credit.getDate()));
             entries.add(new Entry(credit, line, days));
           }
         }
@@ -197,13 +203,6 @@ public class DividendServiceImpl implements DividendService {
                 // equal lines are interchangeable
                 .ifPresent(free::remove));
     return free;
-  }
-
-  /** Whether the text has a policy's number, even with spaces or hyphens in it. */
-  private static boolean hasNumber(String text, List<Account> policies) {
-    String cleaned = AccountUtils.getCleanedAccount(text);
-    return policies.stream()
-        .anyMatch(policy -> cleaned.contains(AccountUtils.getCleanedAccount(policy.getId())));
   }
 
   @Override
@@ -293,12 +292,23 @@ public class DividendServiceImpl implements DividendService {
             CATEGORY));
   }
 
-  /** What finds each policy's number in a bank's text: no digit may touch it. */
+  /**
+   * What finds each policy's number in a bank's text, whatever the spaces and hyphens in either: no
+   * digit may touch it.
+   */
   private static Map<String, Pattern> numbers(List<Account> policies) {
     Map<String, Pattern> numbers = new LinkedHashMap<>();
     for (Account policy : policies) {
-      numbers.put(
-          policy.getId(), Pattern.compile("(?<!\\d)" + Pattern.quote(policy.getId()) + "(?!\\d)"));
+      String number =
+          policy
+              .getId()
+              .replaceAll("[ -]", "")
+              .chars()
+              .mapToObj(c -> Pattern.quote(String.valueOf((char) c)))
+              .collect(Collectors.joining("[ -]*"));
+      // it would be found everywhere
+      if (number.isEmpty()) continue;
+      numbers.put(policy.getId(), Pattern.compile("(?<!\\d)" + number + "(?!\\d)"));
     }
     return numbers;
   }

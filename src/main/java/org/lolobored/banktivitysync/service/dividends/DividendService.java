@@ -33,8 +33,8 @@ public interface DividendService {
    * @param policies the policies that have a Banktivity account
    * @param statements what duplicate detection left
    * @param accountSettings by statement account number, for every statement
-   * @param existing Banktivity's lines by account, from each account's date tolerance before its
-   *     first transaction
+   * @param existing Banktivity's lines by account, from MAX_DAYS and the account's date tolerance
+   *     before its first transaction
    */
   DividendMatches compare(
       DividendMatches matches,

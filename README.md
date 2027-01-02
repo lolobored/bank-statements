@@ -95,7 +95,7 @@ An account can have both.
 | `accounts` | yes, except `yahoo` | List of accounts. See below |
 | `funds` | `yahoo` only | Banktivity's symbol by ticker |
 | `otp` | no | `sender` and `keyword` of the SMS with the one-time password |
-| `enabled` | no | `false` skips the site: nothing in it is read or checked. Defaults to `true` |
+| `enabled` | no | `false` skips the site: nothing in it is read or checked. Defaults to `true`. One exception: with `great eastern` disabled, its policies with a `banktivityAccount` are still used to recognise the credits of their dividends, which are reported and not created (see [Investment accounts](#investment-accounts)) |
 | `url`, `waitTime` | no | Override the site's login page, and how long in seconds to wait for its pages. The default wait is 120 for `great eastern` and `royal london`, and 60 elsewhere. `yahoo` uses neither |
 | `statementsDirectory` | `revolut` only | Folder with the Revolut CSVs downloaded by hand. A file is deleted once a run has imported it: see [Import](#import) |
 | `securityCode`, `securityPin` | no | AMEX card security code, Metro 8-digit PIN. Normally from Bitwarden |
@@ -106,7 +106,7 @@ An account can have both.
 |------|----------|-------------|
 | `id` | yes | See [Account ids](#account-ids) |
 | `type` | OCBC and investment accounts | `debit`, `credit` or `investment`, in any case. `investment` only at `ocbc`, `great eastern` and `royal london` |
-| `banktivityAccount` | yes, except for a prices-only investment account | The account's name in Banktivity, where its transactions are created. For a Great Eastern policy, the account of its dividends: several policies can have the same one |
+| `banktivityAccount` | yes, except for a prices-only investment account | The account's name in Banktivity, where its transactions are created. For a Great Eastern policy, the account of its dividends, which has to be an investment account in Banktivity: several policies can have the same one |
 | `funds` | `investment` | Banktivity's symbol for each fund, by its full name on the website |
 | `importFrom` | OCBC `investment` with a `banktivityAccount` | `yyyy-MM-dd`. Nothing older is imported |
 | `loanAccount` | the same | The name in Banktivity of the loan that finances the funds |
@@ -195,14 +195,14 @@ Great Eastern pays into a bank account, usually 9 to 13 days later. The dividend
 | The policy's `banktivityAccount` | 0 | The fund, with an income of 50.25 |
 | Investment Income | -50.25 | The category |
 
-A credit is a policy's when the bank's text has the policy number. It is matched with the dividend of the same policy, amount and currency that was paid 0 to 21 days before it. Nothing is guessed:
+A credit is a policy's when the bank's text has the policy number, whatever its spaces and hyphens. It is matched with the dividend of the same policy, amount and currency that was paid 0 to 21 days before it. Nothing is guessed:
 
-- **No dividend, or several possible dividends or credits:** the credit isn't created. It's logged as a warning, and listed in the import plan under *Not created, to check by hand*. That also happens when Great Eastern can't be read. The run doesn't fail, and the next one finds the credit again, until it is in Banktivity.
-- **Maybe already in Banktivity:** a dividend isn't created either when duplicate detection warns about an entry with the same amount (see [Dedup report](#dedup-report)). It's listed in the same place, with that entry.
-- **Entered by hand:** the credit is left alone once its bank account has an entry with the same amount, without a bank's text, at most `dateTolerance` days away and with a line in the policy's `banktivityAccount`. Its title doesn't matter. Each entry counts for one credit. If the credit isn't a dividend, and so has no such line, give the entry a title like the bank's text.
+- **No dividend, or several possible dividends or credits:** the credit isn't created. It's logged as a warning, and listed in the import plan under *Not created, to check by hand*. That also happens when Great Eastern can't be read or is disabled. The summary at the end of the run has the number of credits not created. The run doesn't fail, and the next one finds the credit again, until it is in Banktivity.
+- **Maybe already in Banktivity:** a dividend isn't created either when duplicate detection warns about an entry with the same amount (see [Dedup report](#dedup-report)). It's listed in the same place, with the date of that entry.
+- **Entered by hand:** the credit is left alone once its bank account has an entry with the same amount, without a bank's text and with a line in the policy's `banktivityAccount`. The entry can have any date from Great Eastern's payment date to the day of the credit, give or take `dateTolerance` days. When the dividend isn't known, that is from 21 days before the credit. Its title doesn't matter. Each entry counts for one credit. If the credit isn't a dividend, and so has no such line, give the entry a title like the bank's text.
 - **No credit yet:** nothing is created. A dividend at most 21 days old is logged, and listed under *Dividends expected*, unless an account of a bank wasn't downloaded in this run.
 
-These credits never go through the import rules, schedules or transfer pairing. Without a `banktivityAccount` on any policy, they're imported like any other transaction.
+These credits never go through the import rules, schedules or transfer pairing, even with `"enabled": false` on `great eastern`: they're then all reported, and none is created. To import them like any other transaction, remove the `banktivityAccount` of the policies.
 
 ### Currency defaults
 
@@ -447,8 +447,11 @@ Transactions and prices are written independently: when one fails, the other sti
 Summary
   Transactions: 12 created, 1 failed
   Prices: 5 imported, 0 updated, 3 unchanged, 1 pending
+  Dividends: 1 credit not created, to check by hand
   Problem: uob: the login was not approved
 ```
+
+The *Dividends* line is only there when there is such a credit (see [Investment accounts](#investment-accounts)). It doesn't change the exit code.
 
 The exit code is 1 when:
 
