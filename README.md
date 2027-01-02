@@ -244,7 +244,7 @@ A Royal London policy with a `banktivityAccount` has its reinvested dividends im
 
 They're compared with what Banktivity has in the same way as Great Eastern's purchases and fees, and the same rules apply to old rows, rows that don't add up and rows to check. Without exactly one income category named "Investment Income", they aren't created.
 
-**When a fund changes:** a name that isn't in `transactionFunds` is listed once in the summary at the end of the run, even if only a switch has it, and its rows aren't created. Add the new name with its symbol to both `funds` and `transactionFunds`. The next run creates what was left out, if it's at most 60 days old.
+**When a fund changes:** a name that isn't in `transactionFunds` is listed once in the summary at the end of the run, even if only a switch has it, and its rows aren't created. Add the new name with its symbol to both `funds` and `transactionFunds`. The next run creates what was left out, if it's at most 60 days old. Once the old fund has left the *Investments* tab, remove it from `funds`, but keep its name in `transactionFunds` for 60 days.
 
 ### Currency defaults
 

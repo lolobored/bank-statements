@@ -24,7 +24,7 @@ record TradeComparison(List<PolicyTrade> missing, List<Doubt> unclear) {
 
   record Doubt(PolicyTrade trade, BanktivityTrade entry) {}
 
-  /** Units have 2 decimals, and Banktivity stores them as binary floats. */
+  /** Units have 2 or 3 decimals, and Banktivity stores them as binary floats. */
   private static final BigDecimal SAME_UNITS = new BigDecimal("0.005");
 
   private record Pair(int trade, BanktivityTrade entry, long days) {}

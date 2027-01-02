@@ -104,7 +104,7 @@ public class RoyalLondonFundPage {
   }
 
   private void navigateToInvestmentsTab(String policyNumber) throws InterruptedException {
-    logger.info("Navigating to Investments tab for policy [{}]...", policyNumber);
+    logger.info("Navigating to Investments tab...");
 
     driver.switchTo().defaultContent();
     driver.switchTo().frame("frameBody");
@@ -183,11 +183,14 @@ public class RoyalLondonFundPage {
       js.executeScript("arguments[0].click();", tab);
       // the first rows too: coming late, they would be taken for those of the date
       rows = wait.until(d -> shownTransactions());
-      if (Boolean.TRUE.equals(js.executeScript(REFRESH_TRANSACTIONS_JS, TYPED_DATE.format(from)))) {
-        rows = wait.until(d -> shownTransactions());
-      } else {
-        logger.warn("The start date of the transactions can't be set: reading those shown");
+      // those shown may not go back far enough
+      if (!Boolean.TRUE.equals(
+          js.executeScript(REFRESH_TRANSACTIONS_JS, TYPED_DATE.format(from)))) {
+        throw new RuntimeException(
+            "The start date of the Transactions tab can't be set: page structure may have"
+                + " changed.");
       }
+      rows = wait.until(d -> shownTransactions());
     } catch (TimeoutException e) {
       throw new RuntimeException(
           "The Transactions tab is missing, didn't load or can't be understood: page structure may"

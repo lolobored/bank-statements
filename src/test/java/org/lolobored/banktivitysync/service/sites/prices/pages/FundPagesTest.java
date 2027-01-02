@@ -308,10 +308,21 @@ class FundPagesTest {
   }
 
   @Test
-  void royalLondonTransactionsWithoutADateField(CapturedOutput output) {
-    assertThat(royalLondonTransactionsOf(tab(TITLES, DIVIDEND), false)).hasSize(1);
+  void royalLondonTransactionsWithoutADateField() {
+    // those shown may not go back far enough
+    assertThatThrownBy(() -> royalLondonTransactionsOf(tab(TITLES, DIVIDEND), false))
+        .hasMessageContaining("Transactions tab");
+  }
 
-    assertThat(output).contains("WARN", "start date");
+  @Test
+  void royalLondonLogsNoPolicyNumber(CapturedOutput output) throws Exception {
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenReturn(Map.of("funds", List.of(row("Fund A", "100"))));
+    listing("0123456789");
+
+    royalLondon().readFunds("0123456789");
+
+    assertThat(output).contains("Found 1 fund rows").doesNotContain("0123456789");
   }
 
   @Test
