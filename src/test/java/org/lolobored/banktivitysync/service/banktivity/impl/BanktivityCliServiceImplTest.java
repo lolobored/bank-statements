@@ -21,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
@@ -30,7 +31,10 @@ import org.lolobored.banktivitysync.model.banktivity.StoredPrice;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
 import org.lolobored.banktivitysync.service.banktivity.WriteGuard;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
+@ExtendWith(OutputCaptureExtension.class)
 class BanktivityCliServiceImplTest {
 
   private static final String TRANSACTIONS =
@@ -809,5 +813,38 @@ class BanktivityCliServiceImplTest {
     Path script = Files.writeString(library.resolve("cli.sh"), "#!/bin/sh\n" + body + "\n");
     assertThat(script.toFile().setExecutable(true)).isTrue();
     return script;
+  }
+
+  /** The temporary file becomes a folder with something in it, which can't be deleted as a file. */
+  private static void makeUndeletable(List<String> command) throws IOException {
+    Path file = null;
+    for (int i = 0; i < command.size(); i++) {
+      if (command.get(i).startsWith("--file=")) file = Path.of(command.get(i).substring(7));
+      if (command.get(i).equals("--file")) file = Path.of(command.get(i + 1));
+    }
+    Files.delete(file);
+    Files.createDirectory(file);
+    Files.writeString(file.resolve("inside"), "");
+  }
+
+  @Test
+  void aTemporaryFileThatStaysDoesNotHideWhatWasImported(CapturedOutput output) {
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          makeUndeletable(command);
+          return command.contains("import") ? "[{\"id\":7}]" : "{\"imported\":1}";
+        });
+    NewTransaction shop =
+        new NewTransaction(
+            LocalDate.of(2027, 1, 1),
+            "shop",
+            null,
+            List.of(new NewTransaction.Line("card", BigDecimal.ONE.negate(), "SHOP")));
+
+    assertThat(service.importAll(List.of(shop))).containsExactly(7L);
+    assertThat(service.importPrices("s", Map.of(LocalDate.of(2027, 1, 1), BigDecimal.ONE)))
+        .isEqualTo(new ImportResult(1, 0, 0));
+
+    assertThat(output).contains("Could not delete the temporary file");
   }
 }

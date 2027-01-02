@@ -853,7 +853,12 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       }
       throw e;
     } finally {
-      openBrowsers.close(driver);
+      try {
+        openBrowsers.close(driver);
+      } catch (RuntimeException e) {
+        // what was read matters more
+        logger.warn("Could not close the browser of [{}]: {}", site.getName(), e.getMessage());
+      }
     }
   }
 

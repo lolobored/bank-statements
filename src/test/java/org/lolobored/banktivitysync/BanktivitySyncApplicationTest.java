@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -624,6 +625,18 @@ class BanktivitySyncApplicationTest {
   private void dryRunOfOneTransaction() throws Exception {
     importOneTransaction(
         new AtomicBoolean(), () -> {}, List.of(), "--import-plan=" + directory.resolve("plan.md"));
+  }
+
+  @Test
+  void aBrowserThatCannotBeClosedLosesNothing(CapturedOutput output) throws Exception {
+    when(writer.importPrices(any(), any())).thenReturn(new ImportResult(1, 0, 0));
+    doThrow(new IllegalStateException("no answer")).when(openBrowsers).close(any());
+
+    importOneTransaction(new AtomicBoolean(), () -> {}, List.of(examplePrice()));
+
+    verify(writer).importAll(any());
+    verify(writer).importPrices(eq("exgr"), any());
+    assertThat(output).contains("Could not close the browser of [uob]");
   }
 
   @Test

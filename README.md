@@ -419,7 +419,7 @@ The exit code is 1 when:
 - transactions are wanted and Banktivity is open, its vault can't be read, or `banktivity-cli` can't import
 - writing the transactions failed, such as a transaction Banktivity refused, or an account that can't be read in Banktivity. In a dry run, the plan couldn't be prepared or written
 - the list of pending prices couldn't be updated
-- an undo stopped before its end. Having nothing to undo is fine
+- an undo stopped before its end, or the last import ended unclear (see [Import](#import)). Having nothing to undo is fine
 - none of the opened sites could be read. Pending prices are still written
 
 The exit code stays 0 when a price is refused or left pending, or when only some of the websites, or some accounts or funds on them, couldn't be read: see the summary's problems. An interrupted run never ends with 0. If its sites had all been read, its prices are kept for the next run.
@@ -547,6 +547,8 @@ Each run that isn't a dry run:
 3. Creates a transfer between two downloaded accounts as one transaction, *NEW* on the first account and *MATCHED* on the second. One from the last 3 days whose other side isn't there yet, or whose other bank failed in this run, is left for a later run. After that it's created on its own, without a category.
 
 **Ctrl-C during an import** lets the write in progress finish and be recorded, so that `--undo-import` can delete it, then stops without writing anything else. It waits 2 minutes at most, and says so if it has to give up: check Banktivity then. An interrupted `--undo-import` can be run again.
+
+**An import that ended unclear**, such as one that timed out or was killed while writing, can't be undone: what it created isn't known. `--undo-import` then refuses, with exit code 1, rather than undo the import before it. It names the folder with the copy of the vault: check Banktivity by hand, then move that folder elsewhere to be able to undo the earlier import.
 
 **Nothing is lost when something fails.** What wasn't created is still missing in Banktivity, so the next run finds it again, as long as the bank still shows it. A transaction Banktivity refuses doesn't stop the others. An account whose existing transactions can't be read isn't imported, as that could double them.
 

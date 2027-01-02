@@ -152,19 +152,24 @@ public class DirectImporter {
     } catch (BanktivityException | IOException | UncheckedIOException e) {
       result.error = e.getMessage() != null ? e.getMessage() : e.toString();
     }
-    boolean nothingWritten =
-        result.error == null
-            || result.error.equals(WriteGuard.INTERRUPTED)
-            || result.error.contains(BanktivityWriter.NOTHING_IMPORTED)
-            || result.error.contains(BLOCKED);
-    if (result.created == 0 && nothingWritten) discard(folder);
-    else prune(directory);
+    if (result.created == 0 && (result.error == null || wroteNothing(result.error))) {
+      discard(folder);
+    } else {
+      prune(directory);
+    }
     return result;
+  }
+
+  private static boolean wroteNothing(String error) {
+    return error.equals(WriteGuard.INTERRUPTED)
+        || error.contains(BanktivityWriter.NOTHING_IMPORTED)
+        || error.contains(BLOCKED);
   }
 
   /**
    * Deletes what the last import created, except transactions whose amount, account or memo
-   * changed.
+   * changed. Refuses when it isn't known what it created: deleting those of an earlier import
+   * instead would be wrong.
    */
   public Undo undoLast(Path directory) {
     List<String> report = new ArrayList<>();
@@ -173,6 +178,15 @@ public class DirectImporter {
       if (last.isEmpty()) {
         report.add("There is nothing to undo in " + directory);
         return new Undo(report, true);
+      }
+      if (last.get().isUnclear()) {
+        report.add(
+            "Nothing was deleted: the last import stopped without saying what it created. Check"
+                + " Banktivity by hand. The copy of the vault made before it is in "
+                + last.get()
+                + ". Once checked, move this folder elsewhere, and --undo-import goes on with the"
+                + " import before it");
+        return new Undo(report, false);
       }
       List<ImportFolder.Created> created = last.get().created();
       ImportFolder copy = ImportFolder.create(directory, writer.vault());
@@ -303,7 +317,14 @@ public class DirectImporter {
 
   private void createAndRecord(List<Job> jobs, ImportFolder folder, Result result)
       throws IOException {
-    List<Long> ids = writer.importAll(jobs.stream().map(Job::tx).toList());
+    List<Long> ids;
+    folder.writing();
+    try {
+      ids = writer.importAll(jobs.stream().map(Job::tx).toList());
+    } catch (BanktivityException e) {
+      if (e.getMessage() != null && wroteNothing(e.getMessage())) folder.wroteNothing();
+      throw e;
+    }
     for (int i = 0; i < jobs.size(); i++) {
       Job job = jobs.get(i);
       result.created++;

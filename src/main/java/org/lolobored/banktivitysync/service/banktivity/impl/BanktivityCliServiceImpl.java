@@ -316,7 +316,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
         Files.writeString(file, objectMapper.writeValueAsString(input));
         created = call("transactions", "import", "--file=" + file);
       } finally {
-        Files.deleteIfExists(file);
+        deleteTemporary(file);
       }
     } catch (IOException e) {
       throw new BanktivityException("cannot write the file to import: " + e.getMessage(), e);
@@ -328,6 +328,16 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
       throw new BanktivityException("banktivity-cli didn't say what it created", null);
     }
     return ids;
+  }
+
+  /** What was written to Banktivity is done, whether the file goes away or not. */
+  private void deleteTemporary(Path file) {
+    try {
+      Files.deleteIfExists(file);
+    } catch (IOException e) {
+      logger.warn(
+          "Could not delete the temporary file [{}] ({})", file, e.getClass().getSimpleName());
+    }
   }
 
   private static void addTo(ArrayNode input, NewTransaction transaction) {
@@ -447,7 +457,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
                 file.toString(),
                 "--update-existing");
       } finally {
-        Files.deleteIfExists(file);
+        deleteTemporary(file);
       }
     } catch (IOException e) {
       throw new BanktivityException("cannot write the prices to import: " + e.getMessage(), e);

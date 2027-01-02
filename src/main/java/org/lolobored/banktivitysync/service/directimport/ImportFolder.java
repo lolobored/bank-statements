@@ -29,6 +29,10 @@ class ImportFolder {
   private static final String NAME_PATTERN = "\\d{4}-\\d{2}-\\d{2}_\\d{6}(-\\d+)?";
   private static final String CREATED = "created.jsonl";
   private static final String UNDONE = "undone.jsonl";
+
+  /** There while a write goes on, and after one that didn't say what it created. */
+  private static final String WRITING = "writing";
+
   private static final ObjectMapper JSON =
       new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
@@ -58,11 +62,33 @@ class ImportFolder {
     return folder;
   }
 
-  /** The latest import that created something and wasn't undone. */
+  /** The latest import that created something, or may have, and wasn't undone. */
   static Optional<ImportFolder> latestToUndo(Path parent) throws IOException {
     return all(parent).stream()
-        .filter(f -> Files.exists(f.path.resolve(CREATED)))
+        .filter(f -> f.has(CREATED) || f.isUnclear())
         .reduce((first, second) -> second);
+  }
+
+  /**
+   * Whether it isn't known what this import created, if anything. A copy made by an undo, or
+   * interrupted before the first write, isn't concerned.
+   */
+  boolean isUnclear() {
+    return has(WRITING) && !has(CREATED) && !has(UNDONE);
+  }
+
+  private boolean has(String name) {
+    return Files.exists(path.resolve(name));
+  }
+
+  /** To call just before each write. */
+  void writing() throws IOException {
+    Files.writeString(path.resolve(WRITING), "");
+  }
+
+  /** To call when the write is known to have created nothing. */
+  void wroteNothing() throws IOException {
+    Files.deleteIfExists(path.resolve(WRITING));
   }
 
   /** Deletes all but the latest imports. Anything else in the folder is left alone. */

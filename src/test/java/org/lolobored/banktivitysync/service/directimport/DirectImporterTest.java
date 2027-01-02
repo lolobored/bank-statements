@@ -1,6 +1,7 @@
 package org.lolobored.banktivitysync.service.directimport;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
@@ -8,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -525,6 +527,127 @@ class DirectImporterTest {
     DirectImporter.Undo again = importer.undoLast(imports);
     assertThat(again.report()).anyMatch(r -> r.contains("nothing to undo"));
     assertThat(again.finished()).isTrue();
+  }
+
+  /** A good import, whose folder sorts before those of the test. */
+  private Path anEarlierImport() throws Exception {
+    plan(CARD, tx(19, "-7", "GOOD"), "good", "Groceries");
+    assertThat(run().created()).isEqualTo(1);
+    Path earlier = imports.resolve("2026-12-01_100000");
+    Files.move(onlyRun(), earlier);
+    return earlier;
+  }
+
+  /** The next run, which has one transaction of its own. */
+  private DirectImporter.Result nextRun(DirectImporter by) {
+    ImportPlan next = new ImportPlan();
+    next.account(CARD, "SGD");
+    next.add(
+        CARD,
+        tx(20, "-1", "A"),
+        new ImportSuggestion("a", "Groceries", null, false, "rule", List.of()));
+    return by.run(next, Map.of(CARD, 0), warnings, imports, TODAY);
+  }
+
+  private boolean latestIsUnclear() {
+    try {
+      return ImportFolder.latestToUndo(imports).orElseThrow().isUnclear();
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private Path newestFolder() throws Exception {
+    try (Stream<Path> runs = Files.list(imports)) {
+      return runs.max(Comparator.naturalOrder()).orElseThrow();
+    }
+  }
+
+  @Test
+  void anImportThatEndedUnclearIsNotSkippedByTheUndo() throws Exception {
+    Path earlier = anEarlierImport();
+    vault.refusals.put("a", "timed out");
+    assertThat(nextRun(importer).error()).contains("timed out");
+    Path unclear = newestFolder();
+    assertThat(unclear).isNotEqualTo(earlier);
+
+    DirectImporter.Undo undo = importer.undoLast(imports);
+
+    assertThat(undo.finished()).isFalse();
+    assertThat(undo.report())
+        .singleElement()
+        .asString()
+        .contains(unclear.toString(), "Check Banktivity by hand", "Nothing was deleted");
+    assertThat(vault.stored).hasSize(1);
+    assertThat(earlier.resolve("created.jsonl")).exists();
+
+    // once checked and moved away, the one before can be undone
+    Files.move(unclear, temp.resolve("checked"));
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.stored).isEmpty();
+  }
+
+  @Test
+  void anImportKilledWhileWritingIsNotSkippedByTheUndo() throws Exception {
+    anEarlierImport();
+    vault.afterWrite =
+        () -> {
+          throw new AssertionError("killed");
+        };
+    assertThatThrownBy(() -> nextRun(importer)).hasMessage("killed");
+
+    assertThat(importer.undoLast(imports).finished()).isFalse();
+    assertThat(vault.stored).hasSize(2);
+  }
+
+  @Test
+  void aCopyInterruptedBeforeAnyWriteDoesNotBlockTheUndo() throws Exception {
+    anEarlierImport();
+    Files.createDirectories(imports.resolve("2026-12-02_100000/Test.bank8/StoreContent"));
+
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+
+    assertThat(vault.stored).isEmpty();
+  }
+
+  @Test
+  void aWriteKnownToHaveCreatedNothingDoesNotBlockTheUndo() throws Exception {
+    Path earlier = anEarlierImport();
+    // as when its folder can't be deleted
+    ImportFolder refused = ImportFolder.create(imports, temp.resolve("Test.bank8"));
+    refused.writing();
+    assertThat(ImportFolder.latestToUndo(imports)).get().hasToString(refused.toString());
+
+    refused.wroteNothing();
+
+    assertThat(ImportFolder.latestToUndo(imports)).get().hasToString(earlier.toString());
+  }
+
+  @Test
+  void aRefusedWriteIsNoUnclearOne() throws Exception {
+    List<Boolean> unclear = new ArrayList<>();
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+    plan(CARD, tx(21, "-2", "B"), "b", "Groceries");
+    vault.refusals.put("a", "[invalid_input] Nothing was imported, because of a");
+    vault.refusals.put("b", "[invalid_input] Nothing was imported, because of b");
+    // the second transaction is the third write
+    vault.duringImport = () -> unclear.add(latestIsUnclear());
+
+    run();
+
+    assertThat(unclear).containsExactly(true, true, true);
+    assertThat(imports).isEmptyDirectory();
+  }
+
+  @Test
+  void anUndoneImportDoesNotHideAnEarlierOne() throws Exception {
+    anEarlierImport();
+    nextRun(importer);
+
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.stored).hasSize(1);
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.stored).isEmpty();
   }
 
   @Test
