@@ -219,8 +219,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         opened.stream().filter(site -> Wanted.of(site, only).transactions()).toList();
 
     if (!withTransactions.isEmpty() && !dryRun) {
-      Optional<String> notReady =
-          directImporter.whyNotReady(!policies(withTransactions, List.of()).isEmpty());
+      Optional<String> notReady = directImporter.whyNotReady(sitesWithPolicies(withTransactions));
       if (notReady.isPresent()) {
         logger.error("Not run, nothing was downloaded: {}", notReady.get());
         return 1;
@@ -530,8 +529,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   }
 
   /**
-   * Adds the purchases and fees of policies that Banktivity doesn't have. They don't depend on any
-   * bank.
+   * Adds the purchases, fees and reinvested dividends of policies that Banktivity doesn't have.
+   * They don't depend on any bank.
    *
    * @return whether Banktivity's could be read for every policy's account
    */
@@ -570,7 +569,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         summary.problem(
             "["
                 + account.getKey()
-                + "] could not be read in Banktivity, so no purchase or fee is created in it: "
+                + "] could not be read in Banktivity, so nothing read on the policy's site is created in it: "
                 + e.getMessage());
         compared = false;
       }
@@ -856,7 +855,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   static List<String> banktivityAccounts(List<Site> sites) {
     return sites.stream()
         // a policy's account gets no bank transaction, nor the other side of a transfer
-        .filter(site -> !paysDividendsElsewhere(site))
+        .filter(site -> !knownSite(site).hasPolicies())
         .flatMap(site -> site.getAccounts().stream())
         .map(Account::getBanktivityAccount)
         .filter(a -> a != null && !a.isBlank())
@@ -864,7 +863,16 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         .toList();
   }
 
-  /** The sites' policies whose dividends are imported, and the disabled ones. */
+  /** Those of these sites with a policy whose transactions are imported. */
+  private static Set<KnownSite> sitesWithPolicies(List<Site> sites) {
+    return sites.stream()
+        .filter(site -> site.getAccounts().stream().anyMatch(Account::importsTransactions))
+        .map(BanktivitySyncApplication::knownSite)
+        .filter(KnownSite::hasPolicies)
+        .collect(Collectors.toSet());
+  }
+
+  /** The sites' policies whose dividends reach a bank account, and the disabled ones. */
   private static List<Account> policies(List<Site> sites, List<Account> disabled) {
     List<Account> policies = new ArrayList<>(disabled);
     sites.stream()
@@ -1010,8 +1018,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     List<String> accounts = banktivityAccounts(readConfig(jsonFilePath).sites());
     if (accounts.isEmpty()) {
       logger.error(
-          "No enabled account in [{}] sets \"banktivityAccount\" (Great Eastern policies don't"
-              + " count): nothing to analyse",
+          "No enabled account in [{}] sets \"banktivityAccount\" (policies of great eastern and"
+              + " royal london don't count): nothing to analyse",
           jsonFilePath);
       exit(1);
     }

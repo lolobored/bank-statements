@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -31,6 +30,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.LongStream;
@@ -83,6 +83,7 @@ import org.lolobored.banktivitysync.service.sites.Only;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.SiteService;
 import org.lolobored.banktivitysync.service.sites.prices.GreatEasternService;
+import org.lolobored.banktivitysync.service.sites.prices.RoyalLondonService;
 import org.lolobored.banktivitysync.service.sites.prices.YahooService;
 import org.lolobored.banktivitysync.utils.AccountUtils;
 import org.mockito.ArgumentCaptor;
@@ -145,6 +146,7 @@ class BanktivitySyncApplicationTest {
   private final Categorizer categorizer = mock(Categorizer.class);
   private final OCBCService ocbcService = mock(OCBCService.class);
   private final GreatEasternService greatEasternService = mock(GreatEasternService.class);
+  private final RoyalLondonService royalLondonService = mock(RoyalLondonService.class);
   private final BitwardenService bitwarden = mock(BitwardenService.class);
   private final WebDriver driver =
       mock(WebDriver.class, withSettings().extraInterfaces(TakesScreenshot.class));
@@ -223,7 +225,8 @@ class BanktivitySyncApplicationTest {
 
     assertThatThrownBy(() -> run(onlyAPolicy, "--rules-report=rules.md")).hasMessage("exit code 1");
 
-    assertThat(output).contains("Great Eastern policies don't count", "nothing to analyse");
+    assertThat(output)
+        .contains("policies of great eastern and royal london don't count", "nothing to analyse");
   }
 
   @Test
@@ -442,6 +445,7 @@ class BanktivitySyncApplicationTest {
     when(writer.canImport()).thenReturn(true);
     when(writer.canImportIncome()).thenReturn(true);
     when(writer.canImportFees()).thenReturn(true);
+    when(writer.canImportReinvested()).thenReturn(true);
     when(writer.importAll(any()))
         .thenAnswer(i -> {
           whenImporting.run();
@@ -497,6 +501,7 @@ class BanktivitySyncApplicationTest {
             "banktivityWriter", writer,
             "configValidationService", mock(ConfigValidationService.class),
             "bitwardenService", bitwarden);
+    ReflectionTestUtils.setField(application, "royalLondonService", royalLondonService);
     collaborators.forEach((name, value) -> ReflectionTestUtils.setField(application, name, value));
 
     List<String> args = new ArrayList<>(List.of(options));
@@ -567,7 +572,7 @@ class BanktivitySyncApplicationTest {
 
   private DirectImporter importer() {
     DirectImporter importer = mock(DirectImporter.class);
-    when(importer.whyNotReady(anyBoolean())).thenReturn(Optional.empty());
+    when(importer.whyNotReady(any())).thenReturn(Optional.empty());
     ReflectionTestUtils.setField(application, "directImporter", importer);
     return importer;
   }
@@ -590,7 +595,7 @@ class BanktivitySyncApplicationTest {
   @Test
   void openBanktivityStopsARunThatWantsTransactions() {
     DirectImporter importer = importer();
-    when(importer.whyNotReady(anyBoolean())).thenReturn(Optional.of("Close Banktivity first"));
+    when(importer.whyNotReady(any())).thenReturn(Optional.of("Close Banktivity first"));
 
     assertThatThrownBy(() -> run(UOB_AND_YAHOO)).hasMessage("exit code 1");
 
@@ -1085,6 +1090,14 @@ class BanktivitySyncApplicationTest {
            "funds": {"GreatLink Sample Income Fund": "glsif"}}]}
       """;
 
+  private static final String ROYAL_LONDON =
+      """
+      "royal london": {"accounts": [
+          {"id": "9876543210", "type": "investment", "banktivityAccount": "pension",
+           "funds": {"Example Workplace Growth": "exgr"},
+           "transactionFunds": {"Example Growth": "exgr"}}]}
+      """;
+
   private final LocalDate credited = LocalDate.now().minusDays(1);
   private final PolicyDividend dividend =
       new PolicyDividend(
@@ -1385,12 +1398,12 @@ class BanktivitySyncApplicationTest {
   @Test
   void onlyARunWithAPolicysAccountNeedsTheSupportForDividends() throws Exception {
     DirectImporter importer = importer();
-    when(importer.whyNotReady(anyBoolean())).thenReturn(Optional.of("not ready"));
+    when(importer.whyNotReady(any())).thenReturn(Optional.of("not ready"));
 
     assertThatThrownBy(() -> run("{" + OCBC + "," + GREAT_EASTERN + "}")).hasMessage("exit code 1");
-    verify(importer).whyNotReady(true);
+    verify(importer).whyNotReady(Set.of(KnownSite.GREAT_EASTERN));
     assertThatThrownBy(() -> run("{" + OCBC + "}")).hasMessage("exit code 1");
-    verify(importer).whyNotReady(false);
+    verify(importer).whyNotReady(Set.of());
 
     verifyNoInteractions(bitwarden, openBrowsers);
   }
@@ -1434,7 +1447,7 @@ class BanktivitySyncApplicationTest {
     verify(banktivity).trades("life insurance", fee.date().minusDays(5));
     assertThat(output)
         .contains("Transactions: 3 created, 0 failed")
-        .doesNotContain("Purchases and fees:");
+        .doesNotContain("Policy transactions:");
   }
 
   @Test
@@ -1501,7 +1514,7 @@ class BanktivitySyncApplicationTest {
     runSites(List.of(GREAT_EASTERN));
 
     assertThat(created()).extracting(NewTransaction::title).containsExactly("Policy fee glsif");
-    assertThat(output).contains("  Purchases and fees: 2 not created, to check by hand");
+    assertThat(output).contains("  Policy transactions: 2 not created, to check by hand");
   }
 
   @Test
@@ -1534,6 +1547,89 @@ class BanktivitySyncApplicationTest {
 
     verify(banktivity, never()).trades(any(), any());
     verify(writer, never()).canImportFees();
+  }
+
+  private PolicyTrade reinvested() {
+    return new PolicyTrade(
+        "pension",
+        Kind.REINVESTED_DIVIDEND,
+        "Regular AMC",
+        "exgr",
+        credited,
+        new BigDecimal("25"),
+        new BigDecimal("1.2"),
+        new BigDecimal("30.00"),
+        5);
+  }
+
+  private void royalLondonGives(List<String> problems, PolicyTrade... trades) throws Exception {
+    when(royalLondonService.download(any(), any(), any(), any()))
+        .thenReturn(
+            new SiteResult(List.of(), List.of(), List.of(), List.of(trades), Map.of(), problems));
+  }
+
+  @Test
+  void reinvestedDividendsNeedNeitherABankNorGreatEastern(CapturedOutput output) throws Exception {
+    royalLondonGives(List.of(), reinvested());
+
+    runSites(List.of(ROYAL_LONDON));
+
+    assertThat(created())
+        .extracting(NewTransaction::title, NewTransaction::categoryId)
+        .containsExactly(tuple("Dividend exgr", 9L));
+    verify(writer, never()).canImportFees();
+    assertThat(output).doesNotContain("Nothing to import", "9876543210");
+  }
+
+  @Test
+  void aReinvestedDividendIsCreatedOnce() throws Exception {
+    royalLondonGives(List.of(), reinvested());
+    when(banktivity.trades(eq("pension"), any()))
+        .thenReturn(
+            List.of(
+                new BanktivityTrade(
+                    credited, "EXGR", new BigDecimal("25"), new BigDecimal("-30"))));
+
+    runSites(List.of(ROYAL_LONDON));
+
+    verify(writer, never()).importAll(any());
+  }
+
+  @Test
+  void aDryRunListsReinvestedDividends() throws Exception {
+    royalLondonGives(List.of(), reinvested());
+
+    assertThat(planOf(ROYAL_LONDON)).contains("| pension | Dividend exgr |");
+    verify(writer, never()).importAll(any());
+  }
+
+  @Test
+  void anUnknownFundDoesNotKeepTheOthersOut(CapturedOutput output) throws Exception {
+    royalLondonGives(List.of("the fund [Example New] has no symbol"), reinvested());
+
+    runSites(List.of(ROYAL_LONDON));
+
+    assertThat(created()).extracting(NewTransaction::title).containsExactly("Dividend exgr");
+    assertThat(output).contains("Problem: ").contains("the fund [Example New] has no symbol");
+  }
+
+  /** Unlike a Great Eastern credit, which waits for its dividend. */
+  @Test
+  void aCreditWithARoyalLondonNumberGoesThroughTheRules() throws Exception {
+    gives(ocbcService, debit("360 Account", transaction("50.25", "ROYAL LONDON 9876543210")));
+    royalLondonGives(List.of());
+
+    runSites(List.of(OCBC, ROYAL_LONDON));
+
+    verify(categorizer).suggest("ROYAL LONDON 9876543210");
+    assertThat(created()).hasSize(1);
+  }
+
+  @Test
+  void aRoyalLondonPolicyIsNoAccountToPairTransfersWith() throws Exception {
+    List<Site> sites = ConfigReader.read("{" + OCBC + "," + ROYAL_LONDON + "}");
+
+    assertThat(BanktivitySyncApplication.banktivityAccounts(sites)).containsExactly("ocbc savings");
   }
 
   private static FundPrice examplePrice() {

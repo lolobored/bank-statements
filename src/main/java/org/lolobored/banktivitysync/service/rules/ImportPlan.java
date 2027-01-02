@@ -102,7 +102,7 @@ public class ImportPlan {
     heldTrades++;
   }
 
-  /** How many purchases, sales and fees of policies were left out. */
+  /** How many transactions read on the sites of policies were left out. */
   public int getHeldTrades() {
     return heldTrades;
   }

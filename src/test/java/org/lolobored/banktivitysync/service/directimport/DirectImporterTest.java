@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.banktivity.StoredTransaction;
+import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
@@ -528,47 +530,47 @@ class DirectImporterTest {
 
   @Test
   void readyOnlyWhenBanktivityIsClosedAndTheVaultIsThere() throws Exception {
-    assertThat(importer.whyNotReady(false)).isEmpty();
+    assertThat(importer.whyNotReady(Set.of())).isEmpty();
 
     vault.open = true;
-    assertThat(importer.whyNotReady(false)).get().asString().contains("Close Banktivity");
+    assertThat(importer.whyNotReady(Set.of())).get().asString().contains("Close Banktivity");
 
     vault.open = false;
     Files.delete(temp.resolve("Test.bank8/StoreContent/core.sql"));
     Files.delete(temp.resolve("Test.bank8/StoreContent"));
     Files.delete(temp.resolve("Test.bank8"));
-    assertThat(importer.whyNotReady(false)).get().asString().contains("Test.bank8");
+    assertThat(importer.whyNotReady(Set.of())).get().asString().contains("Test.bank8");
   }
 
   @Test
   void notReadyWithoutTheImportCommand() {
     vault.canImport = false;
 
-    assertThat(importer.whyNotReady(false)).get().asString().contains("banktivity-cli");
+    assertThat(importer.whyNotReady(Set.of())).get().asString().contains("banktivity-cli");
   }
 
   @Test
   void onlyARunWithDividendsNeedsTheirSupport() {
-    assertThat(importer.whyNotReady(true)).isEmpty();
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN))).isEmpty();
 
     vault.canImportIncome = false;
 
-    assertThat(importer.whyNotReady(true))
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN)))
         .get()
         .asString()
         .contains("banktivity-cli can't import dividends paid into another account");
-    assertThat(importer.whyNotReady(false)).isEmpty();
+    assertThat(importer.whyNotReady(Set.of())).isEmpty();
   }
 
   @Test
   void onlyARunWithPoliciesNeedsTheSupportForFees() {
     vault.canImportFees = false;
 
-    assertThat(importer.whyNotReady(true))
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN)))
         .get()
         .asString()
         .contains("banktivity-cli can't import fees paid by selling units");
-    assertThat(importer.whyNotReady(false)).isEmpty();
+    assertThat(importer.whyNotReady(Set.of())).isEmpty();
   }
 
   @Test
@@ -887,5 +889,20 @@ class DirectImporterTest {
 
     assertThat(importer.undoLast(imports).finished()).isTrue();
     assertThat(vault.stored).isEmpty();
+  }
+
+  @Test
+  void eachSiteNeedsTheSupportForItsOwnPolicies() {
+    vault.canImportReinvested = false;
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN))).isEmpty();
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN, KnownSite.ROYAL_LONDON)))
+        .get()
+        .asString()
+        .contains("banktivity-cli can't import reinvested dividends");
+
+    vault.canImportReinvested = true;
+    vault.canImportIncome = false;
+    vault.canImportFees = false;
+    assertThat(importer.whyNotReady(Set.of(KnownSite.ROYAL_LONDON))).isEmpty();
   }
 }

@@ -18,6 +18,7 @@ import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.banktivity.StoredTransaction;
+import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
@@ -110,10 +111,9 @@ public class DirectImporter {
   /**
    * What would keep an import from writing, to find out before the banks are contacted.
    *
-   * @param policies whether it may create dividends paid into another account and fees paid by
-   *     selling units
+   * @param sitesWithPolicies those with a policy whose transactions may be created
    */
-  public Optional<String> whyNotReady(boolean policies) {
+  public Optional<String> whyNotReady(Set<KnownSite> sitesWithPolicies) {
     if (writer.isOpen()) return Optional.of("Close Banktivity first, then run again");
     try {
       Path vault = writer.vault();
@@ -124,16 +124,22 @@ public class DirectImporter {
         return Optional.of(
             "banktivity-cli can't import transactions: install the version from " + CLI_SOURCE);
       }
-      if (policies && !writer.canImportIncome()) {
+      boolean greatEastern = sitesWithPolicies.contains(KnownSite.GREAT_EASTERN);
+      if (greatEastern && !writer.canImportIncome()) {
         return Optional.of(
             "banktivity-cli can't import dividends paid into another account: install the latest"
                 + " version from "
                 + CLI_SOURCE);
       }
-      if (policies && !writer.canImportFees()) {
+      if (greatEastern && !writer.canImportFees()) {
         return Optional.of(
             "banktivity-cli can't import fees paid by selling units: install the latest version"
                 + " from "
+                + CLI_SOURCE);
+      }
+      if (sitesWithPolicies.contains(KnownSite.ROYAL_LONDON) && !writer.canImportReinvested()) {
+        return Optional.of(
+            "banktivity-cli can't import reinvested dividends: install the latest version from "
                 + CLI_SOURCE);
       }
       return Optional.empty();
