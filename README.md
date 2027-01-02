@@ -402,7 +402,7 @@ Prices are written once every site has been read, after the transactions, as cre
 
 - **Unchanged prices are not written.** A price equal to the security's latest one in Banktivity, on or before its date, is left out, so a day without an entry means the price was the same, or there was no run. If the latest price can't be read, the price is written anyway.
 - **The last run of the day wins.** A different price Banktivity has for the date is replaced, including one typed by hand. Other days aren't touched, except those of prices still pending from an earlier run.
-- **Banktivity must be closed.** With `--only=prices`, or if you open Banktivity during the run, it asks before writing: `Banktivity is open — quit it and press Enter to sync prices, or type s to skip:`.
+- **Banktivity must be closed**, which the script does. Without the script and with `--only=prices`, or if you open Banktivity during the run, it asks before writing: `Banktivity is open — quit it and press Enter to sync prices, or type s to skip:`.
 - **Pending prices.** Prices that couldn't be written (skipped, Banktivity open with no terminal to answer, a `banktivity-cli` error, or Ctrl-C once the sites have been read) are kept in `pending-prices.json` next to `banktivity-sync.json`, and written on the next run that isn't a dry run or `--only=transactions`, even if no site can be read then. The file is deleted once empty; an unreadable one is moved to `pending-prices.json.corrupt`. They don't make the run fail.
 
 The summary gives the number of prices imported, updated, unchanged and left pending. Check that Banktivity's sync carries the prices to your other devices.
@@ -438,9 +438,15 @@ bw login
 
 ## `banktivity-sync` — setup and automation
 
-`banktivity-sync` is a wrapper script that handles everything in one command: it unlocks Bitwarden if needed, picks the right Java, and runs the jar. It is the recommended way to run the application.
+`banktivity-sync` is a wrapper script that handles everything in one command: it unlocks Bitwarden if needed, closes Banktivity, picks the right Java, runs the jar, and opens Banktivity again. It is the recommended way to run the application.
 
-**Close Banktivity before each run.** New transactions are created directly in it: there's no file to import. A run that wants transactions stops at the start if it's open.
+**Banktivity is closed before each run, and opened at the end.** New transactions are created directly in it, which needs it closed: there's no file to import.
+
+- The script asks Banktivity to quit, as Cmd+Q does, and waits up to 3 minutes until it's gone. It never forces it: if Banktivity is still open then, the run ends before anything is done.
+- The first time, macOS asks whether your terminal may control Banktivity. Without it, quit Banktivity yourself. You can change it in System Settings > Privacy & Security > Automation.
+- At the end, Banktivity is opened even if it was closed before, so that it syncs. That includes a run that failed or that you stopped with Ctrl-C.
+- A dry run and a rules report only read, and leave Banktivity as it is.
+- If you run the jar without the script, close Banktivity first: a run that wants transactions stops at the start if it's open.
 
 ### First-time setup
 

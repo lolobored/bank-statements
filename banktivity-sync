@@ -196,5 +196,56 @@ done
 if [ -z "$OWN_JSON" ]; then ARGS+=("--json=$JSON"); fi
 if [ -z "$OWN_OTP" ]; then ARGS+=("--otp-messages"); fi
 
+# Banktivity has to be closed while the jar writes to it, and syncs when it starts.
+BANKTIVITY_ID="com.iggsoftware.banktivity"
+CLOSE_SECONDS=180
+
+banktivity_is_open() {
+  pgrep -x Banktivity >/dev/null 2>&1
+}
+
+# Asks it to quit, as Cmd+Q does, and waits until it is gone. It is never forced: it may be syncing,
+# or waiting for an answer.
+close_banktivity() {
+  local waited=0
+  banktivity_is_open || return 0
+  echo "Closing Banktivity..."
+  if ! osascript -e "ignoring application responses" \
+    -e "tell application id \"$BANKTIVITY_ID\" to quit" -e "end ignoring" >/dev/null; then
+    echo "Banktivity can't be asked to quit. Allow it in System Settings > Privacy & Security >"
+    echo "Automation, or quit Banktivity yourself. Then run again: nothing was done."
+    return 1
+  fi
+  while banktivity_is_open; do
+    if [ "$waited" -ge "$CLOSE_SECONDS" ]; then
+      echo "Banktivity is still open after $CLOSE_SECONDS seconds. See whether it asks something, and"
+      echo "quit it. Then run again: nothing was done."
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo "Banktivity is closed"
+}
+
+open_banktivity() {
+  # A Ctrl-C, or a pipe that it closed, must not keep Banktivity from being opened
+  trap '' INT TERM HUP PIPE
+  open -b "$BANKTIVITY_ID" && echo "Opened Banktivity, which syncs when it starts" ||
+    echo "Banktivity could not be opened"
+}
+
+# A dry run and a rules report only read: Banktivity stays as it is
+WRITES=1
+for arg in "${ARGS[@]}"; do
+  case "$arg" in
+    --import-plan|--import-plan=*|--rules-report|--rules-report=*) WRITES= ;;
+  esac
+done
+if [ -n "$WRITES" ]; then
+  close_banktivity || exit 1
+  trap open_banktivity EXIT
+fi
+
 echo "Running $(basename "$JAR")"
 java -jar "$JAR" "${ARGS[@]}"
