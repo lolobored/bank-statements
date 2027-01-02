@@ -193,8 +193,8 @@ public interface DividendService {
 ### Task 5: Create them
 
 **Files:**
-- Modify: `model/banktivity/NewTransaction.java`, `BanktivityCliServiceImpl.java`, `BanktivityWriter.java`, `DirectImporter.java`, `DividendService.java`, `DividendServiceImpl.java`, `ImportPlan.java`, `BanktivitySyncApplication.java`, `README.md`
-- Test: `BanktivityCliServiceImplTest`, `DirectImporterTest`, `DividendServiceImplTest`, `ImportPlanTest`, `BanktivitySyncApplicationTest`
+- Modify: `model/banktivity/NewTransaction.java`, `BanktivityCliServiceImpl.java`, `BanktivityWriter.java`, `DirectImporter.java`, `DividendService.java`, `DividendServiceImpl.java`, `InvestmentPlanner.java`, `ImportPlan.java`, `BanktivitySyncApplication.java`, `README.md`
+- Test: `BanktivityCliServiceImplTest`, `DirectImporterTest`, `DividendServiceImplTest`, `InvestmentPlannerTest`, `ImportPlanTest`, `BanktivitySyncApplicationTest`
 
 **Interfaces:**
 - Consumes: `DividendService.match` and `DividendMatches`, `SiteRunner.Outcome.dividends()`, the CLI's `security.income`.
@@ -210,6 +210,11 @@ boolean DividendService.plan(
     ImportPlan plan, String cashAccount, Transaction credit, DividendMatches matches);
 /** Notes the dividends that aren't credited yet. */
 void DividendService.noteExpected(ImportPlan plan, DividendMatches matches);
+/** Adds a dividend whose cash stays in the investment account, such as OCBC's. */
+void DividendService.planReceived(
+    ImportPlan plan, String account, Transaction tx, InvestmentEntry.Dividend dividend);
+// InvestmentPlanner becomes a @Service with DividendService injected. add(...) keeps its parameters, is
+// no longer static, and hands InvestmentEntry.Dividend to planReceived.
 void ImportPlan.hold(String banktivityAccount);       // a credit was left out of this account
 Set<String> ImportPlan.getHeldAccounts();
 ```
@@ -219,6 +224,7 @@ Set<String> ImportPlan.getHeldAccounts();
   - `BanktivityCliServiceImplTest.knowsWhetherTheCliCanImportIncome`.
   - `DirectImporterTest`: `whyNotReady(true)` names the missing support when `canImportIncome()` is false, and `whyNotReady(false)` ignores it; a dividend is created, then deleted by `undoLast`.
   - `DividendServiceImplTest.aMatchedCreditIsPlanned`: `Ready` on `ocbc savings`, dated the credit's day, title `Dividend glsif`, category `Investment Income`, lines `(ocbc savings, 50.25, bank text)` and `(life insurance, 0, null, Security("glsif", null, null, null, 50.25))`.
+  - `InvestmentPlannerTest`: its assertions stay as they are; only how the planner is built changes. An OCBC dividend gives the same `Ready` as before: one line with the cash and the symbol, title `Dividend <symbol>`, category `Investment Income`, no income.
   - `ImportPlanTest`: the last columns show `Investment Income, fund in life insurance` for it, and never `transfer to`.
   - `BanktivitySyncApplicationTest`, with OCBC and Great Eastern mocked:
     - A matched credit is created once, and never reaches `categorizer.suggest`.
@@ -229,7 +235,7 @@ Set<String> ImportPlan.getHeldAccounts();
     - Without a policy that has a `banktivityAccount`, such a credit goes through the rules as before.
     - No output contains the policy number.
 - [ ] **Step 2:** Run `./gradlew test`. Expected: the new tests fail.
-- [ ] **Step 3: Implement.** `importTransactions` gets `outcome.dividends()` and calls `match` on the downloaded statements once their currency is set, before the filter. The application only calls the injected `DividendService`: `fill` offers it each transaction before the categorizer. In `plan`, a matched credit becomes a `Ready`, and an unclear one a note, a warning and a `hold`. The held accounts are added to `waiting`. Notes are also logged, as the investment notes are.
+- [ ] **Step 3: Implement.** `importTransactions` gets `outcome.dividends()` and calls `match` on the downloaded statements once their currency is set, before the filter. The application only calls the injected `DividendService`: `fill` offers it each transaction before the categorizer. In `plan`, a matched credit becomes a `Ready`, and an unclear one a note, a warning and a `hold`. The title and the category of a dividend are written in `DividendServiceImpl` only, for both kinds. The held accounts are added to `waiting`. Notes are also logged, as the investment notes are.
 - [ ] **Step 4:** Update the README: *Investment accounts* (how a dividend is matched, what is reported), *Import*, *Code architecture*.
 - [ ] **Step 5:** Run `./gradlew clean build`. Expected: all pass. Commit: `Create Great Eastern dividends when they are credited`.
 
