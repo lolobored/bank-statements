@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -18,6 +20,7 @@ import org.lolobored.banktivitysync.service.investment.InvestmentReading;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.Wanted;
+import org.openqa.selenium.NoSuchSessionException;
 
 /** What one OCBC session gives when parts of it fail. */
 class OCBCServiceImplTest {
@@ -33,20 +36,28 @@ class OCBCServiceImplTest {
     final Statement debit = new Statement();
     Exception cashFailure;
     Exception investmentFailure;
+    boolean closing;
+    boolean closesOnFailure;
     InvestmentReading reading = new InvestmentReading(List.of(PRICE), DOWNLOAD, List.of());
     final List<String> read = new ArrayList<>();
 
     @Override
     public List<Statement> cash() throws Exception {
       read.add("cash");
-      if (cashFailure != null) throw cashFailure;
+      if (cashFailure != null) {
+        closing = closesOnFailure;
+        throw cashFailure;
+      }
       return List.of(debit);
     }
 
     @Override
     public InvestmentReading investment(Account account) throws Exception {
       read.add(account.getId());
-      if (investmentFailure != null) throw investmentFailure;
+      if (investmentFailure != null) {
+        closing = closesOnFailure;
+        throw investmentFailure;
+      }
       return reading;
     }
   }
@@ -71,7 +82,8 @@ class OCBCServiceImplTest {
 
     SiteResult result = collect(EVERYTHING);
 
-    assertThat(result.problems()).containsExactly("no csv");
+    assertThat(result.problems())
+        .containsExactly("debit and credit accounts could not be read: no csv");
     assertThat(result.prices()).containsExactly(PRICE);
     assertThat(result.statements()).hasSize(1);
   }
@@ -115,18 +127,64 @@ class OCBCServiceImplTest {
 
     assertThatThrownBy(() -> collect(EVERYTHING))
         .hasMessageContaining("no csv")
-        .hasMessageContaining("no holdings")
-        .hasCause(session.cashFailure);
+        .hasMessageContaining("no holdings");
   }
 
   @Test
-  void aSingleFailureWithNothingReadIsThrownAsItIs() {
+  void aSingleFailureWithNothingReadSaysWhatFailed() {
     session.cashFailure = new IOException("no csv");
     Site site = site();
     site.setAccounts(List.of(account("savings", Account.DEBIT, "ocbc savings")));
 
-    assertThatThrownBy(() -> OCBCServiceImpl.collect(site, new Wanted(true, false), session))
-        .isSameAs(session.cashFailure);
+    assertThatThrownBy(() -> collect(site, new Wanted(true, false)))
+        .hasMessage("debit and credit accounts could not be read: no csv");
+  }
+
+  @Test
+  void noAccountNumberIsInAProblem() throws Exception {
+    Site site = site();
+    site.getAccounts().get(1).setId("Wealth Portfolio - 1234567890-1");
+    session.investmentFailure =
+        new IOException("Could not find account: wealthportfolio12345678901");
+
+    SiteResult result = collect(site, EVERYTHING);
+
+    assertThat(result.problems())
+        .containsExactly(
+            "investment account [ocbc funds] could not be read: Could not find account: ***");
+  }
+
+  @Test
+  void noAccountNumberIsInTheFailureOfTheSite() {
+    session.cashFailure = new IOException("Could not find account: 111111111111");
+    session.investmentFailure = new IOException("no holdings");
+
+    assertThatThrownBy(() -> collect(EVERYTHING))
+        .hasStackTraceContaining("***")
+        .satisfies(e -> assertThat(stackTrace(e)).doesNotContain("111111111111"));
+  }
+
+  @Test
+  void anInvestmentAccountOnlyForPricesIsNamedByItsFunds() {
+    Site site = site();
+    site.getAccounts().get(1).setBanktivityAccount(null);
+    session.investmentFailure = new IOException();
+
+    assertThatThrownBy(() -> collect(site, new Wanted(false, true)))
+        .hasMessage("an investment account with [Example Fund] could not be read: IOException");
+  }
+
+  @Test
+  void aFailureWhileTheBrowsersCloseIsNotAProblem() {
+    session.closesOnFailure = true;
+    session.cashFailure = new NoSuchSessionException("closed");
+    assertThatThrownBy(() -> collect(EVERYTHING)).isSameAs(session.cashFailure);
+    assertThat(session.read).containsExactly("cash");
+
+    session.closing = false;
+    session.cashFailure = null;
+    session.investmentFailure = new NoSuchSessionException("closed");
+    assertThatThrownBy(() -> collect(EVERYTHING)).isSameAs(session.investmentFailure);
   }
 
   @Test
@@ -153,7 +211,7 @@ class OCBCServiceImplTest {
     Site site = site();
     site.setAccounts(List.of(account("portfolio", Account.INVESTMENT, null)));
 
-    OCBCServiceImpl.collect(site, new Wanted(true, false), session);
+    collect(site, new Wanted(true, false));
 
     assertThat(session.read).containsExactly("cash");
   }
@@ -182,7 +240,18 @@ class OCBCServiceImplTest {
   }
 
   private SiteResult collect(Wanted wanted) throws Exception {
-    return OCBCServiceImpl.collect(site(), wanted, session);
+    return collect(site(), wanted);
+  }
+
+  private SiteResult collect(Site site, Wanted wanted) throws Exception {
+    return OCBCServiceImpl.collect(
+        site, wanted, session, () -> session.closing || Thread.currentThread().isInterrupted());
+  }
+
+  private static String stackTrace(Throwable e) {
+    StringWriter text = new StringWriter();
+    e.printStackTrace(new PrintWriter(text));
+    return text.toString();
   }
 
   private static Site site() {

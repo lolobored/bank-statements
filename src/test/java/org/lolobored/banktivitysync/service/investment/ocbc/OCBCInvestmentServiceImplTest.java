@@ -2,18 +2,28 @@ package org.lolobored.banktivitysync.service.investment.ocbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry;
 import org.lolobored.banktivitysync.service.investment.InvestmentReading;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
+import org.lolobored.banktivitysync.service.scrapers.pages.ocbc.OCBCAccountsOverviewPage;
 import org.lolobored.banktivitysync.service.sites.Wanted;
+import org.mockito.InOrder;
+import org.openqa.selenium.NoSuchSessionException;
 
 /** Texts laid out as OCBC shows them. Every reference, fund and figure is invented. */
 class OCBCInvestmentServiceImplTest {
@@ -32,18 +42,26 @@ class OCBCInvestmentServiceImplTest {
 
   /** The Wealth Portfolio, which notes how far back its transactions were asked for. */
   private static final class Page implements WealthSource {
+    List<List<String>> holdings = HOLDINGS;
     Exception failure;
     LocalDate since;
+    Boolean waitedForPrices;
+    boolean closing;
+    boolean closesOnFailure;
 
     @Override
-    public List<List<String>> readHoldings() {
-      return HOLDINGS;
+    public List<List<String>> readHoldings(boolean prices) {
+      waitedForPrices = prices;
+      return holdings;
     }
 
     @Override
     public List<List<String>> readTransactions(LocalDate since) throws Exception {
       this.since = since;
-      if (failure != null) throw failure;
+      if (failure != null) {
+        closing = closesOnFailure;
+        throw failure;
+      }
       return List.of(row("2-Oct-26", "Dividends", "1-EXAMPLE Inc SGD-H-DIS", "REF1", "1.00 SGD"));
     }
   }
@@ -98,6 +116,153 @@ class OCBCInvestmentServiceImplTest {
     } finally {
       assertThat(Thread.interrupted()).isTrue();
     }
+  }
+
+  @Test
+  void aFailureWhileTheBrowsersCloseIsNotAProblem() {
+    page.failure = new NoSuchSessionException("closed");
+    page.closesOnFailure = true;
+
+    assertThatThrownBy(() -> read(importing(), new Wanted(true, true))).isSameAs(page.failure);
+  }
+
+  @Test
+  void aFailureNamesNoAccountNumber() throws Exception {
+    Account account = importing();
+    account.setId("Wealth Portfolio - 1234567890-1");
+    page.failure = new IOException("No account wealthportfolio12345678901 or 11-1111-111111111");
+
+    InvestmentReading reading = read(account, new Wanted(true, true));
+
+    assertThat(reading.problems())
+        .containsExactly(
+            "transactions of investment account [ocbc funds] could not be read: No account *** or"
+                + " ***");
+  }
+
+  @Test
+  void aFailureWithoutATextIsNamedByItsKind() throws Exception {
+    page.failure = new IOException();
+
+    InvestmentReading reading = read(importing(), new Wanted(true, true));
+
+    assertThat(reading.problems()).singleElement().asString().endsWith(": IOException");
+  }
+
+  @Test
+  void aPriceInAnotherCurrencyIsAProblem() throws Exception {
+    page.holdings = holdings(List.of("EXAMPLE Inc SGD-H-DIS", "Last price (USD)", "7.5"));
+
+    InvestmentReading reading = read(account(), new Wanted(false, true));
+
+    assertThat(reading.prices()).isEmpty();
+    assertThat(reading.problems())
+        .singleElement()
+        .asString()
+        .contains("[Example Inc SGD-H-DIS]", "USD");
+  }
+
+  @Test
+  void thePriceIsTheOneInTheAccountsCurrency() throws Exception {
+    Account account = account();
+    account.setCurrency("usd");
+    page.holdings =
+        holdings(
+            List.of("EXAMPLE Inc SGD-H-DIS", "Last price (SGD)", "10.1234"),
+            List.of("EXAMPLE Inc SGD-H-DIS", "last  Price(USD)", "7.5"));
+
+    InvestmentReading reading = read(account, new Wanted(false, true));
+
+    assertThat(reading.prices())
+        .extracting(FundPrice::price)
+        .containsExactly(new BigDecimal("7.5"));
+    assertThat(reading.problems()).isEmpty();
+  }
+
+  @Test
+  void otherLabelsStartingTheSameAreNotPrices() throws Exception {
+    page.holdings =
+        holdings(
+            List.of("EXAMPLE Inc SGD-H-DIS", "Last price (SGD)", "-"),
+            List.of("EXAMPLE Inc SGD-H-DIS", "Last price change (%)", "0.25"),
+            List.of("EXAMPLE Inc SGD-H-DIS", "Last price date", "20"));
+
+    InvestmentReading reading = read(account(), new Wanted(false, true));
+
+    assertThat(reading.prices()).isEmpty();
+    assertThat(reading.problems()).singleElement().asString().contains("has no price");
+  }
+
+  @Test
+  void anUnreadablePriceBesideAReadableOneGivesNone() throws Exception {
+    page.holdings =
+        holdings(
+            List.of("EXAMPLE Inc SGD-H-DIS", "Last price (SGD)", "10.1234"),
+            List.of("EXAMPLE Inc SGD-H-DIS", "Last price (SGD)", "-"));
+
+    InvestmentReading reading = read(account(), new Wanted(false, true));
+
+    assertThat(reading.prices()).isEmpty();
+    assertThat(reading.problems())
+        .singleElement()
+        .asString()
+        .contains("[Example Inc SGD-H-DIS]", "can't be read");
+  }
+
+  @Test
+  void aHoldingsTabWithoutAnyHoldingWasNotRead() {
+    page.holdings = List.of();
+
+    assertThatThrownBy(() -> read(account(), new Wanted(false, true)))
+        .isInstanceOf(IOException.class)
+        .hasMessageContaining("no holding");
+  }
+
+  @Test
+  void pricesAreWaitedForOnlyWhenWanted() throws Exception {
+    read(importing(), new Wanted(true, false));
+    assertThat(page.waitedForPrices).isFalse();
+
+    read(importing(), new Wanted(true, true));
+    assertThat(page.waitedForPrices).isTrue();
+  }
+
+  @Test
+  void rightAfterTheLoginTheAccountIsOpenedFromTheDashboard() throws Exception {
+    OCBCAccountsOverviewPage overview = mock(OCBCAccountsOverviewPage.class);
+    AtomicBoolean onDashboard = new AtomicBoolean(true);
+
+    OCBCInvestmentServiceImpl.open(overview, "portfolio", onDashboard);
+
+    InOrder order = inOrder(overview);
+    order.verify(overview).waitForInvestmentAccounts();
+    order.verify(overview).openInvestmentAccount("portfolio");
+    verify(overview, never()).navigateToOverview();
+    assertThat(onDashboard).isFalse();
+  }
+
+  @Test
+  void fromAnotherPageTheOverviewIsOpenedFirst() throws Exception {
+    OCBCAccountsOverviewPage overview = mock(OCBCAccountsOverviewPage.class);
+
+    OCBCInvestmentServiceImpl.open(overview, "portfolio", new AtomicBoolean(false));
+
+    InOrder order = inOrder(overview);
+    order.verify(overview).scrollToTop();
+    order.verify(overview).navigateToOverview();
+    order.verify(overview).openInvestmentAccount("portfolio");
+  }
+
+  @Test
+  void anAccountThatCannotBeOpenedLeavesTheBrowserOnTheDashboard() throws Exception {
+    OCBCAccountsOverviewPage overview = mock(OCBCAccountsOverviewPage.class);
+    doThrow(new IOException("not there")).when(overview).openInvestmentAccount("portfolio");
+    AtomicBoolean onDashboard = new AtomicBoolean(true);
+
+    assertThatThrownBy(() -> OCBCInvestmentServiceImpl.open(overview, "portfolio", onDashboard))
+        .isInstanceOf(IOException.class);
+
+    assertThat(onDashboard).isTrue();
   }
 
   @Test
@@ -232,8 +397,15 @@ class OCBCInvestmentServiceImplTest {
         HOLDINGS, List.of(rows), account(), LocalDate.of(2026, 9, 1), "SGD");
   }
 
+  /** The account's cash and these figures. */
+  @SafeVarargs
+  private static List<List<String>> holdings(List<String>... figures) {
+    return Stream.concat(HOLDINGS.stream().limit(2), Stream.of(figures)).toList();
+  }
+
   private InvestmentReading read(Account account, Wanted wanted) throws Exception {
-    return OCBCInvestmentServiceImpl.read(page, account, wanted, TODAY);
+    return OCBCInvestmentServiceImpl.read(
+        page, account, wanted, TODAY, () -> page.closing || Thread.currentThread().isInterrupted());
   }
 
   private static Account importing() {

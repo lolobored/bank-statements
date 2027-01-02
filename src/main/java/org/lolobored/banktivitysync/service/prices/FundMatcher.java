@@ -88,7 +88,8 @@ public final class FundMatcher {
     }
   }
 
-  private static String normalized(String name) {
+  /** What a name is compared as. */
+  public static String normalized(String name) {
     return SPACES.matcher(name).replaceAll(" ").strip().toLowerCase(Locale.ROOT);
   }
 

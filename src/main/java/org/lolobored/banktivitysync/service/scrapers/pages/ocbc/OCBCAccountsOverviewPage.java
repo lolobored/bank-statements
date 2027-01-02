@@ -24,6 +24,7 @@ public class OCBCAccountsOverviewPage {
   // Investment accounts are in a later block of the same kind
   private static final By INVESTMENT_ACCOUNTS_BLOCK =
       By.xpath("//div[contains(@class,'mfe-cfo-portfolio--MuiPaper-root')][.//*[@id='IA']]");
+  private static final By SPINNERS = By.cssSelector("[role='progressbar']");
   // Credit accounts are rendered inside the classic OCBC container
   private static final By CREDIT_ACCOUNTS_BLOCK = By.className("wyoMainContainer");
   // Each account row is a hoverable element
@@ -55,15 +56,26 @@ public class OCBCAccountsOverviewPage {
   }
 
   public void openDebitAccount(String accountName) throws Exception {
-    openAccount(DEBIT_ACCOUNTS_BLOCK, accountName);
+    openAccount(DEBIT_ACCOUNTS_BLOCK, accountName, accountName);
   }
 
   public void openInvestmentAccount(String accountName) throws Exception {
-    openAccount(INVESTMENT_ACCOUNTS_BLOCK, accountName);
+    // its name holds the account's number, which no log should get
+    openAccount(INVESTMENT_ACCOUNTS_BLOCK, accountName, "the investment account");
+  }
+
+  /** Waits for the dashboard to have loaded, which it hasn't always right after the login. */
+  public void waitForInvestmentAccounts() {
+    wait.until(ExpectedConditions.visibilityOfElementLocated(INVESTMENT_ACCOUNTS_BLOCK));
+    try {
+      wait.until(ExpectedConditions.invisibilityOfElementLocated(SPINNERS));
+    } catch (TimeoutException e) {
+      logger.warn("OCBC's dashboard is still loading, going on");
+    }
   }
 
   public void openCreditAccount(String accountName) throws Exception {
-    openAccount(CREDIT_ACCOUNTS_BLOCK, accountName);
+    openAccount(CREDIT_ACCOUNTS_BLOCK, accountName, accountName);
   }
 
   public void navigateToOverview() throws InterruptedException {
@@ -128,7 +140,8 @@ public class OCBCAccountsOverviewPage {
     ((JavascriptExecutor) driver).executeScript("arguments[0].scrollIntoView(true);", top);
   }
 
-  private void openAccount(By accountsBlockLocator, String accountName) throws Exception {
+  private void openAccount(By accountsBlockLocator, String accountName, String shownName)
+      throws Exception {
     long t0 = System.currentTimeMillis();
     wait.until(ExpectedConditions.visibilityOfElementLocated(accountsBlockLocator));
     logger.debug(
@@ -183,9 +196,9 @@ public class OCBCAccountsOverviewPage {
         }
 
         throw new IOException(
-            "Could not find '" + DETAILS_TRANSACTIONS_LABEL + "' link for account: " + accountName);
+            "Could not find '" + DETAILS_TRANSACTIONS_LABEL + "' link for account: " + shownName);
       }
     }
-    throw new IOException("Could not find account: " + accountName);
+    throw new IOException("Could not find account: " + shownName);
   }
 }

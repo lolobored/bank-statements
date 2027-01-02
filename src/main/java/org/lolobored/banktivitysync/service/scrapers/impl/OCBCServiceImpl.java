@@ -6,6 +6,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.apache.commons.io.FileUtils;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.config.Account;
@@ -25,6 +28,7 @@ import org.lolobored.banktivitysync.service.scrapers.pages.ocbc.OCBCLoginPage;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.Wanted;
 import org.lolobored.banktivitysync.utils.AccountUtils;
+import org.lolobored.banktivitysync.utils.Failures;
 import org.lolobored.banktivitysync.utils.FileUtility;
 import org.lolobored.banktivitysync.utils.Screenshots;
 import org.openqa.selenium.WebDriver;
@@ -64,6 +68,11 @@ public class OCBCServiceImpl implements OCBCService {
     OCBCLoginPage loginPage = new OCBCLoginPage(webDriver, wait);
     loginPage.login(site.getUrl(), site.getUsername(), site.getPassword());
 
+    // Ctrl-C closes the browsers without interrupting this thread
+    BooleanSupplier stopped =
+        () -> openBrowsers.isClosing() || Thread.currentThread().isInterrupted();
+    AtomicBoolean onDashboard = new AtomicBoolean(true);
+
     return collect(
         site,
         wanted,
@@ -71,10 +80,10 @@ public class OCBCServiceImpl implements OCBCService {
           @Override
           public List<Statement> cash() throws Exception {
             try {
-              return cashStatements(webDriver, wait, site, downloadDir.toFile());
+              return cashStatements(webDriver, wait, site, downloadDir.toFile(), onDashboard);
             } catch (Exception e) {
               // the investment accounts are read next, so the failing page has to be kept now
-              if (!openBrowsers.isClosing() && !Thread.currentThread().isInterrupted()) {
+              if (!stopped.getAsBoolean()) {
                 Screenshots.save(webDriver, site.getName(), Screenshots.directory(arguments));
               }
               throw e;
@@ -83,17 +92,23 @@ public class OCBCServiceImpl implements OCBCService {
 
           @Override
           public InvestmentReading investment(Account account) throws Exception {
-            return ocbcInvestmentService.read(webDriver, wait, account, wanted);
+            return ocbcInvestmentService.read(
+                webDriver, wait, account, wanted, stopped, onDashboard);
           }
-        });
+        },
+        stopped);
   }
 
   /**
    * Reads what is wanted, going on after a part that fails.
    *
-   * @throws Exception when interrupted, or when a part failed and nothing at all was read
+   * @param stopped whether the run is being stopped: a failure is then no problem of the part
+   * @throws Exception when stopped, or when a part failed and nothing at all was read
    */
-  static SiteResult collect(Site site, Wanted wanted, Parts parts) throws Exception {
+  static SiteResult collect(Site site, Wanted wanted, Parts parts, BooleanSupplier stopped)
+      throws Exception {
+    List<String> ids =
+        site.getAccounts().stream().map(Account::getId).filter(Objects::nonNull).toList();
     List<Statement> statements = new ArrayList<>();
     List<FundPrice> prices = new ArrayList<>();
     List<String> problems = new ArrayList<>();
@@ -107,11 +122,10 @@ public class OCBCServiceImpl implements OCBCService {
       } catch (InterruptedException e) {
         throw e;
       } catch (Exception e) {
-        // Selenium reports an interrupted wait as a failure of its own
-        if (Thread.currentThread().isInterrupted()) throw e;
-        logger.error("The debit and credit accounts could not be read", e);
-        problems.add(message(e));
-        failure = e;
+        if (stopped.getAsBoolean()) throw e;
+        failure = Failures.copy(e, ids);
+        logger.error("The debit and credit accounts could not be read", failure);
+        problems.add("debit and credit accounts could not be read: " + Failures.text(e, ids));
       }
     }
 
@@ -132,33 +146,24 @@ public class OCBCServiceImpl implements OCBCService {
       } catch (InterruptedException e) {
         throw e;
       } catch (Exception e) {
-        if (Thread.currentThread().isInterrupted()) throw e;
+        if (stopped.getAsBoolean()) throw e;
+        Exception copy = Failures.copy(e, ids);
         logger.error(
-            "Investment account [{}] could not be read, nothing is imported for it",
-            account.getId(),
-            e);
-        String name =
-            account.importsTransactions()
-                ? "investment account [" + account.getBanktivityAccount() + "]"
-                : "an investment account";
-        problems.add(name + " could not be read: " + message(e));
-        if (failure == null) failure = e;
+            "Could not read {}, nothing is imported for it", account.describeInvestment(), copy);
+        problems.add(account.describeInvestment() + " could not be read: " + Failures.text(e, ids));
+        if (failure == null) failure = copy;
       }
     }
 
     if (!somethingRead && !problems.isEmpty()) {
-      if (failure != null && problems.size() == 1) throw failure;
       throw new IOException(String.join("; ", problems), failure);
     }
     return new SiteResult(statements, prices, problems);
   }
 
-  private static String message(Exception e) {
-    return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-  }
-
   private List<Statement> cashStatements(
-      WebDriver webDriver, WebDriverWait wait, Site site, File downloads) throws Exception {
+      WebDriver webDriver, WebDriverWait wait, Site site, File downloads, AtomicBoolean onDashboard)
+      throws Exception {
     List<Statement> statements = new ArrayList<>();
     OCBCAccountsOverviewPage overviewPage = new OCBCAccountsOverviewPage(webDriver, wait);
     OCBCDebitTransactionsPage debitPage = new OCBCDebitTransactionsPage(webDriver, wait);
@@ -170,6 +175,7 @@ public class OCBCServiceImpl implements OCBCService {
         downloads.mkdirs();
 
         overviewPage.openDebitAccount(AccountUtils.getCleanedAccount(account.getId()));
+        onDashboard.set(false);
         debitPage.downloadCsv();
         String csv = FileUtility.readDownloadedFile(downloads, site.getWaitTime());
         statements.add(
@@ -186,6 +192,7 @@ public class OCBCServiceImpl implements OCBCService {
         overviewPage.scrollToTop();
         overviewPage.navigateToOverview();
         overviewPage.openCreditAccount(AccountUtils.getCleanedAccount(account.getId()));
+        onDashboard.set(false);
         creditPage.downloadCsv();
         String csv = FileUtility.readDownloadedFile(downloads, site.getWaitTime());
         statements.add(

@@ -33,6 +33,7 @@ public class OCBCWealthPage implements WealthSource {
       By.xpath("//button[contains(@class,'TabsBar__btn') and normalize-space()='Transactions']");
   private static final By HOLDINGS_TAB =
       By.xpath("//button[contains(@class,'TabsBar__btn') and normalize-space()='Holdings']");
+  private static final By LAST_PRICE = By.xpath("//p[contains(text(),'Last price (')]");
   private static final By UNAVAILABLE =
       By.xpath(
           "//table[contains(@class,'TransactionTable')]"
@@ -100,8 +101,16 @@ public class OCBCWealthPage implements WealthSource {
 
   /** Returns name, label and figure triples from the Holdings tab, which opens first. */
   @Override
-  public List<List<String>> readHoldings() {
+  public List<List<String>> readHoldings(boolean prices) {
     wait.until(ExpectedConditions.visibilityOfElementLocated(HOLDINGS));
+    if (prices) {
+      try {
+        wait.until(ExpectedConditions.presenceOfElementLocated(LAST_PRICE));
+      } catch (TimeoutException e) {
+        // the transactions can still be read
+        logger.warn("OCBC wealth: no holding shows a last price");
+      }
+    }
     return run(READ_HOLDINGS);
   }
 

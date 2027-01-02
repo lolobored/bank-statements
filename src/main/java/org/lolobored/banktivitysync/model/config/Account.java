@@ -38,6 +38,13 @@ public class Account {
     this.funds = funds == null ? new LinkedHashMap<>() : funds;
   }
 
+  /** How the logs and problems name an investment account: its id may be its number. */
+  public String describeInvestment() {
+    return banktivityAccount != null
+        ? "investment account [" + banktivityAccount + "]"
+        : "an investment account with [" + String.join("], [", funds.keySet()) + "]";
+  }
+
   /** Without a Banktivity account, only the prices of its funds are wanted. */
   public boolean importsTransactions() {
     return banktivityAccount != null;

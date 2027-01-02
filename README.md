@@ -121,7 +121,7 @@ An account can have both.
 
 Importing transactions: OCBC only, for its Wealth Portfolio. The account's `id` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. OCBC shows about 180 days of transactions.
 
-One OCBC login gives everything: the debit and credit accounts, then each Wealth Portfolio, whose fund prices are the *Last price* of its Holdings tab and are read before its transactions. A part that fails doesn't stop the others: what was read is kept, and the failure is listed at the end of the scraping. OCBC fails as a whole only when nothing could be read. Without a `banktivityAccount`, only the prices are read.
+One OCBC login gives everything: the debit and credit accounts, then each Wealth Portfolio, whose fund prices are read from its Holdings tab before its transactions. A part that fails doesn't stop the others: what was read is kept, and the failure is listed at the end of the scraping. OCBC fails as a whole only when nothing could be read. Without a `banktivityAccount`, only the prices are read.
 
 ```json
 {
@@ -155,7 +155,7 @@ After each run, the cash and the units of each fund are compared with OCBC's Hol
 Prices go into the price history of a Banktivity security, dated the day of the run.
 
 - **`yahoo`** needs no login. `funds` gives Banktivity's symbol by ticker. Each ticker's public page is read, always in headless Chrome.
-- **`ocbc`**: the funds of an `investment` account, priced as its Holdings tab shows them. A fund you have sold is reported as not on the page: remove it from `funds`.
+- **`ocbc`**: the funds of an `investment` account, at the *Last price (SGD)* of its Holdings tab, or in the account's `currency` when it has one. A fund whose last price is shown in another currency only is reported. A fund you have sold is reported as not on the page: remove it from `funds`.
 - **`great eastern`** and **`royal london`**: each account is a policy, with `"type": "investment"`, the policy number as `id`, and `funds`. Royal London shows prices in pence: they are written in pounds.
 
 A price is written in the currency of the Banktivity security: choose the symbol of a security in the currency the site shows.
