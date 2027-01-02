@@ -1,0 +1,549 @@
+package org.lolobored.banktivitysync.service.banktivity.impl;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.lolobored.banktivitysync.model.BanktivityEntry;
+import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
+import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
+
+class BanktivityCliServiceImplTest {
+
+  private static final String TRANSACTIONS =
+      """
+      [{"date":"2026-12-28","id":1,"title":"transfer","lineItems":[
+         {"accountAmount":-500,"accountName":"ocbc-savings","id":88617},
+         {"accountAmount":500,"accountName":"uob-checking","id":88618}]},
+       {"date":"2026-12-26","id":2,"title":"7 eleven","lineItems":[
+         {"accountAmount":-18.56,"accountName":"ocbc-savings","id":88700},
+         {"accountAmount":18.56,"accountName":"Groceries","id":88701}]}]
+      """;
+
+  private static final String DETAILS =
+      """
+      [{"line":88617,"details":"OTHR-Other 4223 to Me-"},{"line":88700,"details":"7-ELEVEN SGP"}]
+      """;
+
+  private final List<List<String>> calls = new ArrayList<>();
+
+  @TempDir private Path library;
+
+  /** Never looks at the environment or the real vault of whoever runs the tests. */
+  private BanktivityCliServiceImpl configured(BanktivityCliServiceImpl.CommandRunner runner) {
+    BanktivityCliServiceImpl service = new BanktivityCliServiceImpl(runner, null, library);
+    service.configure("cli", "/tmp/Test.bank8");
+    return service;
+  }
+
+  private BanktivityCliServiceImpl withoutVaultOption(String environmentVault) {
+    BanktivityCliServiceImpl service =
+        new BanktivityCliServiceImpl(
+            command -> {
+              calls.add(command);
+              return command.contains("get") ? "{\"id\":7,\"date\":\"2026-12-20\"}" : "[]";
+            },
+            environmentVault,
+            library);
+    service.configure("cli", null);
+    return service;
+  }
+
+  @Test
+  void readsNameTheOnlyVaultWhenNoneIsSet() throws IOException {
+    // the CLI doesn't look for the vault itself
+    Path vault = Files.createDirectories(library.resolve("SOME-ID/1.bank8"));
+    BanktivityCliServiceImpl service = withoutVaultOption(null);
+
+    service.accountNames();
+    service.find(7);
+
+    assertThat(calls).hasSize(2);
+    assertThat(calls).allSatisfy(c -> assertThat(c).containsSequence("--vault", vault.toString()));
+  }
+
+  @Test
+  void theEnvironmentsVaultComesBeforeTheLibrary() throws IOException {
+    Files.createDirectories(library.resolve("SOME-ID/1.bank8"));
+
+    withoutVaultOption("/vaults/Env.bank8").accountNames();
+
+    assertThat(calls.get(0)).containsSequence("--vault", "/vaults/Env.bank8");
+  }
+
+  @Test
+  void severalVaultsAreNotGuessedBetween() throws IOException {
+    Files.createDirectories(library.resolve("SOME-ID/1.bank8"));
+    Files.createDirectories(library.resolve("OTHER-ID/1.bank8"));
+    BanktivityCliServiceImpl service = withoutVaultOption(null);
+
+    assertThatThrownBy(service::accountNames)
+        .isInstanceOf(BanktivityException.class)
+        .hasMessageContaining("--banktivity-vault");
+    assertThat(calls).isEmpty();
+  }
+
+  private BanktivityCliServiceImpl service(String details) {
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          return command.contains("transactions") ? TRANSACTIONS : details;
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+    return service;
+  }
+
+  @Test
+  void keepsOnlyLinesOfTheRequestedAccount() {
+    List<BanktivityEntry> entries =
+        service(DETAILS)
+            .findEntries(
+                "ocbc-savings",
+                LocalDate.of(2026, 12, 20),
+                LocalDate.of(2026, 12, 31),
+                Set.of(new BigDecimal("-500.00")));
+
+    assertThat(entries)
+        .containsExactly(
+            new BanktivityEntry(
+                LocalDate.of(2026, 12, 28),
+                new BigDecimal("-500.00"),
+                "transfer",
+                "OTHR-Other 4223 to Me-"),
+            new BanktivityEntry(
+                LocalDate.of(2026, 12, 26), new BigDecimal("-18.56"), "7 eleven", null));
+  }
+
+  @Test
+  void readsNoDescriptionWhenNoAmountIsOfInterest() {
+    service(DETAILS)
+        .findEntries(
+            "ocbc-savings",
+            LocalDate.of(2026, 12, 20),
+            LocalDate.of(2026, 12, 31),
+            Set.of(new BigDecimal("-7")));
+
+    assertThat(calls).hasSize(1);
+  }
+
+  @Test
+  void passesAccountDatesAndVault() {
+    BanktivityCliServiceImpl service = service("[]");
+    service.configure("/opt/banktivity-cli", "/vaults/My.bank8");
+
+    service.findEntries(
+        "ocbc-savings", LocalDate.of(2026, 12, 20), LocalDate.of(2026, 12, 31), Set.of());
+
+    assertThat(calls.get(0))
+        .containsExactly(
+            "/opt/banktivity-cli",
+            "transactions",
+            "list",
+            "--account-name",
+            "ocbc-savings",
+            "--start-date",
+            "2026-12-20",
+            "--end-date",
+            "2026-12-31",
+            "--vault",
+            "/vaults/My.bank8",
+            "--format",
+            "compact");
+  }
+
+  @Test
+  void manualEntryWithoutSourceHasNoRawDetails() {
+    List<BanktivityEntry> entries =
+        service("[]")
+            .findEntries(
+                "ocbc-savings",
+                LocalDate.of(2026, 12, 20),
+                LocalDate.of(2026, 12, 31),
+                Set.of(new BigDecimal("-500.00")));
+
+    assertThat(entries.get(0).rawDetails()).isNull();
+    assertThat(entries.get(0).matchLabel()).isEqualTo("transfer");
+  }
+
+  @Test
+  void listsAccountNames() {
+    BanktivityCliServiceImpl service =
+        configured(command ->
+            "[{\"id\":93,\"name\":\"ocbc-savings\"},{\"id\":56,\"name\":\"ocbc-card\"}]");
+
+    assertThat(service.accountNames()).containsExactly("ocbc-card", "ocbc-savings");
+  }
+
+  @Test
+  void lineMemoIsUsedAsBankDescriptionWithoutCallingSource() {
+    String created =
+        """
+        [{"date":"2026-12-30","id":3,"title":"7 eleven",
+          "lineItems":[{"accountAmount":-19.4,"accountName":"ocbc-card","id":89092,
+                        "memo":"-1234 7-ELEVEN-HARBOURF SGP"},
+                       {"accountAmount":19.4,"accountName":"Groceries","id":89093}]}]
+        """;
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          return created;
+        });
+
+    List<BanktivityEntry> entries =
+        service.findEntries(
+            "ocbc-card",
+            LocalDate.of(2026, 12, 25),
+            LocalDate.of(2026, 12, 31),
+            Set.of(new BigDecimal("-19.40")));
+
+    assertThat(entries.get(0).rawDetails()).isEqualTo("-1234 7-ELEVEN-HARBOURF SGP");
+    assertThat(calls).hasSize(1);
+  }
+
+  @Test
+  void transactionNoteIsNeverTakenForTheBankDescription() {
+    String imported =
+        """
+        [{"date":"2026-09-12","id":4,"title":"amazon","note":"vinyls",
+          "lineItems":[{"accountAmount":-32.76,"accountName":"ocbc-card","id":88000},
+                       {"accountAmount":32.76,"accountName":"Music","id":88001}]}]
+        """;
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          return command.contains("transactions")
+              ? imported
+              : "[{\"line\":88000,\"details\":\"AMAZON MKTPLC SG SINGAPORE SGP\"}]";
+        });
+
+    service.configure("cli", "/tmp/Test.bank8");
+    assertThat(
+            service
+                .findEntries(
+                    "ocbc-card",
+                    LocalDate.of(2026, 9, 1),
+                    LocalDate.of(2026, 9, 30),
+                    Set.of(new BigDecimal("-32.76")))
+                .get(0)
+                .rawDetails())
+        .isEqualTo("AMAZON MKTPLC SG SINGAPORE SGP");
+    assertThat(service.lines("ocbc-card", LocalDate.of(2026, 9, 1)).get(0).rawDetails())
+        .isEqualTo("AMAZON MKTPLC SG SINGAPORE SGP");
+  }
+
+  @Test
+  void cliFailureBecomesBanktivityException() {
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          throw new IOException("exit code 66: Account not found: nope");
+        });
+
+    assertThatThrownBy(
+            () -> service.findEntries("nope", LocalDate.now(), LocalDate.now(), Set.of()))
+        .isInstanceOf(BanktivityException.class)
+        .hasMessageContaining("Account not found");
+  }
+
+  @Test
+  void readsScheduledTransactionsWithAmountsRoundedToCents() {
+    BanktivityCliServiceImpl service =
+        configured(command ->
+            """
+            [{"accountId":"A-UUID","amount":-12.339999999999998,"id":70,
+              "recurringTransactionId":11,"startDate":"2020-01-01","templateId":160,
+              "templateTitle":"software"}]
+            """);
+
+    assertThat(service.scheduledTransactions())
+        .containsExactly(
+            new org.lolobored.banktivitysync.model.banktivity.ScheduledTransaction(
+                70, 11, new BigDecimal("-12.34"), 160, "software"));
+  }
+
+  private BanktivityCliServiceImpl recording(String output) {
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          return output;
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+    return service;
+  }
+
+  private static NewTransaction shop() {
+    return new NewTransaction(
+        LocalDate.of(2026, 12, 20),
+        "-shop",
+        38L,
+        List.of(new NewTransaction.Line("card", new BigDecimal("-12.30"), "A \"B\"\nC")));
+  }
+
+  /** Runs an import, and returns what was in the file given to the CLI. */
+  private JsonNode imported(List<NewTransaction> transactions, String answer, List<Long> ids)
+      throws IOException {
+    List<String> content = new ArrayList<>();
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          content.add(Files.readString(fileOf(command)));
+          return answer;
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+    ids.addAll(service.importAll(transactions));
+    return new ObjectMapper().readTree(content.get(0));
+  }
+
+  private static Path fileOf(List<String> command) {
+    return Path.of(command.get(3).substring("--file=".length()));
+  }
+
+  @Test
+  void importsInvestments() throws IOException {
+    LocalDate day = LocalDate.of(2027, 1, 15);
+    var sale =
+        new NewTransaction.Security(
+            "EXMPL", new BigDecimal("100"), new BigDecimal("10.5"), new BigDecimal("5"));
+    var income = new NewTransaction.Security("EXMPL", null, null, null);
+    JsonNode file =
+        imported(
+            List.of(
+                new NewTransaction(
+                    day,
+                    "Sell EXMPL",
+                    null,
+                    List.of(
+                        new NewTransaction.Line(
+                            "funds", new BigDecimal("1045"), "REF2 SELL", sale))),
+                new NewTransaction(
+                    day,
+                    "Dividend EXMPL",
+                    null,
+                    List.of(
+                        new NewTransaction.Line(
+                            "funds", new BigDecimal("7"), "REF1 Dividends", income))),
+                new NewTransaction(
+                    day,
+                    "Loan Drawdown",
+                    null,
+                    List.of(
+                        new NewTransaction.Line(
+                            "funds", new BigDecimal("400"), "REF5 Loan Drawdown"),
+                        new NewTransaction.Line("loan", new BigDecimal("-400"), null)))),
+            "[{\"id\":7},{\"id\":8},{\"id\":9}]",
+            new ArrayList<>());
+
+    assertThat(file)
+        .isEqualTo(
+            new ObjectMapper()
+                .readTree(
+                    """
+                    [{"date":"2027-01-15","title":"Sell EXMPL","transaction_type":"sell",
+                      "line_items":[{"account_name":"funds","amount":1045,"cleared":true,
+                        "details":"REF2 SELL","match":"new",
+                        "security":{"symbol":"EXMPL","shares":100,"price_per_share":10.5,"fee":5}}]},
+                     {"date":"2027-01-15","title":"Dividend EXMPL","transaction_type":"dividend",
+                      "line_items":[{"account_name":"funds","amount":7,"cleared":true,
+                        "details":"REF1 Dividends","match":"new","security":{"symbol":"EXMPL"}}]},
+                     {"date":"2027-01-15","title":"Loan Drawdown","transaction_type":"transfer",
+                      "line_items":[{"account_name":"funds","amount":400,"cleared":true,
+                        "details":"REF5 Loan Drawdown","match":"new"},
+                       {"account_name":"loan","amount":-400,"cleared":false}]}]
+                    """));
+  }
+
+  @Test
+  void aTradeListedWithoutItsCashGetsItFromTheTrades() {
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          if (command.get(0).endsWith("sqlite3")) return "[]";
+          if (command.contains("trades")) {
+            return "[{\"id\":3,\"accountName\":\"funds\",\"amount\":1045.0}]";
+          }
+          String transaction =
+              """
+              {"date":"2027-01-15","id":3,"title":"Sell",
+               "lineItems":[{"accountAmount":0,"accountName":"funds","id":5},
+                            {"accountAmount":0,"accountName":"","id":6}]}
+              """;
+          return command.contains("get") ? transaction : "[" + transaction + "]";
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+    LocalDate day = LocalDate.of(2027, 1, 15);
+
+    assertThat(service.findEntries("funds", day, day, Set.of()))
+        .singleElement()
+        .satisfies(e -> assertThat(e.amount()).isEqualByComparingTo("1045"));
+    assertThat(service.lines("funds", day).get(0).amount()).isEqualByComparingTo("1045");
+    assertThat(service.find(3).orElseThrow().lines().get(0).amount()).isEqualByComparingTo("1045");
+    // read once for all of them
+    assertThat(calls.stream().filter(c -> c.contains("trades"))).hasSize(1);
+  }
+
+  @Test
+  void positionOnlyHasTheAccountsOwnUnits() {
+    BanktivityCliServiceImpl service =
+        configured(command ->
+            command.contains("balance")
+                ? "{\"balance\":12.3}"
+                : """
+                [{"accountName":"funds","symbol":"EXMPL","shares":100.5},
+                 {"accountName":"other","symbol":"EXMPL","shares":7}]
+                """);
+    service.configure("cli", "/tmp/Test.bank8");
+
+    var position = service.position("funds");
+
+    assertThat(position.cash()).isEqualByComparingTo("12.30");
+    assertThat(position.unitsBySymbol()).containsOnlyKeys("EXMPL");
+    assertThat(position.unitsBySymbol().get("EXMPL")).isEqualByComparingTo("100.5");
+  }
+
+  @Test
+  void importsWithTheBankTextClearedAndNew() throws IOException {
+    List<Long> ids = new ArrayList<>();
+
+    JsonNode file = imported(List.of(shop()), "[{\"id\":7}]", ids);
+
+    assertThat(ids).containsExactly(7L);
+    assertThat(file)
+        .isEqualTo(
+            new ObjectMapper()
+                .readTree(
+                    """
+                    [{"date":"2026-12-20","title":"-shop","transaction_type":"withdrawal",
+                      "line_items":[
+                        {"account_name":"card","amount":-12.30,"cleared":true,
+                         "details":"A \\"B\\"\\nC","match":"new"},
+                        {"account_id":38,"amount":12.30}]}]
+                    """));
+    assertThat(calls.get(0)).startsWith("cli", "transactions", "import");
+    assertThat(calls.get(0)).endsWith("--vault", "/tmp/Test.bank8", "--format", "compact");
+    // it holds bank data
+    assertThat(fileOf(calls.get(0))).doesNotExist();
+  }
+
+  @Test
+  void secondSideOfATransferIsMatched() throws IOException {
+    NewTransaction transfer =
+        new NewTransaction(
+            LocalDate.of(2026, 12, 20),
+            "transfer",
+            null,
+            List.of(
+                new NewTransaction.Line("a", new BigDecimal("-5"), "OUT"),
+                new NewTransaction.Line("b", new BigDecimal("5"), "IN")));
+
+    JsonNode file = imported(List.of(transfer), "[{\"id\":7}]", new ArrayList<>()).get(0);
+
+    assertThat(file.path("transaction_type").asText()).isEqualTo("transfer");
+    assertThat(file.path("line_items")).hasSize(2);
+    assertThat(file.path("line_items").findValuesAsText("match")).containsExactly("new", "matched");
+  }
+
+  @Test
+  void anIdMissingFromTheAnswerIsAFailure() {
+    assertThatThrownBy(() -> imported(List.of(shop()), "[]", new ArrayList<>()))
+        .isInstanceOf(BanktivityException.class);
+  }
+
+  @Test
+  void knowsWhetherTheCliCanImport() {
+    assertThat(recording("USAGE: transactions import --file <file>").canImport()).isTrue();
+    // an older version shows the help of the group instead
+    assertThat(recording("SUBCOMMANDS: list, create").canImport()).isFalse();
+  }
+
+  @Test
+  void findsAStoredTransaction() {
+    var found =
+        recording(
+                "{\"id\":7,\"date\":\"2026-12-20\",\"title\":\"shop\",\"lineItems\":[{\"accountName\":\"card\","
+                    + "\"accountAmount\":-12.3,\"memo\":\"A\"}]}")
+            .find(7);
+
+    assertThat(found).isPresent();
+    assertThat(found.get().lines())
+        .containsExactly(new NewTransaction.Line("card", new BigDecimal("-12.30"), "A"));
+  }
+
+  @Test
+  void deletedTransactionIsNotFound() {
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          throw new IOException("exit code 66: Error: [not_found] Transaction not found: 7");
+        });
+
+    assertThat(service.find(7)).isEmpty();
+  }
+
+  @Test
+  void onlyImportingAndDeletingMayWrite() {
+    for (String[] write : new String[][] {{"transactions", "import"}, {"transactions", "delete"}}) {
+      assertThat(BanktivityCliServiceImpl.isWrite(List.of("cli", write[0], write[1]))).isTrue();
+    }
+    assertThat(BanktivityCliServiceImpl.isWrite(List.of("cli", "transactions", "list"))).isFalse();
+    assertThat(
+            BanktivityCliServiceImpl.isWrite(
+                List.of("cli", "accounts", "list", "transactions", "import")))
+        .isFalse();
+  }
+
+  @Test
+  void recognisesTheRunningApp() {
+    assertThat(
+            BanktivityCliServiceImpl.isBanktivity(
+                "/Applications/Banktivity.app/Contents/MacOS/Banktivity"))
+        .isTrue();
+    assertThat(BanktivityCliServiceImpl.isBanktivity("/Users/x/.local/bin/banktivity-cli"))
+        .isFalse();
+    assertThat(BanktivityCliServiceImpl.isBanktivity("")).isFalse();
+  }
+
+  @Test
+  void readsEveryBankDescriptionAtOnce() {
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          if (command.contains("transactions")) return TRANSACTIONS;
+          return "[{\"line\":88617,\"details\":\"FIRST\"},{\"line\":88617,\"details\":\"SECOND\"},"
+              + "{\"line\":88700,\"details\":\"SHOP\"}]";
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+
+    var first = service.lines("ocbc-savings", LocalDate.of(2026, 12, 1));
+    service.lines("ocbc-savings", LocalDate.of(2026, 12, 1));
+
+    assertThat(first).extracting(l -> l.rawDetails()).containsExactly("FIRST", "SHOP");
+    assertThat(calls).hasSize(3);
+    assertThat(calls)
+        .filteredOn(c -> c.contains("/tmp/Test.bank8/StoreContent/core.sql"))
+        .singleElement()
+        .satisfies(c -> assertThat(c).startsWith("/usr/bin/sqlite3", "-readonly", "-json"));
+  }
+
+  @Test
+  void unreadableDescriptionsAreAFailure() {
+    // without them, everything already in Banktivity would look new
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          if (command.get(0).endsWith("sqlite3")) throw new IOException("no such table");
+          return TRANSACTIONS;
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+
+    assertThatThrownBy(() -> service.lines("ocbc-savings", LocalDate.of(2026, 12, 1)))
+        .isInstanceOf(BanktivityException.class)
+        .hasMessageContaining("no such table");
+  }
+}

@@ -1,4 +1,4 @@
-# Bank Statements
+# banktivity-sync
 
 ## Origin
 
@@ -21,11 +21,11 @@ This became a necessity when Banktivity and its provider (Yodlee) decided to **n
 
 ## Requirements
 
-- **Java 17+** — any distribution works. [SDKMAN](https://sdkman.io) is recommended (a `.sdkmanrc` is provided); if installed, `download-ofx` automatically picks the latest Java version in SDKMAN. Otherwise it uses whatever `java` is on your `PATH`.
+- **Java 25+** — any distribution works. [SDKMAN](https://sdkman.io) is recommended (a `.sdkmanrc` is provided); if installed, `banktivity-sync` uses its `25-amzn` Java, or else its current one. Otherwise it uses whatever `java` is on your `PATH`.
 - **Google Chrome** — default browser for scraping (Firefox and Safari also supported)
 - **[Bitwarden CLI](https://bitwarden.com/help/cli/)** (`bw`) — optional, required only if managing credentials via Bitwarden
-- **[GitHub CLI](https://cli.github.com)** (`gh`) — needed by `download-ofx` to install and update the app and `banktivity-cli`
-- **[banktivity-cli](https://github.com/lolobored/banktivity-swift-mcp)** — reads and writes Banktivity's vault. It has to be this fork, as the original can't import transactions. `download-ofx` installs the latest build into `~/.local/bin` on every run. Without the script, take it from the fork's [releases](https://github.com/lolobored/banktivity-swift-mcp/releases)
+- **[GitHub CLI](https://cli.github.com)** (`gh`) — needed by `banktivity-sync` to install and update the app and `banktivity-cli`
+- **[banktivity-cli](https://github.com/lolobored/banktivity-swift-mcp)** — reads and writes Banktivity's vault. It has to be this fork, as the original can't import transactions. `banktivity-sync` installs the latest build into `~/.local/bin` on every run. Without the script, take it from the fork's [releases](https://github.com/lolobored/banktivity-swift-mcp/releases)
 
 ## Configuration
 
@@ -199,19 +199,19 @@ Run this once in your terminal. It requires an interactive session so it must be
 bw login
 ```
 
-## `download-ofx` — setup and automation
+## `banktivity-sync` — setup and automation
 
-`download-ofx` is a wrapper script that handles everything in one command: it unlocks Bitwarden if needed, picks the right Java, and runs the jar. It is the recommended way to run the application.
+`banktivity-sync` is a wrapper script that handles everything in one command: it unlocks Bitwarden if needed, picks the right Java, and runs the jar. It is the recommended way to run the application.
 
 **Close Banktivity before each run.** New transactions are created directly in it: there's no file to import. If it's open, the run stops before contacting the banks.
 
 ### First-time setup
 
-Download the latest `bank-statements-<version>.jar` and `download-ofx` from the [Releases page](https://github.com/lolobored/bank-statements/releases) into the same directory, then:
+Download the latest `banktivity-sync-<version>.jar` and `banktivity-sync` from the [Releases page](https://github.com/lolobored/banktivity-sync/releases) into the same directory, then:
 
 ```bash
 # Make the script executable
-chmod +x download-ofx
+chmod +x banktivity-sync
 
 # Place your banks.json in the same directory
 cp /path/to/your/banks.json ~/banktivity/banks.json
@@ -223,16 +223,16 @@ The script expects `banks.json` and the jar to live alongside it.
 
 ```bash
 # Everything the banks offer (usually 30 to 60 days). What Banktivity already has is skipped
-./download-ofx
+./banktivity-sync
 
 # Changed your mind: delete what the last import created
-./download-ofx --undo-import
+./banktivity-sync --undo-import
 
 # See what would be created, without writing to Banktivity
-./download-ofx --dry-run
+./banktivity-sync --dry-run
 
 # Only from a specific date
-./download-ofx --date=2024-01-01
+./banktivity-sync --date=2024-01-01
 ```
 
 The dry run writes two reports to `~/Downloads`: `import-plan.md` (see [Payees, categories and transfers](#payees-categories-and-transfers)) and `dedup-report.md` (see [Dedup report](#dedup-report)).
@@ -247,25 +247,25 @@ The matching driver (chromedriver / geckodriver) is resolved automatically by Se
 
 ```bash
 # Headless Chrome (default)
-./download-ofx
+./banktivity-sync
 
 # Headless Firefox
-./download-ofx --browser=firefox
+./banktivity-sync --browser=firefox
 
 # Visible Safari window — fallback
-./download-ofx --browser=safari
+./banktivity-sync --browser=safari
 
 # Visible Chrome windows (debugging, or if OCBC blocks headless again)
-./download-ofx --headed
+./banktivity-sync --headed
 ```
 
 ### Keeping up to date
 
-The script updates itself automatically on every run. If the [GitHub CLI](https://cli.github.com) (`gh`) is installed and authenticated, it checks for a newer jar on GitHub Releases, downloads it, removes the old one, and then proceeds with the run as normal. If `gh` is not available or there is no network, it silently skips the check and runs with whatever jar is already present.
+The script updates itself automatically on every run. If the [GitHub CLI](https://cli.github.com) (`gh`) is installed and authenticated, it checks for a newer jar on GitHub Releases, downloads it, removes the old one, and then proceeds with the run as normal. If `gh` is not available or there is no network, it silently skips the check and runs with whatever jar is already present. If the download of a newer jar fails, it says so and runs the installed version.
 
 It updates `banktivity-cli` the same way, from the fork's releases, which follow the original project once its tests pass. A build that fails its checksum or doesn't run isn't installed, and the current one is kept.
 
-**Development builds:** to try a version that isn't released yet, copy its `bank-statements-<version>-SNAPSHOT.jar` (from `./gradlew bootJar`) next to the script. It is used instead of the newest release as long as its version is later. Once a release with that version or later is downloaded, the script uses the release and deletes the development build.
+**Development builds:** to try a version that isn't released yet, copy its `banktivity-sync-<version>-SNAPSHOT.jar` (from `./gradlew bootJar`) next to the script. It is used instead of the newest release as long as its version is later. Once a release with that version or later is downloaded, the script uses the release and deletes the development build.
 
 ### Automation
 
@@ -278,7 +278,7 @@ The simplest approach on macOS is a shell alias or a calendar reminder. When you
 ```bash
 # Unlock vault once, then run
 export BW_SESSION=$(bw unlock --raw)
-./download-ofx
+./banktivity-sync
 ```
 
 **macOS — launchd (runs at login or on a schedule)**
@@ -294,7 +294,7 @@ Create `~/Library/LaunchAgents/com.banktivity.download.plist`:
   <string>com.banktivity.download</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/username/banktivity/download-ofx</string>
+    <string>/Users/username/banktivity/banktivity-sync</string>
   </array>
   <!-- Run on the 1st of every month at 09:00 -->
   <key>StartCalendarInterval</key>
@@ -327,7 +327,7 @@ launchctl load ~/Library/LaunchAgents/com.banktivity.download.plist
 For advanced use or scripting without the wrapper:
 
 ```bash
-java -jar bank-statements-<VERSION>.jar --json=<path/to/config.json> [options]
+java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 ```
 
 ### Options
@@ -404,7 +404,7 @@ In each pass, pairs are assigned best first: closest date, then most similar des
 Banktivity's import rules (a pattern on the bank's description that applies a payee and category) are what make imports land with the right payee and category. `--rules-report=<file>` checks how well they work on your recent imports, and what to change so you edit fewer transactions by hand. It reads the accounts that set `banktivityAccount` in your config. Nothing is scraped and **nothing is changed in Banktivity**.
 
 ```bash
-java -jar bank-statements-<VERSION>.jar --json=~/banks.json --rules-report=/tmp/rules-report.md
+java -jar banktivity-sync-<VERSION>.jar --json=~/banks.json --rules-report=/tmp/rules-report.md
 ```
 
 For each imported line since `--rules-since` (default: 6 months ago), it compares the rules that match the bank's description with the payee and category the transaction has now. The report has:
@@ -450,13 +450,13 @@ An import logs the transactions marked ⚠ as `To check`, with the reason. A bac
 
 ```bash
 # All available transactions, headless Chrome
-java -jar bank-statements-<VERSION>.jar --json=~/banks.json
+java -jar banktivity-sync-<VERSION>.jar --json=~/banks.json
 
 # Current month, headless Firefox
-java -jar bank-statements-<VERSION>.jar --json=~/banks.json --monthly --browser=firefox
+java -jar banktivity-sync-<VERSION>.jar --json=~/banks.json --monthly --browser=firefox
 
 # From a specific date, visible Safari window
-java -jar bank-statements-<VERSION>.jar --json=~/banks.json --date=2024-01-01 --browser=safari
+java -jar banktivity-sync-<VERSION>.jar --json=~/banks.json --date=2024-01-01 --browser=safari
 ```
 
 ## Building from source
