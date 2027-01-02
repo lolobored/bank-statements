@@ -809,8 +809,9 @@ class BanktivityCliServiceImplTest {
     }
   }
 
+  /** In bash, as Linux's sh has no "read -t". */
   private Path script(String body) throws IOException {
-    Path script = Files.writeString(library.resolve("cli.sh"), "#!/bin/sh\n" + body + "\n");
+    Path script = Files.writeString(library.resolve("cli.sh"), "#!/bin/bash\n" + body + "\n");
     assertThat(script.toFile().setExecutable(true)).isTrue();
     return script;
   }
