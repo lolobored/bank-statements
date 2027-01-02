@@ -4,7 +4,7 @@
 
 **Goal:** When a Great Eastern dividend is credited to a bank account, create it in Banktivity as one Dividend transaction with the right fund.
 
-**Architecture:** `banktivity-cli` learns to import income paid into another account. In `banktivity-sync`, the Great Eastern service also returns the policy page's dividends, a pure `DividendMatcher` links them to the downloaded credits, and the plan creates the matched ones through the existing *Investment entries* path.
+**Architecture:** `banktivity-cli` learns to import income paid into another account. In `banktivity-sync`, the Great Eastern service also returns the policy page's dividends, a Spring `DividendService` links them to the downloaded credits and adds them to the import plan, which creates the matched ones through the existing *Investment entries* path.
 
 **Tech Stack:** Swift 6 / Core Data / Swift Testing (`banktivity-swift-mcp`); Java 25, Spring Boot, Selenium, JUnit 5, AssertJ, Mockito (`banktivity-sync`).
 
@@ -144,32 +144,34 @@ public List<DividendRow> readDividends();
 ### Task 4: Match credits and dividends
 
 **Files:**
-- Create: `service/dividends/DividendMatcher.java`
-- Test: `service/dividends/DividendMatcherTest.java`
+- Create: `service/dividends/DividendService.java` (interface), `service/dividends/impl/DividendServiceImpl.java` (`@Service`), `service/dividends/DividendMatches.java`
+- Test: `service/dividends/impl/DividendServiceImplTest.java`
+
+The interface and its implementation follow `CategorizationService`. The implementation has no state, and its tests need no Spring context.
 
 **Interfaces:**
 - Consumes: `PolicyDividend` (Task 3).
 - Produces:
 
 ```java
-public final class DividendMatcher {
-  public static final int MAX_DAYS = 21;
+/**
+ * What the downloaded credits are. MAX_DAYS is DividendTable's.
+ *
+ * @param matched the dividend of each credit that has exactly one. By identity
+ * @param unclear why each other credit of a policy has none. By identity
+ * @param expected paid at most MAX_DAYS ago or later, without any possible credit
+ */
+public record DividendMatches(
+    Map<Transaction, PolicyDividend> matched,
+    Map<Transaction, String> unclear,
+    List<PolicyDividend> expected) {}
 
-  /**
-   * @param matched the dividend of each credit that has exactly one. By identity
-   * @param unclear why each other credit of a policy has none. By identity
-   * @param expected paid at most MAX_DAYS ago or later, without any possible credit
-   */
-  public record Result(
-      Map<Transaction, PolicyDividend> matched,
-      Map<Transaction, String> unclear,
-      List<PolicyDividend> expected) {}
-
+public interface DividendService {
   /**
    * @param policies the policies that have a Banktivity account
    * @param statements everything downloaded, before duplicate detection
    */
-  public static Result match(
+  DividendMatches match(
       List<Account> policies, List<PolicyDividend> dividends, List<Statement> statements, LocalDate today);
 }
 ```
@@ -184,18 +186,18 @@ public final class DividendMatcher {
   - A text with two policies' numbers is unclear.
   - Expected: paid 21 days ago or next week is listed; 22 days ago isn't; one with a possible credit isn't.
   - With no `DEBIT` statement among `statements`, `expected` is empty.
-- [ ] **Step 2:** Run `./gradlew test --tests '*DividendMatcher*'`. Expected: fail.
+- [ ] **Step 2:** Run `./gradlew test --tests '*DividendService*'`. Expected: fail.
 - [ ] **Step 3:** Implement, with `IdentityHashMap`. A policy number may not touch another digit.
 - [ ] **Step 4:** Run again, all pass. Commit: `Match bank credits with Great Eastern dividends`.
 
 ### Task 5: Create them
 
 **Files:**
-- Modify: `model/banktivity/NewTransaction.java`, `BanktivityCliServiceImpl.java`, `BanktivityWriter.java`, `DirectImporter.java`, `InvestmentPlanner.java`, `ImportPlan.java`, `BanktivitySyncApplication.java`, `README.md`
-- Test: `BanktivityCliServiceImplTest`, `DirectImporterTest`, `InvestmentPlannerTest`, `ImportPlanTest`, `BanktivitySyncApplicationTest`
+- Modify: `model/banktivity/NewTransaction.java`, `BanktivityCliServiceImpl.java`, `BanktivityWriter.java`, `DirectImporter.java`, `DividendService.java`, `DividendServiceImpl.java`, `ImportPlan.java`, `BanktivitySyncApplication.java`, `README.md`
+- Test: `BanktivityCliServiceImplTest`, `DirectImporterTest`, `DividendServiceImplTest`, `ImportPlanTest`, `BanktivitySyncApplicationTest`
 
 **Interfaces:**
-- Consumes: `DividendMatcher.match`, `SiteRunner.Outcome.dividends()`, the CLI's `security.income`.
+- Consumes: `DividendService.match` and `DividendMatches`, `SiteRunner.Outcome.dividends()`, the CLI's `security.income`.
 - Produces:
 
 ```java
@@ -203,8 +205,11 @@ public final class DividendMatcher {
 // account. The 4-argument constructor stays.
 boolean BanktivityWriter.canImportIncome();           // the import help contains "\"income\""
 Optional<String> DirectImporter.whyNotReady(boolean dividends);
-static void InvestmentPlanner.addDividend(
-    ImportPlan plan, String cashAccount, Transaction credit, PolicyDividend dividend);
+/** Adds the credit to the plan, or holds it with a note. False when it isn't a policy's credit. */
+boolean DividendService.plan(
+    ImportPlan plan, String cashAccount, Transaction credit, DividendMatches matches);
+/** Notes the dividends that aren't credited yet. */
+void DividendService.noteExpected(ImportPlan plan, DividendMatches matches);
 void ImportPlan.hold(String banktivityAccount);       // a credit was left out of this account
 Set<String> ImportPlan.getHeldAccounts();
 ```
@@ -213,7 +218,7 @@ Set<String> ImportPlan.getHeldAccounts();
   - `BanktivityCliServiceImplTest.importsADividendPaidIntoAnotherAccount`: the written file has type `dividend` and 3 lines: the credit (`cleared`, `details`, `match: new`), the policy's account (amount 0, `cleared: true`, no `details` or `match`, `security` with only `symbol` and `income`), and the category (-50.25). `importsInvestments` and the transfer tests still pass unchanged.
   - `BanktivityCliServiceImplTest.knowsWhetherTheCliCanImportIncome`.
   - `DirectImporterTest`: `whyNotReady(true)` names the missing support when `canImportIncome()` is false, and `whyNotReady(false)` ignores it; a dividend is created, then deleted by `undoLast`.
-  - `InvestmentPlannerTest.aDividendPaidIntoAnotherAccount`: `Ready` on `ocbc savings`, dated the credit's day, title `Dividend glsif`, category `Investment Income`, lines `(ocbc savings, 50.25, bank text)` and `(life insurance, 0, null, Security("glsif", null, null, null, 50.25))`.
+  - `DividendServiceImplTest.aMatchedCreditIsPlanned`: `Ready` on `ocbc savings`, dated the credit's day, title `Dividend glsif`, category `Investment Income`, lines `(ocbc savings, 50.25, bank text)` and `(life insurance, 0, null, Security("glsif", null, null, null, 50.25))`.
   - `ImportPlanTest`: the last columns show `Investment Income, fund in life insurance` for it, and never `transfer to`.
   - `BanktivitySyncApplicationTest`, with OCBC and Great Eastern mocked:
     - A matched credit is created once, and never reaches `categorizer.suggest`.
@@ -224,7 +229,7 @@ Set<String> ImportPlan.getHeldAccounts();
     - Without a policy that has a `banktivityAccount`, such a credit goes through the rules as before.
     - No output contains the policy number.
 - [ ] **Step 2:** Run `./gradlew test`. Expected: the new tests fail.
-- [ ] **Step 3: Implement.** `importTransactions` gets `outcome.dividends()` and calls `match` on the downloaded statements once their currency is set, before the filter. `fill` asks the result before the categorizer: matched goes to `addDividend`, unclear to a note, a warning and `hold`. The held accounts are added to `waiting`. Notes are also logged, as the investment notes are.
+- [ ] **Step 3: Implement.** `importTransactions` gets `outcome.dividends()` and calls `match` on the downloaded statements once their currency is set, before the filter. The application only calls the injected `DividendService`: `fill` offers it each transaction before the categorizer. In `plan`, a matched credit becomes a `Ready`, and an unclear one a note, a warning and a `hold`. The held accounts are added to `waiting`. Notes are also logged, as the investment notes are.
 - [ ] **Step 4:** Update the README: *Investment accounts* (how a dividend is matched, what is reported), *Import*, *Code architecture*.
 - [ ] **Step 5:** Run `./gradlew clean build`. Expected: all pass. Commit: `Create Great Eastern dividends when they are credited`.
 
