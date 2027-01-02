@@ -1,10 +1,13 @@
 package org.lolobored.banktivitysync;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -17,11 +20,13 @@ import org.apache.commons.lang3.StringUtils;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
+import org.lolobored.banktivitysync.model.banktivity.SyncSummary;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
+import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
 import org.lolobored.banktivitysync.service.bitwarden.BitwardenService;
 import org.lolobored.banktivitysync.service.browser.BrowserFactory;
 import org.lolobored.banktivitysync.service.browser.BrowserFactory.Browser;
@@ -37,6 +42,11 @@ import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
 import org.lolobored.banktivitysync.service.investment.HoldingsComparison;
 import org.lolobored.banktivitysync.service.investment.InvestmentDownload;
 import org.lolobored.banktivitysync.service.investment.InvestmentPlanner;
+import org.lolobored.banktivitysync.service.otp.MessagesOtpReader;
+import org.lolobored.banktivitysync.service.otp.OtpGate;
+import org.lolobored.banktivitysync.service.prices.FundPrice;
+import org.lolobored.banktivitysync.service.prices.PendingPrices;
+import org.lolobored.banktivitysync.service.prices.PriceSyncService;
 import org.lolobored.banktivitysync.service.rules.CategorizationService;
 import org.lolobored.banktivitysync.service.rules.Categorizer;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
@@ -49,6 +59,9 @@ import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.SiteRunner;
 import org.lolobored.banktivitysync.service.sites.SiteService;
 import org.lolobored.banktivitysync.service.sites.Wanted;
+import org.lolobored.banktivitysync.service.sites.prices.GreatEasternService;
+import org.lolobored.banktivitysync.service.sites.prices.RoyalLondonService;
+import org.lolobored.banktivitysync.service.sites.prices.YahooService;
 import org.lolobored.banktivitysync.utils.ChromeUserAgent;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
@@ -78,9 +91,17 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   @Autowired private WestpacService westpacService;
   @Autowired private UOBService uobService;
   @Autowired private OCBCService ocbcService;
+  @Autowired private YahooService yahooService;
+  @Autowired private GreatEasternService greatEasternService;
+  @Autowired private RoyalLondonService royalLondonService;
+  @Autowired private OtpGate otpGate;
+  @Autowired private BanktivityWriter banktivityWriter;
   @Autowired private BitwardenService bitwardenService;
   @Autowired private StatementsFilterService statementsFilterService;
   @Autowired private OpenBrowsers openBrowsers;
+
+  private static final Duration OTP_TIMEOUT = Duration.ofSeconds(180);
+  private static final Duration OTP_POLL_INTERVAL = Duration.ofSeconds(2);
 
   private final Logger logger = LoggerFactory.getLogger(BanktivitySyncApplication.class);
 
@@ -177,6 +198,15 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       }
     }
 
+    if (args.containsOption("otp-file")) {
+      otpGate.setFileMode(true);
+      logger.info("OTP mode: file-based (/tmp/<site>-otp.txt)");
+    }
+    if (args.containsOption("otp-messages")) {
+      otpGate.setMessagesMode(
+          new MessagesOtpReader(MessagesOtpReader.DEFAULT_DB), OTP_TIMEOUT, OTP_POLL_INTERVAL);
+    }
+
     try {
       List<Site> sites = readConfig(jsonFilePath);
       Map<String, Account> accountSettings = accountSettings(sites);
@@ -201,14 +231,11 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       }
 
       Map<KnownSite, SiteService> services = siteServices();
-      for (Site site : sites) {
-        if (!services.containsKey(knownSite(site))) {
-          logger.warn("Site [{}] isn't available yet: skipped", site.getName());
-        } else if (Wanted.of(site, Only.EVERYTHING).nothing()) {
-          logger.warn("Site [{}] has nothing to download: skipped", site.getName());
-        }
-      }
-      List<Site> opened = sitesToOpen(sites, services);
+      sites.stream()
+          .filter(site -> Wanted.of(site, Only.EVERYTHING).nothing())
+          .forEach(
+              site -> logger.warn("Site [{}] has nothing to download: skipped", site.getName()));
+      List<Site> opened = sitesToOpen(sites);
 
       if (opened.stream().anyMatch(site -> StringUtils.isNotEmpty(site.getBitwarden()))) {
         bitwardenService.checkVaultAccess();
@@ -260,7 +287,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       // keep going even if some banks fail
       if (!outcome.problems().isEmpty()) {
         logger.error("╔══════════════════════════════════════╗");
-        logger.error("║         BANK SCRAPING FAILURES       ║");
+        logger.error("║         SCRAPING FAILURES            ║");
         logger.error("╠══════════════════════════════════════╣");
         outcome.problems().forEach(p -> logger.error("║  ✗ {}", p));
         logger.error("╚══════════════════════════════════════╝");
@@ -323,16 +350,46 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         logger.info("Dry run: nothing was written to Banktivity");
       } else {
         stopIfInterrupted();
+        PriceSyncService priceSync = priceSync(args);
+        // before the import: they must not be lost if the run stops during it
+        priceSync.keep(outcome.prices());
         succeeded =
             importIntoBanktivity(plan, accountSettings, dedupReport, importDirectory(args))
                 && unreadableAccounts(dedupReport).isEmpty()
                 && !openBrowsers.isClosing();
+        // Transactions before prices: creating a trade may write its own price for that day. All
+        // sites are done, so nothing else reads the terminal when this asks to quit Banktivity.
+        // Once interrupted, the write is refused and the prices stay pending.
+        syncPrices(priceSync, outcome.prices());
         compareHoldings(investments, funds);
       }
     } finally {
       FileUtils.deleteDirectory(downloads.toFile());
     }
     if (!succeeded) System.exit(1);
+  }
+
+  /** What couldn't be written waits next to the config. */
+  private PriceSyncService priceSync(ApplicationArguments args) {
+    Path pending =
+        Path.of(args.getOptionValues("json").get(0))
+            .toAbsolutePath()
+            .resolveSibling("pending-prices.json");
+    return new PriceSyncService(
+        banktivityService,
+        banktivityWriter,
+        new PendingPrices(pending),
+        new BufferedReader(new InputStreamReader(System.in)));
+  }
+
+  private void syncPrices(PriceSyncService priceSync, List<FundPrice> prices) {
+    SyncSummary summary = priceSync.sync(prices);
+    logger.info(
+        "Banktivity: {} prices imported, {} updated, {} unchanged, {} pending",
+        summary.imported(),
+        summary.updated(),
+        summary.unchanged(),
+        summary.pending());
   }
 
   /** Ends the run as a failure once the application is stopping, e.g. after Ctrl-C. */
@@ -566,7 +623,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     return settings;
   }
 
-  /** What reads each site that can be read. A site left out of the switch doesn't compile. */
+  /** What reads each site. A site left out of the switch doesn't compile. */
   Map<KnownSite, SiteService> siteServices() {
     Map<KnownSite, SiteService> services = new EnumMap<>(KnownSite.class);
     for (KnownSite site : KnownSite.values()) {
@@ -580,20 +637,18 @@ public class BanktivitySyncApplication implements ApplicationRunner {
             case WESTPAC -> westpacService;
             case UOB -> uobService;
             case OCBC -> ocbcService;
-            // not available yet
-            case GREAT_EASTERN, ROYAL_LONDON, YAHOO -> null;
+            case GREAT_EASTERN -> greatEasternService;
+            case ROYAL_LONDON -> royalLondonService;
+            case YAHOO -> yahooService;
           };
-      if (service != null) services.put(site, service);
+      services.put(site, service);
     }
     return services;
   }
 
-  /** The sites that are logged in to: they can be read and something is wanted from them. */
-  static List<Site> sitesToOpen(List<Site> sites, Map<KnownSite, SiteService> services) {
-    return sites.stream()
-        .filter(site -> services.containsKey(knownSite(site)))
-        .filter(site -> !Wanted.of(site, Only.EVERYTHING).nothing())
-        .toList();
+  /** The sites a browser is opened for: something is wanted from them. */
+  static List<Site> sitesToOpen(List<Site> sites) {
+    return sites.stream().filter(site -> !Wanted.of(site, Only.EVERYTHING).nothing()).toList();
   }
 
   /** Safari only allows one automated session at a time. */

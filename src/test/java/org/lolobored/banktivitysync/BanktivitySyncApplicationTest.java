@@ -17,7 +17,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -25,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
@@ -40,6 +40,7 @@ import org.lolobored.banktivitysync.service.dedup.DedupReport;
 import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationService;
 import org.lolobored.banktivitysync.service.directimport.DirectImporter;
 import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
+import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.rules.CategorizationService;
 import org.lolobored.banktivitysync.service.rules.Categorizer;
 import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
@@ -131,28 +132,8 @@ class BanktivitySyncApplicationTest {
   }
 
   @Test
-  void everySiteButThePriceSitesHasAService() {
-    assertThat(servicesOfMocks().keySet())
-        .containsExactlyInAnyOrderElementsOf(
-            EnumSet.complementOf(
-                EnumSet.of(KnownSite.GREAT_EASTERN, KnownSite.ROYAL_LONDON, KnownSite.YAHOO)));
-  }
-
-  @Test
-  void sitesNotAvailableYetAreNotOpened() throws Exception {
-    List<Site> sites =
-        ConfigReader.read(
-            """
-            {"great eastern": {"accounts": [{"id": "1", "funds": {"F": "f"}}]},
-             "uob": {"accounts": [{"id": "2", "banktivityAccount": "a"}]},
-             "royal london": {"accounts": [{"id": "3", "funds": {"F": "f"}}]},
-             "yahoo": {"funds": {"D05.SI": "d05.si"}},
-             "ocbc": {"accounts": [{"id": "4", "funds": {"F": "f"}}]}}
-            """);
-
-    assertThat(BanktivitySyncApplication.sitesToOpen(sites, servicesOfMocks()))
-        .extracting(Site::getName)
-        .containsExactly("uob", "ocbc");
+  void everySiteHasAService() {
+    assertThat(servicesOfMocks().keySet()).containsExactlyInAnyOrder(KnownSite.values());
   }
 
   @Test
@@ -164,7 +145,7 @@ class BanktivitySyncApplicationTest {
              "amex": {"accounts": [{"id": "2", "banktivityAccount": "card"}]}}
             """);
 
-    assertThat(BanktivitySyncApplication.sitesToOpen(sites, servicesOfMocks()))
+    assertThat(BanktivitySyncApplication.sitesToOpen(sites))
         .extracting(Site::getName)
         .containsExactly("amex");
   }
@@ -247,9 +228,14 @@ class BanktivitySyncApplicationTest {
     return importOneTransaction(interrupted, () -> {});
   }
 
-  /** A run that isn't a dry run, with a real importer writing to {@link #writer}. */
   private BanktivityWriter importOneTransaction(AtomicBoolean interrupted, Runnable whilePreparing)
       throws Exception {
+    return importOneTransaction(interrupted, whilePreparing, List.of());
+  }
+
+  /** A run that isn't a dry run, with a real importer writing to {@link #writer}. */
+  private BanktivityWriter importOneTransaction(
+      AtomicBoolean interrupted, Runnable whilePreparing, List<FundPrice> prices) throws Exception {
     Transaction tx = new Transaction();
     tx.setDate(LocalDate.of(2027, 1, 1));
     tx.setAmount(BigDecimal.ONE.negate());
@@ -258,7 +244,7 @@ class BanktivitySyncApplicationTest {
     statement.setAccountNumber("1");
     statement.addTransaction(tx);
     when(uobService.download(any(), any(), any(), any()))
-        .thenReturn(new SiteResult(List.of(statement), List.of(), List.of()));
+        .thenReturn(new SiteResult(List.of(statement), prices, List.of()));
     when(openBrowsers.isClosing()).thenAnswer(invocation -> interrupted.get());
     when(filter.filterStatements(any(), any())).thenReturn(List.of(statement));
 
@@ -278,7 +264,7 @@ class BanktivitySyncApplicationTest {
     Files.writeString(vault.resolve("core.sql"), "original");
     when(writer.vault()).thenReturn(vault);
     when(writer.canImport()).thenReturn(true);
-    when(writer.importAll(any())).thenReturn(List.of(1L));
+    if (prices.isEmpty()) when(writer.importAll(any())).thenReturn(List.of(1L));
 
     ReflectionTestUtils.setField(application, "transactionDeduplicationService", dedup);
     ReflectionTestUtils.setField(application, "categorizationService", categorization);
@@ -318,6 +304,7 @@ class BanktivitySyncApplicationTest {
             "openBrowsers", openBrowsers,
             "statementsFilterService", filter,
             "banktivityService", banktivity,
+            "banktivityWriter", writer,
             "configValidationService", mock(ConfigValidationService.class),
             "bitwardenService", mock(BitwardenService.class));
     collaborators.forEach((name, value) -> ReflectionTestUtils.setField(application, name, value));
@@ -326,6 +313,57 @@ class BanktivitySyncApplicationTest {
     args.add("--json=" + config);
     args.add("--screenshots=" + directory);
     application.run(new DefaultApplicationArguments(args.toArray(String[]::new)));
+  }
+
+  @Test
+  void pricesReadFromASiteAreWrittenAfterTheImport() throws Exception {
+    when(uobService.download(any(), any(), any(), any()))
+        .thenReturn(new SiteResult(List.of(), List.of(examplePrice()), List.of()));
+    when(writer.vault()).thenReturn(directory);
+    when(writer.canImport()).thenReturn(true);
+    when(writer.importPrices(any(), any())).thenReturn(new ImportResult(1, 0, 0));
+    ReflectionTestUtils.setField(
+        application,
+        "transactionDeduplicationService",
+        mock(TransactionDeduplicationService.class));
+    ReflectionTestUtils.setField(
+        application, "directImporter", new DirectImporter(banktivity, writer, new WriteGuard()));
+
+    runUob();
+
+    verify(writer).importPrices("exgr", Map.of(LocalDate.of(2027, 1, 1), new BigDecimal("1.5")));
+    assertThat(directory.resolve("pending-prices.json")).doesNotExist();
+  }
+
+  @Test
+  void aDryRunWritesNoPrice() throws Exception {
+    when(uobService.download(any(), any(), any(), any()))
+        .thenReturn(new SiteResult(List.of(), List.of(examplePrice()), List.of()));
+
+    runWithUobOnly();
+
+    verify(writer, never()).importPrices(any(), any());
+    assertThat(directory.resolve("pending-prices.json")).doesNotExist();
+  }
+
+  @Test
+  void pricesArePendingBeforeTheImportStarts() throws Exception {
+    AtomicBoolean checked = new AtomicBoolean();
+    List<FundPrice> prices = List.of(examplePrice());
+    when(writer.importAll(any()))
+        .thenAnswer(invocation -> {
+          // an interruption from here on must not lose the prices
+          checked.set(Files.exists(directory.resolve("pending-prices.json")));
+          return List.of(1L);
+        });
+
+    importOneTransaction(new AtomicBoolean(), () -> {}, prices);
+
+    assertThat(checked).isTrue();
+  }
+
+  private static FundPrice examplePrice() {
+    return new FundPrice("exgr", "Example Growth", new BigDecimal("1.5"), LocalDate.of(2027, 1, 1));
   }
 
   @Test

@@ -60,7 +60,7 @@
     ]
   },
 
-  // Prices only (no banktivityAccount). Not available yet: skipped
+  // Prices only (no banktivityAccount). "id" is the policy number
   "great eastern": {
     "bitwarden": "Great Eastern",
     "otp": { "sender": "GE-LIFE", "keyword": "One-Time Password" },
@@ -70,7 +70,7 @@
     ]
   },
 
-  // Prices only. Not available yet: skipped
+  // Prices only. "id" is the policy number
   "royal london": {
     "bitwarden": "Royal London",
     "otp": { "sender": "Likely-SCAM", "keyword": "one-time security code" },
@@ -80,6 +80,6 @@
     ]
   },
 
-  // No login and no accounts: ticker -> Banktivity symbol. Not available yet: skipped
+  // No login and no accounts: ticker -> Banktivity symbol
   "yahoo": { "funds": { "D05.SI": "d05.si" } }
 }

@@ -2,7 +2,7 @@
 
 ## Origin
 
-This Java application automatically downloads account statements from bank websites and creates the new transactions in [Banktivity](https://www.banktivity.com), with payee and category.
+This Java application automatically downloads account statements from bank websites and creates the new transactions in [Banktivity](https://www.banktivity.com), with payee and category. It also writes fund and share prices into Banktivity's price history (see [Fund prices](#fund-prices)).
 
 This became a necessity when Banktivity and its provider (Yodlee) decided to **not** implement PSD2 and Open Banking standards, leaving users with no automated import option.
 
@@ -19,10 +19,19 @@ This became a necessity when Banktivity and its provider (Yodlee) decided to **n
 | [OCBC](https://www.ocbc.com) | SG | CSV (scraped) |
 | [Revolut](https://www.revolut.com) | Multi | CSV (manual download) |
 
+## Supported price sites
+
+| Site | Login | What is read |
+|------|-------|--------------|
+| [Yahoo Finance](https://finance.yahoo.com) | none | The price of each ticker |
+| [Great Eastern](https://www.greateasternlife.com) | username, password, SMS code | The fund prices of your policies |
+| [Royal London](https://www.royallondon.com) | username, password, SMS code | The fund prices of your policies, in pounds |
+
 ## Requirements
 
 - **Java 25+** — any distribution works. [SDKMAN](https://sdkman.io) is recommended (a `.sdkmanrc` is provided); if installed, `banktivity-sync` uses its `25-amzn` Java, or else its current one. Otherwise it uses whatever `java` is on your `PATH`.
 - **Google Chrome** — default browser for scraping (Firefox and Safari also supported)
+- **Full Disk Access** — optional, to read SMS codes from Messages (see [One-time passwords by SMS](#one-time-passwords-by-sms))
 - **[Bitwarden CLI](https://bitwarden.com/help/cli/)** (`bw`) — optional, required only if managing credentials via Bitwarden
 - **[GitHub CLI](https://cli.github.com)** (`gh`) — needed by `banktivity-sync` to install and update the app and `banktivity-cli`
 - **[banktivity-cli](https://github.com/lolobored/banktivity-swift-mcp)** — reads and writes Banktivity's vault. It has to be this fork, as the original can't import transactions. `banktivity-sync` installs the latest build into `~/.local/bin` on every run. Without the script, take it from the fork's [releases](https://github.com/lolobored/banktivity-swift-mcp/releases)
@@ -71,7 +80,7 @@ The application is driven by one JSON file, `banktivity-sync.json`, with one ent
 
 The sites are `metro`, `amex`, `credit mutuel`, `comm bank`, `westpac`, `uob`, `ocbc`, `revolut`, `great eastern`, `royal london` and `yahoo`.
 
-**Not available yet:** fund prices. `great eastern`, `royal london` and `yahoo` can be configured and are checked, but the run logs that they aren't available yet and skips them, without asking Bitwarden for their credentials. An OCBC investment account without a `banktivityAccount` is skipped too.
+**Not available yet:** the prices of OCBC funds. An OCBC investment account without a `banktivityAccount` is configured and checked, but nothing is read from it.
 
 ### The rules to remember
 
@@ -111,7 +120,7 @@ An account can have both.
 
 ### Investment accounts
 
-OCBC only, for its Wealth Portfolio. The account's `id` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. It is read after the other accounts, in the same login; if that fails, they are still imported. OCBC shows about 180 days of transactions.
+Importing transactions: OCBC only, for its Wealth Portfolio. The account's `id` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. It is read after the other accounts, in the same login; if that fails, they are still imported. OCBC shows about 180 days of transactions.
 
 ```json
 {
@@ -139,6 +148,41 @@ Set `importFrom` after the last operation already in Banktivity: dividends enter
 Each entry keeps OCBC's reference and row type as its bank description. It counts as already in Banktivity when these, the date and the amount are all the same. An entry made by hand has no reference, so the amount is enough if the dates are at most `dateTolerance` days apart. One entry made by hand for several OCBC rows, such as two repayments added up, isn't recognised. A Transfer is expected to be with the only `debit` account of the same bank.
 
 After each run, the cash and the units of each fund are compared with OCBC's Holdings tab. Differences are logged, and a dry run also lists them in the import plan.
+
+## Fund prices
+
+Prices go into the price history of a Banktivity security, dated the day of the run.
+
+- **`yahoo`** needs no login. `funds` gives Banktivity's symbol by ticker. Each ticker's public page is read, always in headless Chrome.
+- **`great eastern`** and **`royal london`**: each account is a policy, with `"type": "investment"`, the policy number as `id`, and `funds`. Royal London shows prices in pence: they are written in pounds.
+
+A price is written in the currency of the Banktivity security: choose the symbol of a security in the currency the site shows.
+
+Fund names are compared without regard to case and spacing, and the name in `funds` may be only a part of the name on the site. A name equal to the site's wins over one that is only a part of it. A fund that isn't on the page, that matches several funds there, or that has no price is reported, and the others are still read. A ticker that can't be read doesn't stop the other tickers. A fund held in two policies is written once.
+
+### One-time passwords by SMS
+
+Great Eastern and Royal London send a code by SMS. `banktivity-sync` reads it from the Messages app's database (`~/Library/Messages/chat.db`), with the option `--otp-messages`, which the script always passes. It needs:
+
+- **Text Message Forwarding** enabled on the iPhone for this Mac (Settings → Apps → Messages → Text Message Forwarding)
+- **Full Disk Access** for the app that launches `banktivity-sync` (System Settings → Privacy & Security → Full Disk Access → Terminal, iTerm, …). From launchd, grant it to the `java` binary instead
+- `otp.sender` on the site: the sender exactly as shown in Messages
+- `otp.keyword`, optionally: a text the SMS contains (case-insensitive). Needed when other messages share the sender: in Singapore, SMS from unregistered overseas senders such as Royal London all arrive as `Likely-SCAM`
+
+The newest unused message from the sender, received in the last 2 minutes, is searched for a 6-digit code. Messages is polled every 2 seconds for up to 3 minutes. The database is opened read-only, only that sender's messages are queried, and message text is never logged.
+
+Without `otp.sender`, without access to the database, or when no code arrives, the code is asked on the terminal, one site at a time. With `--otp-file` it is read from a file instead: `/tmp/ge-otp.txt` for Great Eastern, `/tmp/rl-otp.txt` for Royal London.
+
+### Price sync
+
+Prices are written once every site has been read, after the transactions, as creating a trade may write its own price for that day. A dry run writes no price.
+
+- **Unchanged prices are not written.** A price equal to the security's latest one in Banktivity, on or before its date, is left out, so a day without an entry means the price was the same, or there was no run. If the latest price can't be read, the price is written anyway.
+- **The last run of the day wins.** A different price Banktivity has for the date is replaced, including one typed by hand. Other days aren't touched, except those of prices still pending from an earlier run.
+- **Banktivity must be closed.** The run stops at the start if it's open. If you open it during the run, it asks: `Banktivity is open — quit it and press Enter to sync prices, or type s to skip:`.
+- **Pending prices.** Prices that couldn't be written (skipped, Banktivity open with no terminal to answer, a `banktivity-cli` error, or Ctrl-C during the import) are kept in `pending-prices.json` next to `banktivity-sync.json`, and written on a later run that isn't a dry run. The file is deleted once empty; an unreadable one is moved to `pending-prices.json.corrupt`. They don't make the run fail.
+
+The log ends with the number of prices imported, updated, unchanged and left pending. Check that Banktivity's sync carries the prices to your other devices.
 
 ### Currency defaults
 
@@ -398,6 +442,8 @@ java -jar banktivity-sync-<VERSION>.jar --json=<path/to/config.json> [options]
 | `--days=<n>` | Only include transactions from the last `n` days |
 | `--date=<yyyy-MM-dd>` | Only include transactions on or after this date |
 | `--browser=<name>` | Browser to use: `chrome` (default, headless), `firefox` (headless), `safari` (visible window — useful as fallback) |
+| `--otp-messages` | Read SMS one-time passwords from the Messages app. The script always passes it. See [One-time passwords by SMS](#one-time-passwords-by-sms) |
+| `--otp-file` | When a code has to be given by hand, read it from `/tmp/ge-otp.txt` or `/tmp/rl-otp.txt` instead of the terminal |
 | `--headed` | Show the Chrome/Firefox browser windows instead of running headless |
 | `--sequential` | Read the sites one at a time instead of all at once. Always the case with Safari, which allows only one automated window |
 | `--screenshots=<dir>` | Directory where error screenshots are saved on scraping failure. Defaults to `~/Downloads` |
@@ -547,6 +593,8 @@ The service impls (`service/scrapers/impl/`) are thin orchestrators (~30-55 line
 | CreditMut | `CreditMutLoginPage`, `CreditMutDownloadPage` |
 | Metro | `MetroLoginPage`, `MetroSecurityPage`, `MetroAccountsPage` |
 | UOB | `UOBLoginPage`, `UOBAccountsPage`, `UOBTransactionsPage` |
+
+The price sites are in `service/sites/prices/`, with their page objects in `pages/`. What they read is matched to the configured funds by `FundMatcher`, and written by `PriceSyncService` (`service/prices/`).
 
 Investment accounts have a service of their own, `InvestmentService` in `service/investment/`, with one implementation per bank that has them: `OCBCInvestmentServiceImpl` for now. The bank's scraper calls it once logged in. What comes after is the same for every bank: `InvestmentPlanner` for the import plan, and `HoldingsComparison`.
 

@@ -1,0 +1,40 @@
+package org.lolobored.banktivitysync.service.sites.prices;
+
+import java.nio.file.Path;
+import org.lolobored.banktivitysync.model.config.Site;
+import org.lolobored.banktivitysync.service.otp.OtpGate;
+import org.lolobored.banktivitysync.service.sites.SiteResult;
+import org.lolobored.banktivitysync.service.sites.SiteService;
+import org.lolobored.banktivitysync.service.sites.Wanted;
+import org.lolobored.banktivitysync.service.sites.prices.pages.RoyalLondonFundPage;
+import org.lolobored.banktivitysync.service.sites.prices.pages.RoyalLondonLoginPage;
+import org.openqa.selenium.WebDriver;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+/** The fund prices of Royal London policies. */
+@Service
+public class RoyalLondonService implements SiteService {
+
+  private static final Logger logger = LoggerFactory.getLogger(RoyalLondonService.class);
+
+  private final OtpGate otpGate;
+
+  public RoyalLondonService(OtpGate otpGate) {
+    this.otpGate = otpGate;
+  }
+
+  @Override
+  public SiteResult download(WebDriver driver, Site site, Path downloads, Wanted wanted)
+      throws InterruptedException {
+    logger.info("Logging in to Royal London...");
+    Site.Otp otp = site.getOtp() == null ? new Site.Otp(null, null) : site.getOtp();
+    RoyalLondonLoginPage loginPage =
+        new RoyalLondonLoginPage(driver, site.getWaitTime(), otpGate, otp.sender(), otp.keyword());
+    loginPage.login(site.getUrl(), site.getUsername(), site.getPassword());
+
+    RoyalLondonFundPage fundPage = new RoyalLondonFundPage(driver, site.getWaitTime());
+    return PolicyPrices.read(site, fundPage::readFunds);
+  }
+}

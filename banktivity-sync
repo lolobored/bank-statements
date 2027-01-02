@@ -171,4 +171,5 @@ for arg in "$@"; do
 done
 
 echo "Running $(basename "$JAR") with: $@"
-java -jar "$JAR" --json="$JSON" "${ARGS[@]}"
+# --otp-messages: read SMS OTP codes from the Messages app (falls back to the terminal)
+java -jar "$JAR" --json="$JSON" --otp-messages "${ARGS[@]}"
