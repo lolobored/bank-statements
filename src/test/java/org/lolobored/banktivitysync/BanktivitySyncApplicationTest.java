@@ -25,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.ImportResult;
+import org.lolobored.banktivitysync.model.banktivity.PendingPrice;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.model.config.Site;
@@ -41,6 +42,7 @@ import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationServic
 import org.lolobored.banktivitysync.service.directimport.DirectImporter;
 import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
+import org.lolobored.banktivitysync.service.prices.PendingPrices;
 import org.lolobored.banktivitysync.service.rules.CategorizationService;
 import org.lolobored.banktivitysync.service.rules.Categorizer;
 import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
@@ -264,7 +266,7 @@ class BanktivitySyncApplicationTest {
     Files.writeString(vault.resolve("core.sql"), "original");
     when(writer.vault()).thenReturn(vault);
     when(writer.canImport()).thenReturn(true);
-    if (prices.isEmpty()) when(writer.importAll(any())).thenReturn(List.of(1L));
+    when(writer.importAll(any())).thenReturn(List.of(1L));
 
     ReflectionTestUtils.setField(application, "transactionDeduplicationService", dedup);
     ReflectionTestUtils.setField(application, "categorizationService", categorization);
@@ -347,19 +349,16 @@ class BanktivitySyncApplicationTest {
   }
 
   @Test
-  void pricesArePendingBeforeTheImportStarts() throws Exception {
-    AtomicBoolean checked = new AtomicBoolean();
-    List<FundPrice> prices = List.of(examplePrice());
-    when(writer.importAll(any()))
-        .thenAnswer(invocation -> {
-          // an interruption from here on must not lose the prices
-          checked.set(Files.exists(directory.resolve("pending-prices.json")));
-          return List.of(1L);
-        });
+  void pricesStayPendingWhenTheRunIsInterruptedWhileTheImportIsPrepared() {
+    AtomicBoolean interrupted = new AtomicBoolean();
 
-    importOneTransaction(new AtomicBoolean(), () -> {}, prices);
+    assertThatThrownBy(() ->
+            importOneTransaction(interrupted, () -> interrupted.set(true), List.of(examplePrice())))
+        .hasMessageContaining("interrupted");
 
-    assertThat(checked).isTrue();
+    assertThat(new PendingPrices(directory.resolve("pending-prices.json")).load())
+        .containsExactly(new PendingPrice("exgr", LocalDate.of(2027, 1, 1), new BigDecimal("1.5")));
+    assertThat(directory.resolve("banktivity-imports")).doesNotExist();
   }
 
   private static FundPrice examplePrice() {

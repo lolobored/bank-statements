@@ -283,6 +283,11 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       SiteRunner.Outcome outcome = SiteRunner.run(tasks, sequential);
       // what was read may be incomplete
       stopIfInterrupted();
+      PriceSyncService priceSync = priceSync(args);
+      if (!dryRun) {
+        // from here on, stopping the run must not lose them
+        priceSync.keep(outcome.prices());
+      }
 
       // keep going even if some banks fail
       if (!outcome.problems().isEmpty()) {
@@ -350,9 +355,6 @@ public class BanktivitySyncApplication implements ApplicationRunner {
         logger.info("Dry run: nothing was written to Banktivity");
       } else {
         stopIfInterrupted();
-        PriceSyncService priceSync = priceSync(args);
-        // before the import: they must not be lost if the run stops during it
-        priceSync.keep(outcome.prices());
         succeeded =
             importIntoBanktivity(plan, accountSettings, dedupReport, importDirectory(args))
                 && unreadableAccounts(dedupReport).isEmpty()

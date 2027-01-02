@@ -180,7 +180,7 @@ Prices are written once every site has been read, after the transactions, as cre
 - **Unchanged prices are not written.** A price equal to the security's latest one in Banktivity, on or before its date, is left out, so a day without an entry means the price was the same, or there was no run. If the latest price can't be read, the price is written anyway.
 - **The last run of the day wins.** A different price Banktivity has for the date is replaced, including one typed by hand. Other days aren't touched, except those of prices still pending from an earlier run.
 - **Banktivity must be closed.** The run stops at the start if it's open. If you open it during the run, it asks: `Banktivity is open — quit it and press Enter to sync prices, or type s to skip:`.
-- **Pending prices.** Prices that couldn't be written (skipped, Banktivity open with no terminal to answer, a `banktivity-cli` error, or Ctrl-C during the import) are kept in `pending-prices.json` next to `banktivity-sync.json`, and written on a later run that isn't a dry run. The file is deleted once empty; an unreadable one is moved to `pending-prices.json.corrupt`. They don't make the run fail.
+- **Pending prices.** Prices that couldn't be written (skipped, Banktivity open with no terminal to answer, a `banktivity-cli` error, or Ctrl-C once the sites have been read) are kept in `pending-prices.json` next to `banktivity-sync.json`, and written on a later run that isn't a dry run. The file is deleted once empty; an unreadable one is moved to `pending-prices.json.corrupt`. They don't make the run fail.
 
 The log ends with the number of prices imported, updated, unchanged and left pending. Check that Banktivity's sync carries the prices to your other devices.
 

@@ -9,6 +9,7 @@ import org.openqa.selenium.JavascriptExecutor;
 import org.openqa.selenium.Keys;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
+import org.openqa.selenium.WebDriverException;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.interactions.Actions;
 import org.openqa.selenium.support.ui.ExpectedConditions;
@@ -69,8 +70,8 @@ public class GreatEasternLoginPage {
     dismissConsentIfPresent();
 
     JavascriptExecutor js = (JavascriptExecutor) driver;
-    jsSetInputValue(js, driver.findElement(USERNAME_FIELD), username);
-    jsSetInputValue(js, driver.findElement(PASSWORD_FIELD), password);
+    jsSetInputValue(js, driver.findElement(USERNAME_FIELD), username, "filling in the username");
+    jsSetInputValue(js, driver.findElement(PASSWORD_FIELD), password, "filling in the password");
     js.executeScript("arguments[0].click();", driver.findElement(CONTINUE_BUTTON));
     logger.info("GE credentials submitted");
 
@@ -152,8 +153,11 @@ public class GreatEasternLoginPage {
   }
 
   // Uses the native HTMLInputElement value setter so Angular/React change detection fires.
-  private void jsSetInputValue(JavascriptExecutor js, WebElement element, String value) {
-    js.executeScript(
+  private void jsSetInputValue(
+      JavascriptExecutor js, WebElement element, String value, String step) {
+    executeWithSecret(
+        js,
+        step,
         "var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;"
             + "nativeSetter.call(arguments[0], arguments[1]);"
             + "arguments[0].dispatchEvent(new Event('input', {bubbles: true}));"
@@ -164,7 +168,9 @@ public class GreatEasternLoginPage {
 
   // Simulates real keystrokes for OTP digit boxes (keydown/keypress/value/input/keyup).
   private void jsTypeOtpDigit(JavascriptExecutor js, WebElement element, String digit) {
-    js.executeScript(
+    executeWithSecret(
+        js,
+        "typing the code",
         "var el = arguments[0]; var d = arguments[1];"
             + "var kc = d.charCodeAt(0);"
             + "el.focus();"
@@ -175,5 +181,19 @@ public class GreatEasternLoginPage {
             + "el.dispatchEvent(new KeyboardEvent('keyup', {key: d, code: 'Digit'+d, keyCode: kc, which: kc, bubbles: true}));",
         element,
         digit);
+  }
+
+  /**
+   * For a script given a secret: Selenium quotes a failing script's arguments in its exception, so
+   * neither its message nor the exception itself is passed on.
+   */
+  private void executeWithSecret(
+      JavascriptExecutor js, String step, String script, WebElement element, String secret) {
+    try {
+      js.executeScript(script, element, secret);
+    } catch (WebDriverException e) {
+      throw new IllegalStateException(
+          "Great Eastern login failed while " + step + " (" + e.getClass().getSimpleName() + ")");
+    }
   }
 }
