@@ -438,7 +438,7 @@ The matching driver (chromedriver / geckodriver) is resolved automatically by Se
 
 ### Keeping up to date
 
-The script updates itself automatically on every run. If the [GitHub CLI](https://cli.github.com) (`gh`) is installed and authenticated, it checks for a newer jar on GitHub Releases, downloads it, removes the old one, and then proceeds with the run as normal. If `gh` is not available or there is no network, it silently skips the check and runs with whatever jar is already present. If the download of a newer jar fails, it says so and runs the installed version.
+The script updates itself automatically on every run. If the [GitHub CLI](https://cli.github.com) (`gh`) is installed and authenticated, it checks for a newer release on GitHub, installs its jar and its script, removes the older jars, and then proceeds with the run as normal. If `gh` is not available or there is no network, it silently skips the check and runs with whatever jar is already present. The jar and the script are downloaded to a temporary folder first and installed together: if anything fails or the run is stopped meanwhile, the installed version stays as it is and the next run tries again.
 
 It updates `banktivity-cli` the same way, from the fork's releases, which follow the original project once its tests pass. A build that fails its checksum or doesn't run isn't installed, and the current one is kept.
 
