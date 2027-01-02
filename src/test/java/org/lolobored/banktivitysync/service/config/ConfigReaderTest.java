@@ -36,7 +36,7 @@ class ConfigReaderTest {
   void sitesHaveTheirOwnWaitTimeAndUrl() throws Exception {
     List<Site> sites = read("{\"great eastern\": {}, \"royal london\": {}, \"revolut\": {}}");
 
-    assertThat(sites).extracting(Site::getWaitTime).containsExactly(120, 45, 60);
+    assertThat(sites).extracting(Site::getWaitTime).containsExactly(120, 120, 60);
     assertThat(sites)
         .extracting(Site::getUrl)
         .containsExactly(

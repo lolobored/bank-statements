@@ -26,7 +26,7 @@ public enum KnownSite {
       true),
   GREAT_EASTERN(
       "great eastern", "https://uip.greateasternlife.com/econnect-new/#/login", 120, true, true),
-  ROYAL_LONDON("royal london", "https://loading.royallondon.com/", 45, true, true),
+  ROYAL_LONDON("royal london", "https://loading.royallondon.com/", 120, true, true),
   REVOLUT("revolut", null, 60, false, false),
   YAHOO("yahoo", null, 60, false, false);
 
