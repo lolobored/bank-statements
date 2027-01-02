@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.lolobored.banktivitysync.service.dividends.DividendRow;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.openqa.selenium.By;
@@ -26,8 +27,11 @@ import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebDriver.Navigation;
 import org.openqa.selenium.WebElement;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 /** What the fund pages make of what their scripts return; the scripts need a real page. */
+@ExtendWith(OutputCaptureExtension.class)
 class FundPagesTest {
 
   private final WebDriver driver =
@@ -184,8 +188,20 @@ class FundPagesTest {
   }
 
   @Test
-  void greatEasternTableWithoutDividends() {
+  void greatEasternTableWithoutDividends(CapturedOutput output) {
     assertThat(greatEasternDividendsOf(List.of())).isEmpty();
+
+    assertThat(output).contains("WARN", "no dividend after 1 seconds");
+  }
+
+  @Test
+  void greatEasternLogsNoPolicyNumber(CapturedOutput output) {
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenReturn("clicked", List.of(row("Fund A", "1")));
+
+    new GreatEasternFundPage(driver, 1, "https://example.test/dashboard").readFunds("0123456789");
+
+    assertThat(output).contains("Found 1 fund rows").doesNotContain("0123456789");
   }
 
   @Test

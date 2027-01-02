@@ -67,46 +67,67 @@ public class GreatEasternFundPage {
           + "}"
           + "return result;";
 
-  // The rows of every table whose header row has the three titles, each in a cell of its own: a
-  // table used for the page's layout has them all in one. Null without such a table.
+  // The rows of every table with a header row that has the three titles, each in a cell of its own:
+  // a table used for the page's layout has them all in one.
   // Only a screenshot of this table was seen (January 2027), not its HTML, so:
   // - titles are compared without spaces and case, in th or td cells
   // - textContent is read, as the section may be collapsed
-  // - columns are counted with colSpan
+  // - columns are counted with colSpan and rowSpan. A fund may span rows, but a method or payment
+  //   that does is left blank, which is reported: whose it is isn't sure
   // - a row with a single cell is a message such as "No records found"
+  // Empty only when such a message is all there is. Null when nothing is understood: no such table,
+  // or titles without any row, which may be in another table.
   private static final String EXTRACT_DIVIDENDS_JS =
       "var titles = ['fundname', 'disbursementmethod', 'paymentamount'];"
-          + "function texts(row) {"
-          + "  var result = [];"
-          + "  for (var i = 0; i < row.cells.length; i++) {"
-          + "    result.push(row.cells[i].textContent.trim());"
-          + "    for (var s = 1; s < row.cells[i].colSpan; s++) result.push('');"
-          + "  }"
-          + "  return result;"
-          + "}"
           + "function plain(text) { return text.replace(/\\s+/g, '').toLowerCase(); }"
           + "var tables = document.querySelectorAll('table');"
-          + "var result = null;"
+          + "var result = []; var message = false; var titlesOnly = false;"
           + "for (var t = 0; t < tables.length; t++) {"
-          + "  var columns = null; var header = null;"
+          + "  var columns = null; var header = null; var understood = false;"
+          + "  var section = null; var spans = [];"
           + "  for (var r = 0; r < tables[t].rows.length; r++) {"
           + "    var row = tables[t].rows[r];"
-          + "    var cells = texts(row);"
+          + "    if (row.parentNode !== section) { section = row.parentNode; spans = []; }"
+          + "    var cells = []; var spanned = [];"
+          + "    for (var c = 0, next = 0; next < row.cells.length || c < spans.length; c++) {"
+          + "      if (spans[c] && spans[c].left > 0) {"
+          + "        spans[c].left--; cells[c] = spans[c].text; spanned[c] = true;"
+          + "      } else if (next < row.cells.length) {"
+          + "        var cell = row.cells[next++];"
+          + "        for (var s = 0; s < cell.colSpan; s++) {"
+          + "          cells[c + s] = s === 0 ? cell.textContent.trim() : '';"
+          + "          spans[c + s] = { left: (cell.rowSpan || Infinity) - 1, text: cells[c + s] };"
+          + "        }"
+          + "        c += cell.colSpan - 1;"
+          + "      } else {"
+          + "        cells[c] = '';"
+          + "      }"
+          + "    }"
           + "    var names = cells.map(plain);"
           + "    if (!columns) {"
           + "      var found = titles.map(function(title) {"
           + "        return names.findIndex(function(name) { return name.indexOf(title) >= 0; });"
           + "      });"
           + "      if (found.indexOf(-1) < 0 && new Set(found).size === titles.length) {"
-          + "        columns = found; header = names.join('|'); result = result || [];"
+          + "        columns = found; header = names.join('|');"
           + "      }"
-          + "    } else if (row.cells.length > 1 && names.join('|') !== header) {"
-          + "      result.push({ fund: cells[columns[0]] || '', method: cells[columns[1]] || '',"
-          + "        payment: cells[columns[2]] || '' });"
+          + "      continue;"
           + "    }"
+          + "    var onlyTitles = Array.from(row.cells).every(function(x) { return x.tagName === 'TH'; });"
+          + "    if (onlyTitles || names.join('|') === header || names.join('') === '') continue;"
+          + "    understood = true;"
+          + "    if (row.cells.length === 1 && spanned.length === 0) {"
+          + "      if (names.join('').indexOf('directcredit') < 0) { message = true; continue; }"
+          + "      result.push({ fund: cells.join(''), method: '', payment: '' });"
+          + "      continue;"
+          + "    }"
+          + "    result.push({ fund: cells[columns[0]] || '',"
+          + "      method: spanned[columns[1]] ? '' : cells[columns[1]] || '',"
+          + "      payment: spanned[columns[2]] ? '' : cells[columns[2]] || '' });"
           + "  }"
+          + "  if (columns && !understood) titlesOnly = true;"
           + "}"
-          + "return result;";
+          + "return result.length || (message && !titlesOnly) ? result : null;";
 
   private static final int MAX_DIVIDENDS_WAIT_SECONDS = 10;
 
@@ -130,7 +151,7 @@ public class GreatEasternFundPage {
   /**
    * The dividends on the page that {@link #readFunds} left open.
    *
-   * @throws RuntimeException when it has no table of them
+   * @throws RuntimeException when it has no table of them, or one that isn't understood
    */
   public List<DividendRow> readDividends() {
     List<Map<String, String>> rows;
@@ -147,8 +168,12 @@ public class GreatEasternFundPage {
     }
     if (rows == null) {
       throw new RuntimeException(
-          "No \"Dividend/Coupon Information\" table with the expected columns: page structure may"
-              + " have changed.");
+          "The \"Dividend/Coupon Information\" table is missing or can't be understood: page"
+              + " structure may have changed.");
+    }
+    if (rows.isEmpty()) {
+      logger.warn(
+          "The dividend table shows no dividend after {} seconds", dividendsWait.toSeconds());
     }
     logger.info("Found {} dividend rows", rows.size());
     return rows.stream()
@@ -176,7 +201,7 @@ public class GreatEasternFundPage {
     wait.until(
         ExpectedConditions.presenceOfElementLocated(By.cssSelector("span.cv-footer--view-all")));
 
-    logger.info("Clicking 'View Policy Details' for policy [{}]...", policyNumber);
+    logger.info("Clicking 'View Policy Details'...");
     String result = (String) js.executeScript(CLICK_VIEW_DETAILS_JS, policyNumber);
     if ("not-found".equals(result)) {
       throw new RuntimeException(
@@ -186,7 +211,7 @@ public class GreatEasternFundPage {
     }
 
     wait.until(ExpectedConditions.urlContains("policy-details-in"));
-    logger.info("Policy details page loaded for policy [{}]", policyNumber);
+    logger.info("Policy details page loaded");
   }
 
   @SuppressWarnings("unchecked")
@@ -209,7 +234,7 @@ public class GreatEasternFundPage {
               + "] — page structure may have changed.");
     }
 
-    logger.info("Found {} fund rows on policy [{}] details page", rows.size(), policyNumber);
+    logger.info("Found {} fund rows on the policy details page", rows.size());
 
     return rows.stream()
         .map(row ->

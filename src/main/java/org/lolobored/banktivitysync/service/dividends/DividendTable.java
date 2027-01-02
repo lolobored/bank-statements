@@ -8,11 +8,13 @@ import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.service.prices.FundMatcher;
 import org.lolobored.banktivitysync.utils.Failures;
@@ -21,7 +23,7 @@ import org.lolobored.banktivitysync.utils.Failures;
 public final class DividendTable {
 
   /** A bank credits a dividend at most this long after its payment date. */
-  private static final int MAX_DAYS = 21;
+  public static final int MAX_DAYS = 21;
 
   /** Non-breaking spaces included. */
   private static final Pattern SPACES = Pattern.compile("(?U)\\s+");
@@ -53,17 +55,25 @@ public final class DividendTable {
    */
   public static Result read(Account policy, List<DividendRow> rows, LocalDate today) {
     List<PolicyDividend> dividends = new ArrayList<>();
-    List<String> problems = new ArrayList<>();
     // the page may hold its table twice
-    Set<DividendRow> seen = new HashSet<>();
+    Set<String> problems = new LinkedHashSet<>();
     for (DividendRow row : rows) {
-      String method = withoutSpaces(row.method());
-      String paid = withoutSpaces(row.payment());
-      if (!method.toUpperCase(Locale.ROOT).contains("DIRECTCREDIT")) continue;
-      if (!seen.add(new DividendRow(FundMatcher.normalized(row.fund()), method, paid))) continue;
-
       String fund = shown(row.fund(), policy);
-      Payment payment = payment(paid);
+      if (!isUnderstood(row)) {
+        problems.add(
+            policy.describeInvestment()
+                + ": a row of the dividend table can't be understood: ["
+                + fund
+                + "] ["
+                + shown(row.method(), policy)
+                + "] ["
+                + shown(row.payment(), policy)
+                + "]");
+        continue;
+      }
+      if (!isDirectCredit(row.method())) continue;
+
+      Payment payment = payment(withoutSpaces(row.payment()));
       if (payment == null) {
         problems.add(
             policy.describeInvestment()
@@ -76,14 +86,17 @@ public final class DividendTable {
       }
       List<String> symbols = symbols(policy, row.fund());
       if (symbols.size() == 1) {
-        dividends.add(
+        PolicyDividend dividend =
             new PolicyDividend(
                 policy.getId(),
                 policy.getBanktivityAccount(),
                 symbols.get(0),
                 payment.amount(),
                 payment.currency(),
-                payment.date()));
+                payment.date());
+        if (dividends.stream().noneMatch(other -> isSame(other, dividend))) {
+          dividends.add(dividend);
+        }
       } else if (!payment.date().isBefore(today.minusDays(MAX_DAYS))) {
         problems.add(
             policy.describeInvestment()
@@ -100,7 +113,27 @@ public final class DividendTable {
                 + " in the config");
       }
     }
-    return new Result(dividends, problems);
+    return new Result(dividends, List.copyOf(problems));
+  }
+
+  /** Whether the cells can be those of their columns. */
+  private static boolean isUnderstood(DividendRow row) {
+    return Stream.of(row.fund(), row.method(), row.payment())
+            .noneMatch(text -> withoutSpaces(text).isEmpty())
+        && !isDirectCredit(row.fund())
+        && !isDirectCredit(row.payment());
+  }
+
+  private static boolean isDirectCredit(String text) {
+    return withoutSpaces(text).toUpperCase(Locale.ROOT).contains("DIRECTCREDIT");
+  }
+
+  /** Two dividends of one policy. 50.25 and 50.250 are the same amount. */
+  private static boolean isSame(PolicyDividend one, PolicyDividend other) {
+    return one.symbol().equalsIgnoreCase(other.symbol())
+        && one.amount().compareTo(other.amount()) == 0
+        && one.currency().equals(other.currency())
+        && one.paid().equals(other.paid());
   }
 
   /** The different symbols configured for the fund of this full name. */

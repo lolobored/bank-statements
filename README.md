@@ -184,8 +184,8 @@ A Great Eastern policy with a `banktivityAccount` has its dividends imported int
 Dividends are read from the policy's *Dividend/Coupon Information* table. Only `DIRECT CREDIT` ones count: reinvested ones are left out. The summary at the end of the run lists:
 
 - a dividend paid in the last 21 days, or to be paid, by a fund that isn't in the policy's `funds`
-- a payment that can't be read
-- a table that isn't found. The policy's prices are still written
+- a row or a payment that can't be understood
+- a table that is missing or can't be understood. The policy's prices are still written
 
 ### Currency defaults
 

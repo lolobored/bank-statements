@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.lolobored.banktivitysync.model.config.Account;
 
@@ -83,16 +84,55 @@ class DividendTableTest {
   }
 
   @Test
-  void twoFundsOfOneSymbolAreTwoDividends() {
+  void aDividendWhoseMethodIsWordedDifferentlyIsStillOne() {
     DividendTable.Result result =
-        DividendTable.read(
-            policy(Map.of(FUND, "glsif", "GreatLink Former Fund", "glsif")),
-            List.of(
-                new DividendRow(FUND, METHOD, PAYMENT),
-                new DividendRow("GreatLink Former Fund", METHOD, PAYMENT)),
-            PAID);
+        read(
+            new DividendRow(FUND, METHOD, PAYMENT),
+            new DividendRow(FUND, "DIRECT CREDIT to your bank", "50.250 SGD21 Dec 2026"));
 
-    assertThat(result.dividends()).containsExactly(dividend("50.25"), dividend("50.25"));
+    assertThat(result.dividends()).containsExactly(dividend("50.25"));
+  }
+
+  @Test
+  void anotherAmountCurrencyOrDateIsAnotherDividend() {
+    DividendTable.Result result =
+        read(
+            new DividendRow(FUND, METHOD, PAYMENT),
+            new DividendRow(FUND, METHOD, "50.26 SGD21 Dec 2026"),
+            new DividendRow(FUND, METHOD, "50.25 USD21 Dec 2026"),
+            new DividendRow(FUND, METHOD, "50.25 SGD22 Dec 2026"));
+
+    assertThat(result.dividends()).hasSize(4);
+    assertThat(result.problems()).isEmpty();
+  }
+
+  /** What is left of a row whose cells aren't where the titles say. */
+  @ParameterizedTest
+  @CsvSource(
+      value = {
+        "GreatLink Sample Income Fund, '', 50.25 SGD21 Dec 2026",
+        "GreatLink Sample Income Fund, ' ', 50.25 SGD21 Dec 2026",
+        "GreatLink Sample Income Fund, 0.50%REINVESTMENT, ''",
+        "16 Dec 2026, 0.900 SGD, ''",
+        "'', 0.50%DIRECT CREDIT, 50.25 SGD21 Dec 2026",
+        "0.50%Direct Credit, 0.900 SGD, 50.25 SGD21 Dec 2026",
+        "GreatLink Sample Income Fund, 1234.56, 0.50%DIRECT CREDIT"
+      })
+  void aRowThatIsNotUnderstoodIsAProblemAndTheOthersAreKept(
+      String fund, String method, String payment) {
+    DividendTable.Result result =
+        // long after the payment: it must not be taken for an old dividend
+        read(
+            PAID.plusYears(1),
+            new DividendRow(fund, method, payment),
+            new DividendRow(FUND, METHOD, PAYMENT));
+
+    assertThat(result.dividends()).containsExactly(dividend("50.25"));
+    assertThat(result.problems())
+        .singleElement()
+        .asString()
+        .contains(
+            "can't be understood", "[life insurance]", "[" + method.replace("\u00a0", "") + "]");
   }
 
   @Test
@@ -158,10 +198,11 @@ class DividendTableTest {
     DividendTable.Result result =
         read(
             new DividendRow("Other Fund " + NUMBER, METHOD, PAYMENT),
-            new DividendRow(FUND, METHOD, "pending for 0123-456-789"));
+            new DividendRow(FUND, METHOD, "pending for 0123-456-789"),
+            new DividendRow("Policy " + NUMBER, "", "0123 456 789"));
 
     assertThat(result.problems())
-        .hasSize(2)
+        .hasSize(3)
         .allSatisfy(problem -> assertThat(problem).contains("***").doesNotContain("456"));
     assertThat(dividend("50.25").toString())
         .contains("life insurance", "glsif", "50.25", "SGD", "2026-12-21")
