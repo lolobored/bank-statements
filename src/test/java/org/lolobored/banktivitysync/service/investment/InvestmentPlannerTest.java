@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.InvestmentPosition;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
+import org.lolobored.banktivitysync.service.dividends.impl.DividendServiceImpl;
 import org.lolobored.banktivitysync.service.investment.ocbc.WealthMapper;
 import org.lolobored.banktivitysync.service.investment.ocbc.WealthRow;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
@@ -25,6 +26,7 @@ class InvestmentPlannerTest {
   private static final Map<String, String> SYMBOLS = Map.of("Example Income Fund", "EXMPL");
 
   private final ImportPlan plan = new ImportPlan();
+  private final InvestmentPlanner planner = new InvestmentPlanner(new DividendServiceImpl());
 
   @Test
   void sale() {
@@ -48,6 +50,31 @@ class InvestmentPlannerTest {
                         new NewTransaction.Security(
                             "EXMPL", dec("100"), dec("10.0000"), dec("5.00"))))));
     assertThat(plan.toMarkdown()).contains("| Sell EXMPL | 100 | 10.0000 | 5.00 |");
+  }
+
+  @Test
+  void aDividendStaysInTheInvestmentAccount() {
+    planned(cash("REF1", "Dividends", "Example Income Fund", "7"));
+
+    assertThat(plan.getReady())
+        .singleElement()
+        .satisfies(r -> {
+          assertThat(r.account()).isEqualTo(FUNDS);
+          assertThat(r.category()).isEqualTo("Investment Income");
+          assertThat(r.transaction().getLabel()).isEqualTo("REF1 Dividends");
+          assertThat(r.toCreate())
+              .isEqualTo(
+                  new NewTransaction(
+                      DAY,
+                      "Dividend EXMPL",
+                      null,
+                      List.of(
+                          new NewTransaction.Line(
+                              FUNDS,
+                              dec("7"),
+                              "REF1 Dividends",
+                              new NewTransaction.Security("EXMPL", null, null, null)))));
+        });
   }
 
   @Test
@@ -121,7 +148,7 @@ class InvestmentPlannerTest {
     plan.account(FUNDS, "SGD");
     InvestmentPlanner.toStatement("wealth-1", "SGD", download)
         .getTransactions()
-        .forEach(tx -> InvestmentPlanner.add(plan, FUNDS, tx, SAVINGS));
+        .forEach(tx -> planner.add(plan, FUNDS, tx, SAVINGS));
   }
 
   private static InvestmentDownload holdings(String cash, Map<String, BigDecimal> units) {

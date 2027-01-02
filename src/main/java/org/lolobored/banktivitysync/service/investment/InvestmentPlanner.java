@@ -6,19 +6,24 @@ import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.config.Account;
+import org.lolobored.banktivitysync.service.dividends.DividendService;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Categorised;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Dividend;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Sell;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Transfer;
 import org.lolobored.banktivitysync.service.rules.ImportPlan;
 import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
+import org.springframework.stereotype.Service;
 
 /** Takes an investment account's entries through the steps every download goes through. */
-public final class InvestmentPlanner {
+@Service
+public class InvestmentPlanner {
 
-  static final String DIVIDEND_CATEGORY = "Investment Income";
+  private final DividendService dividendService;
 
-  private InvestmentPlanner() {}
+  public InvestmentPlanner(DividendService dividendService) {
+    this.dividendService = dividendService;
+  }
 
   public static Statement toStatement(
       String accountNumber, String currency, InvestmentDownload download) {
@@ -46,17 +51,10 @@ public final class InvestmentPlanner {
    *
    * @param cashAccount the account such a transfer is most likely with, or null when unknown
    */
-  public static void add(ImportPlan plan, String account, Transaction tx, String cashAccount) {
+  public void add(ImportPlan plan, String account, Transaction tx, String cashAccount) {
     InvestmentEntry entry = tx.getInvestment();
     switch (entry) {
-      case Dividend d ->
-          ready(
-              plan,
-              account,
-              tx,
-              "Dividend " + d.symbol(),
-              DIVIDEND_CATEGORY,
-              new NewTransaction.Security(d.symbol(), null, null, null));
+      case Dividend d -> dividendService.planReceived(plan, account, tx, d);
       case Sell s ->
           ready(
               plan,

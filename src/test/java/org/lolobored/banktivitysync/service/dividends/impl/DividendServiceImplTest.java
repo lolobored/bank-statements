@@ -11,11 +11,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.service.dividends.DividendMatches;
 import org.lolobored.banktivitysync.service.dividends.DividendService;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry;
+import org.lolobored.banktivitysync.service.rules.ImportPlan;
 
 class DividendServiceImplTest {
 
@@ -26,6 +28,7 @@ class DividendServiceImplTest {
   private static final LocalDate TODAY = LocalDate.of(2027, 1, 2);
 
   private final DividendService service = new DividendServiceImpl();
+  private final ImportPlan plan = new ImportPlan();
 
   private static Account policy(String number) {
     Account policy = new Account();
@@ -254,5 +257,31 @@ class DividendServiceImplTest {
     DividendMatches matches = match(List.of(dividend()), statement(Statement.CREDIT_CARD, "SGD"));
 
     assertThat(matches.expected()).isEmpty();
+  }
+
+  @Test
+  void aReceivedDividendIsPlannedWhereItsCashIs() {
+    InvestmentEntry.Dividend dividend =
+        new InvestmentEntry.Dividend("REF1", PAID, new BigDecimal("7.00"), "exmpl");
+    Transaction tx = credit("7.00", PAID, "REF1 Dividends");
+
+    service.planReceived(plan, "ocbc funds", tx, dividend);
+
+    assertThat(plan.getReady())
+        .containsExactly(
+            new ImportPlan.Ready(
+                "ocbc funds",
+                tx,
+                new NewTransaction(
+                    PAID,
+                    "Dividend exmpl",
+                    null,
+                    List.of(
+                        new NewTransaction.Line(
+                            "ocbc funds",
+                            new BigDecimal("7.00"),
+                            "REF1 Dividends",
+                            new NewTransaction.Security("exmpl", null, null, null)))),
+                "Investment Income"));
   }
 }

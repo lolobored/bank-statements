@@ -12,15 +12,20 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.lolobored.banktivitysync.model.Statement;
 import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.service.dividends.DividendMatches;
 import org.lolobored.banktivitysync.service.dividends.DividendService;
 import org.lolobored.banktivitysync.service.dividends.DividendTable;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
+import org.lolobored.banktivitysync.service.investment.InvestmentEntry;
+import org.lolobored.banktivitysync.service.rules.ImportPlan;
 import org.springframework.stereotype.Service;
 
 @Service
 public class DividendServiceImpl implements DividendService {
+
+  private static final String CATEGORY = "Investment Income";
 
   /**
    * A credit of one or more policies.
@@ -77,6 +82,32 @@ public class DividendServiceImpl implements DividendService {
                 .toList()
             : List.of();
     return new DividendMatches(matched, unclear, expected);
+  }
+
+  @Override
+  public void planReceived(
+      ImportPlan plan, String account, Transaction tx, InvestmentEntry.Dividend dividend) {
+    NewTransaction.Security fund = new NewTransaction.Security(dividend.symbol(), null, null, null);
+    addReady(
+        plan,
+        account,
+        tx,
+        dividend.symbol(),
+        List.of(new NewTransaction.Line(account, tx.getAmount(), tx.getLabel(), fund)));
+  }
+
+  private static void addReady(
+      ImportPlan plan,
+      String account,
+      Transaction tx,
+      String symbol,
+      List<NewTransaction.Line> lines) {
+    plan.addReady(
+        new ImportPlan.Ready(
+            account,
+            tx,
+            new NewTransaction(tx.getDate(), "Dividend " + symbol, null, lines),
+            CATEGORY));
   }
 
   /** What finds each policy's number in a bank's text: no digit may touch it. */

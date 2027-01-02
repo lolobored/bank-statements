@@ -676,12 +676,12 @@ A run goes through the packages below, under `org.lolobored.banktivitysync`. `Ba
 | `service/scrapers` | The banks |
 | `service/sites/prices` | Yahoo, Great Eastern and Royal London |
 | `service/conversion` | Turns a bank's file into transactions |
-| `service/investment` | OCBC's Wealth Portfolio, its import plan and the holdings comparison |
+| `service/investment` | OCBC's Wealth Portfolio, its import plan (its dividends go through `service/dividends`) and the holdings comparison |
 | `service/filter`, `service/dedup` | Date filter and duplicate detection |
 | `service/rules` | Payees, categories, transfers, schedules and the rules report |
 | `service/directimport` | Creates transactions, and undoes an import |
 | `service/prices` | Matches fund names, keeps pending prices and writes prices |
-| `service/dividends` | The dividends of Great Eastern policies |
+| `service/dividends` | `DividendService` makes the dividends of every site. Also reads and matches those of Great Eastern policies |
 | `service/banktivity` | All access to Banktivity, through `banktivity-cli` |
 | `service/bitwarden`, `service/otp` | Credentials and one-time passwords |
 

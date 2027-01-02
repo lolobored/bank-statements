@@ -82,6 +82,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
   @Autowired private RulesReportService rulesReportService;
   @Autowired private CategorizationService categorizationService;
   @Autowired private DirectImporter directImporter;
+  @Autowired private InvestmentPlanner investmentPlanner;
   @Autowired private MetroService metroService;
   @Autowired private AmexService amexService;
   @Autowired private CreditMutService creditMutService;
@@ -745,7 +746,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
               .getTransactions()
               .forEach(tx -> {
                 if (tx.getInvestment() != null) {
-                  InvestmentPlanner.add(
+                  investmentPlanner.add(
                       plan, banktivityAccount, tx, cashAccounts.get(banktivityAccount));
                 } else {
                   plan.add(banktivityAccount, tx, categorizer.suggest(tx.getLabel()));
