@@ -3,6 +3,7 @@ package org.lolobored.banktivitysync.service.banktivity;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
@@ -10,9 +11,11 @@ import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.ImportRule;
 import org.lolobored.banktivitysync.model.banktivity.InvestmentPosition;
 import org.lolobored.banktivitysync.model.banktivity.ScheduledTransaction;
+import org.lolobored.banktivitysync.model.banktivity.Security;
+import org.lolobored.banktivitysync.model.banktivity.StoredPrice;
 import org.lolobored.banktivitysync.model.banktivity.TransactionTemplate;
 
-/** Read-only access to the transactions already in Banktivity. */
+/** Read-only access to what is already in Banktivity. */
 public interface BanktivityService {
 
   /**
@@ -58,4 +61,10 @@ public interface BanktivityService {
 
   /** Returns the cash and the units an investment account has now. */
   InvestmentPosition position(String accountName);
+
+  /** Returns every security in the vault. */
+  List<Security> securities();
+
+  /** The most recent price Banktivity has for a security on or before a date. */
+  Optional<StoredPrice> latestPrice(String symbol, LocalDate date);
 }

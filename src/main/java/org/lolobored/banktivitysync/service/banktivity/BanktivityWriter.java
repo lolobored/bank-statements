@@ -1,8 +1,12 @@
 package org.lolobored.banktivitysync.service.banktivity;
 
+import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.banktivity.StoredTransaction;
 
@@ -41,4 +45,12 @@ public interface BanktivityWriter {
   Optional<StoredTransaction> find(long transactionId);
 
   void delete(long transactionId);
+
+  /** Imports one price per date, replacing the price Banktivity has for a date if it differs. */
+  ImportResult importPrices(String symbol, Map<LocalDate, BigDecimal> prices);
+
+  /** Whether the CLI refused a write because Banktivity has the vault open. */
+  static boolean isVaultOpen(BanktivityException e) {
+    return e.getMessage() != null && e.getMessage().contains("currently open");
+  }
 }

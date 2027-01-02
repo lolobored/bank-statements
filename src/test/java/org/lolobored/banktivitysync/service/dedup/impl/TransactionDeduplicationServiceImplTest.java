@@ -463,6 +463,18 @@ class TransactionDeduplicationServiceImplTest {
   }
 
   private static class FakeBanktivity implements BanktivityService {
+
+    @Override
+    public List<org.lolobored.banktivitysync.model.banktivity.Security> securities() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public java.util.Optional<org.lolobored.banktivitysync.model.banktivity.StoredPrice>
+        latestPrice(String symbol, LocalDate date) {
+      throw new UnsupportedOperationException();
+    }
+
     List<BanktivityEntry> entries = List.of();
     BanktivityException failure;
     String accountName;

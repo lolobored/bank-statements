@@ -11,13 +11,19 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
+import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
+import org.lolobored.banktivitysync.model.banktivity.Security;
+import org.lolobored.banktivitysync.model.banktivity.StoredPrice;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
+import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
 
 class BanktivityCliServiceImplTest {
 
@@ -497,6 +503,138 @@ class BanktivityCliServiceImplTest {
             BanktivityCliServiceImpl.isWrite(
                 List.of("cli", "accounts", "list", "transactions", "import")))
         .isFalse();
+  }
+
+  @Test
+  void parsesSecuritiesList() {
+    BanktivityCliServiceImpl service =
+        recording(
+            "[{\"currency\":\"GBP\",\"id\":57,\"name\":\"Example Growth\",\"securityType\":1,"
+                + "\"symbol\":\"exgr\",\"uniqueId\":\"X\"},"
+                + "{\"currency\":\"SGD\",\"id\":44,\"name\":\"sample\",\"symbol\":\"smpl.si\"}]");
+
+    assertThat(service.securities())
+        .containsExactly(
+            new Security("exgr", "Example Growth", "GBP"),
+            new Security("smpl.si", "sample", "SGD"));
+    assertThat(calls.get(0))
+        .containsExactly(
+            "cli", "securities", "list", "--vault", "/tmp/Test.bank8", "--format", "compact");
+  }
+
+  @Test
+  void importWritesDateCloseCsvAndParsesCounts() throws IOException {
+    List<String> csv = new ArrayList<>();
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          csv.add(Files.readString(priceFileOf(command)));
+          return "{\"securitySymbol\":\"exgr\",\"imported\":1,\"updated\":2,\"skipped\":3,"
+              + "\"totalPrices\":9}";
+        });
+    Map<LocalDate, BigDecimal> prices = new LinkedHashMap<>();
+    prices.put(LocalDate.of(2026, 12, 29), new BigDecimal("1.5E+1"));
+    prices.put(LocalDate.of(2026, 12, 28), new BigDecimal("0.933000"));
+
+    ImportResult result = service.importPrices("exgr", prices);
+
+    assertThat(result).isEqualTo(new ImportResult(1, 2, 3));
+    assertThat(csv).containsExactly("date,close\n2026-12-28,0.933\n2026-12-29,15\n");
+    List<String> command = calls.get(0);
+    assertThat(command)
+        .containsExactly(
+            "cli",
+            "securities",
+            "import-prices",
+            "--symbol",
+            "exgr",
+            "--file",
+            priceFileOf(command).toString(),
+            "--update-existing",
+            "--vault",
+            "/tmp/Test.bank8",
+            "--format",
+            "compact");
+    assertThat(priceFileOf(command)).doesNotExist();
+  }
+
+  private static Path priceFileOf(List<String> command) {
+    return Path.of(command.get(command.indexOf("--file") + 1));
+  }
+
+  @Test
+  void readsTheLatestPriceUpToADate() {
+    BanktivityCliServiceImpl service =
+        recording("[{\"closePrice\":61.629999999999995,\"date\":\"2026-12-28\",\"id\":1}]");
+
+    assertThat(service.latestPrice("smpl.si", LocalDate.of(2026, 12, 30)))
+        .contains(
+            new StoredPrice(LocalDate.of(2026, 12, 28), new BigDecimal("61.629999999999995")));
+    assertThat(calls.get(0))
+        .containsExactly(
+            "cli",
+            "securities",
+            "prices",
+            "--symbol",
+            "smpl.si",
+            "--end-date",
+            "2026-12-30",
+            "--limit",
+            "1",
+            "--vault",
+            "/tmp/Test.bank8",
+            "--format",
+            "compact");
+  }
+
+  @Test
+  void noLatestPriceWithoutHistory() {
+    assertThat(recording("[]").latestPrice("smpl.si", LocalDate.of(2026, 12, 30))).isEmpty();
+  }
+
+  @Test
+  void aFailedPriceImportKeepsTheClisTextAndNoFile() {
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          throw new IOException("exit code 1: Banktivity is currently open");
+        });
+
+    assertThatThrownBy(
+            () -> service.importPrices("exgr", Map.of(LocalDate.of(2026, 12, 29), BigDecimal.ONE)))
+        .isInstanceOfSatisfying(
+            BanktivityException.class, e -> assertThat(BanktivityWriter.isVaultOpen(e)).isTrue())
+        .hasMessageContaining("securities import-prices");
+    assertThat(priceFileOf(calls.get(0))).doesNotExist();
+  }
+
+  @Test
+  void recognisesOpenVaultRefusal() {
+    assertThat(
+            BanktivityWriter.isVaultOpen(
+                new BanktivityException(
+                    "banktivity-cli failed: exit code 1: Banktivity is currently open. Please"
+                        + " close Banktivity before making changes")))
+        .isTrue();
+    assertThat(BanktivityWriter.isVaultOpen(new BanktivityException("Security not found")))
+        .isFalse();
+  }
+
+  @Test
+  void aFailureSaidOnStandardOutputIsKept() {
+    assertThatThrownBy(() ->
+            BanktivityCliServiceImpl.runProcess(
+                List.of("/bin/sh", "-c", "echo Banktivity is currently open; exit 1")))
+        .isInstanceOf(IOException.class)
+        .hasMessage("exit code 1: Banktivity is currently open");
+  }
+
+  @Test
+  void onlyThePriceImportIsAWrite() {
+    assertThat(BanktivityCliServiceImpl.isWrite(List.of("cli", "securities", "import-prices")))
+        .isTrue();
+    assertThat(BanktivityCliServiceImpl.isWrite(List.of("cli", "securities", "list"))).isFalse();
+    assertThat(BanktivityCliServiceImpl.isWrite(List.of("cli", "securities", "prices"))).isFalse();
   }
 
   @Test

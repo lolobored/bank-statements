@@ -35,6 +35,13 @@ class DirectImporterTest {
 
   /** Keeps transactions in memory, and can fail at the nth creation. */
   private static final class FakeVault implements BanktivityWriter {
+
+    @Override
+    public org.lolobored.banktivitysync.model.banktivity.ImportResult importPrices(
+        String symbol, Map<LocalDate, BigDecimal> prices) {
+      throw new UnsupportedOperationException();
+    }
+
     private final Path path;
     private final Map<Long, StoredTransaction> stored = new LinkedHashMap<>();
     private final Map<Long, NewTransaction> created = new LinkedHashMap<>();

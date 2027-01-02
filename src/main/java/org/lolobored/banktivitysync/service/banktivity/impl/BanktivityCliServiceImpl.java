@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -27,10 +28,13 @@ import java.util.stream.Stream;
 import org.lolobored.banktivitysync.model.BanktivityEntry;
 import org.lolobored.banktivitysync.model.banktivity.BanktivityLine;
 import org.lolobored.banktivitysync.model.banktivity.Category;
+import org.lolobored.banktivitysync.model.banktivity.ImportResult;
 import org.lolobored.banktivitysync.model.banktivity.ImportRule;
 import org.lolobored.banktivitysync.model.banktivity.InvestmentPosition;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.banktivity.ScheduledTransaction;
+import org.lolobored.banktivitysync.model.banktivity.Security;
+import org.lolobored.banktivitysync.model.banktivity.StoredPrice;
 import org.lolobored.banktivitysync.model.banktivity.StoredTransaction;
 import org.lolobored.banktivitysync.model.banktivity.TransactionTemplate;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
@@ -42,8 +46,9 @@ import org.springframework.stereotype.Service;
 
 /**
  * Uses Banktivity through banktivity-cli (github.com/david00769/banktivity-swift-mcp). Every call
- * runs with BANKTIVITY_STORE_READ_ONLY=1, except those that an import or its undo needs. Only the
- * banks' descriptions are read from the vault directly, all at once.
+ * runs with BANKTIVITY_STORE_READ_ONLY=1, except those that an import or its undo needs, and the
+ * import of security prices. Only the banks' descriptions are read from the vault directly, all at
+ * once.
  */
 @Service
 public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWriter {
@@ -51,7 +56,8 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   static final String DEFAULT_CLI_NAME = "banktivity-cli";
   private static final long TIMEOUT_SECONDS = 60;
   private static final long WRITE_TIMEOUT_SECONDS = 600;
-  private static final Set<String> WRITES = Set.of("transactions import", "transactions delete");
+  private static final Set<String> WRITES =
+      Set.of("transactions import", "transactions delete", "securities import-prices");
 
   /** Part of macOS. */
   private static final String SQLITE = "/usr/bin/sqlite3";
@@ -375,6 +381,72 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     return new InvestmentPosition(cash, units);
   }
 
+  @Override
+  public List<Security> securities() {
+    List<Security> securities = new ArrayList<>();
+    for (JsonNode s : call("securities", "list")) {
+      securities.add(
+          new Security(
+              s.path("symbol").asText(), s.path("name").asText(), s.path("currency").asText()));
+    }
+    return securities;
+  }
+
+  @Override
+  public Optional<StoredPrice> latestPrice(String symbol, LocalDate date) {
+    JsonNode prices =
+        call(
+            "securities",
+            "prices",
+            "--symbol",
+            symbol,
+            "--end-date",
+            date.toString(),
+            "--limit",
+            "1");
+    if (prices.isEmpty()) return Optional.empty();
+    JsonNode latest = prices.get(0);
+    return Optional.of(
+        new StoredPrice(
+            LocalDate.parse(latest.path("date").asText()),
+            new BigDecimal(latest.path("closePrice").asText())));
+  }
+
+  @Override
+  public ImportResult importPrices(String symbol, Map<LocalDate, BigDecimal> prices) {
+    StringBuilder csv = new StringBuilder("date,close\n");
+    new TreeMap<>(prices)
+        .forEach((date, price) ->
+            csv.append(date)
+                .append(',')
+                .append(price.stripTrailingZeros().toPlainString())
+                .append('\n'));
+    JsonNode result;
+    try {
+      Path file = Files.createTempFile("banktivity-sync-prices", ".csv");
+      try {
+        Files.writeString(file, csv);
+        result =
+            call(
+                "securities",
+                "import-prices",
+                "--symbol",
+                symbol,
+                "--file",
+                file.toString(),
+                "--update-existing");
+      } finally {
+        Files.deleteIfExists(file);
+      }
+    } catch (IOException e) {
+      throw new BanktivityException("cannot write the prices to import: " + e.getMessage(), e);
+    }
+    return new ImportResult(
+        result.path("imported").asInt(),
+        result.path("updated").asInt(),
+        result.path("skipped").asInt());
+  }
+
   /**
    * A line's amount in its account. The CLI lists the cash of a trade entered in Banktivity as 0:
    * only its list of trades has it.
@@ -502,7 +574,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     return local.canExecute() ? local.getAbsolutePath() : DEFAULT_CLI_NAME;
   }
 
-  private static String runProcess(List<String> command) throws IOException {
+  static String runProcess(List<String> command) throws IOException {
     ProcessBuilder builder = new ProcessBuilder(command);
     if (isWrite(command)) builder.environment().remove("BANKTIVITY_STORE_READ_ONLY");
     else builder.environment().put("BANKTIVITY_STORE_READ_ONLY", "1");
@@ -521,7 +593,11 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
             new String(
                     java.nio.file.Files.readAllBytes(stderrFile.toPath()), StandardCharsets.UTF_8)
                 .trim();
-        throw new IOException("exit code " + process.exitValue() + ": " + stderr);
+        throw new IOException(
+            "exit code "
+                + process.exitValue()
+                + ": "
+                + (stderr.isEmpty() ? stdout.trim() : stderr));
       }
       return stdout;
     } catch (InterruptedException e) {
