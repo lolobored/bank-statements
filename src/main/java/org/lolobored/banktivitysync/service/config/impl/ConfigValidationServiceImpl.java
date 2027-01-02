@@ -185,7 +185,14 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
         checkImportedInvestment(site, account, where, found);
       }
     } else {
-      if (!account.getFunds().isEmpty()) {
+      if (site.paysDividendsElsewhere() && account.importsTransactions()) {
+        // without the policy's number
+        problems.add(
+            siteWhere
+                + ": the policy with \"banktivityAccount\" \""
+                + account.getBanktivityAccount()
+                + "\" needs \"type\": \"investment\".");
+      } else if (!account.getFunds().isEmpty()) {
         problems.add(where + ": \"funds\" needs \"type\": \"investment\".");
       }
       if (!account.importsTransactions()) {

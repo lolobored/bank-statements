@@ -140,7 +140,7 @@ Account numbers and types are read from the sites, except at Westpac. The `accou
 
 Transactions of investment accounts are imported for OCBC's Wealth Portfolio, and dividends for Great Eastern policies (see the end of this section). Royal London only gives prices.
 
-OCBC shows about 180 days of them.
+OCBC shows about 180 days of a Wealth Portfolio's transactions.
 
 One OCBC login gives everything: the debit and credit accounts, then each Wealth Portfolio, whose fund prices are read from its Holdings tab before its transactions. A part that fails doesn't stop the others: what was read is kept, and the failure is listed in the summary at the end of the run. A debit or credit account that can't be read is named there as in Banktivity. OCBC fails as a whole only when nothing could be read. Without a `banktivityAccount`, only the prices are read.
 
@@ -232,6 +232,7 @@ Then:
 - a `type` other than `debit`/`credit`/`investment`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
 - an account with neither `banktivityAccount` nor `funds`, `funds` on an account that isn't `investment`, or an `investment` account without `funds`
 - an `investment` account at a site other than `ocbc`, `great eastern` and `royal london`
+- a Great Eastern policy with a `banktivityAccount` that isn't an `investment` account
 - `importFrom` or `loanAccount` on a Great Eastern policy, or on an account that isn't an `investment` account with a `banktivityAccount`
 - an `investment` account with a `banktivityAccount` at Royal London, or an OCBC one without `loanAccount` or a valid `importFrom`
 - a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names)

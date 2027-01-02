@@ -284,6 +284,23 @@ class ConfigValidationServiceImplTest {
   }
 
   @Test
+  void aPolicyWithABanktivityAccountIsAnInvestmentAccount() throws Exception {
+    String withoutType = POLICY.replace("\"type\": \"investment\", ", "");
+    String debitWithoutFunds =
+        """
+        {"id": "0123456789", "type": "debit", "banktivityAccount": "life insurance"}\
+        """;
+
+    for (String account : List.of(withoutType, debitWithoutFunds)) {
+      assertThat(problems(site("great eastern", account)))
+          .singleElement()
+          .asString()
+          .contains("\"life insurance\" needs \"type\": \"investment\"")
+          .doesNotContain("0123456789");
+    }
+  }
+
+  @Test
   void aPricesOnlyInvestmentAccountAtABankWithoutInvestments() throws Exception {
     assertThat(problems(site("uob", PRICES_ONLY)))
         .singleElement()

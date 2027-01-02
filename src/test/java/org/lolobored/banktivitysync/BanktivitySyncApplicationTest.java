@@ -193,6 +193,20 @@ class BanktivitySyncApplicationTest {
   }
 
   @Test
+  void aRulesReportSaysThatPoliciesDoNotCount(CapturedOutput output) {
+    String onlyAPolicy =
+        """
+        {"great eastern": {"accounts": [
+            {"id": "3", "type": "investment", "banktivityAccount": "life insurance",
+             "funds": {"Example Fund": "GLEX"}}]}}
+        """;
+
+    assertThatThrownBy(() -> run(onlyAPolicy, "--rules-report=rules.md")).hasMessage("exit code 1");
+
+    assertThat(output).contains("Great Eastern policies don't count", "nothing to analyse");
+  }
+
+  @Test
   void settingsAreFoundByIdAlone() throws Exception {
     List<Site> sites =
         ConfigReader.read(

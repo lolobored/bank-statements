@@ -909,7 +909,8 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     List<String> accounts = banktivityAccounts(readConfig(jsonFilePath));
     if (accounts.isEmpty()) {
       logger.error(
-          "No enabled account in [{}] sets \"banktivityAccount\": nothing to analyse",
+          "No enabled account in [{}] sets \"banktivityAccount\" (Great Eastern policies don't"
+              + " count): nothing to analyse",
           jsonFilePath);
       exit(1);
     }
