@@ -36,18 +36,13 @@ public final class FundTransactionTable {
   private static final BigDecimal CENT = new BigDecimal("0.01");
   private static final BigDecimal HALF_UNIT_STEP = new BigDecimal("0.005");
 
-  /**
-   * @param toCheck rows of an unknown type, one text each
-   * @param problems what couldn't be read. Neither shows the policy's number
-   */
-  public record Result(List<PolicyTrade> trades, List<String> toCheck, List<String> problems) {}
-
   private record Figures(BigDecimal units, BigDecimal price, BigDecimal amount) {}
 
   private FundTransactionTable() {}
 
   /** Welcome bonuses are left to the user. */
-  public static Result read(Account policy, List<FundTransactionRow> rows, LocalDate today) {
+  public static PolicyTransactions read(
+      Account policy, List<FundTransactionRow> rows, LocalDate today) {
     List<PolicyTrade> trades = new ArrayList<>();
     List<String> toCheck = new ArrayList<>();
     List<String> problems = new ArrayList<>();
@@ -83,7 +78,7 @@ public final class FundTransactionTable {
         problems.add(problem(policy, row, "has figures that are missing or disagree"));
         continue;
       }
-      List<String> symbols = PolicyRows.symbols(policy, fund);
+      List<String> symbols = PolicyRows.symbols(policy.getFunds(), fund);
       if (symbols.size() != 1) {
         problems.add(
             problem(
@@ -106,7 +101,7 @@ public final class FundTransactionTable {
               figures.amount(),
               TransactionDeduplicationService.dateTolerance(policy)));
     }
-    return new Result(trades, toCheck, problems);
+    return new PolicyTransactions(trades, toCheck, problems);
   }
 
   /**
@@ -146,9 +141,9 @@ public final class FundTransactionTable {
     Matcher paid = AMOUNT.matcher(PolicyRows.withoutSpaces(row.amount()));
     if (!priceAndUnits.matches() || !paid.matches()) return null;
     if (!priceAndUnits.group(2).equals(paid.group(2))) return null;
-    BigDecimal price = number(priceAndUnits.group(1));
-    BigDecimal units = number(priceAndUnits.group(3));
-    BigDecimal amount = number(paid.group(1));
+    BigDecimal price = PolicyRows.number(priceAndUnits.group(1));
+    BigDecimal units = PolicyRows.number(priceAndUnits.group(3));
+    BigDecimal amount = PolicyRows.number(paid.group(1));
     if (price.signum() == 0 || units.signum() == 0 || amount.signum() == 0) return null;
     // units are rounded to 2 decimals
     BigDecimal rounding = CENT.add(HALF_UNIT_STEP.multiply(price));
@@ -156,22 +151,13 @@ public final class FundTransactionTable {
     return difference.compareTo(rounding) <= 0 ? new Figures(units, price, amount) : null;
   }
 
-  private static BigDecimal number(String text) {
-    return new BigDecimal(text.replace(",", ""));
-  }
-
   private static String problem(Account policy, FundTransactionRow row, String what) {
-    return policy.describeInvestment()
-        + ": a row of the fund transactions "
-        + what
-        + ": ["
-        + PolicyRows.shown(row.typeAndFund(), policy)
-        + "] ["
-        + PolicyRows.shown(row.date(), policy)
-        + "] ["
-        + PolicyRows.shown(row.priceAndUnits(), policy)
-        + "] ["
-        + PolicyRows.shown(row.amount(), policy)
-        + "]";
+    return PolicyRows.problem(
+        policy,
+        "a row of the fund transactions " + what,
+        row.typeAndFund(),
+        row.date(),
+        row.priceAndUnits(),
+        row.amount());
   }
 }

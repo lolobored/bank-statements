@@ -95,7 +95,7 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
       if (!site.getAccounts().isEmpty()) {
         found.problems.add(where + ": \"accounts\" isn't used: list the tickers in \"funds\".");
       }
-      checkFunds(site.getFunds(), where, found);
+      checkFunds(site.getFunds(), "funds", where, found);
       return;
     }
     if (!site.getFunds().isEmpty()) {
@@ -161,8 +161,8 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
       return;
     }
 
-    if (site.paysDividendsElsewhere()) {
-      // only dividends not yet in Banktivity are created, and there is no loan
+    if (site.hasPolicies()) {
+      // only what Banktivity doesn't have is created, and there is no loan
       String only = "an OCBC investment account";
       checkUnused(account.getImportFrom(), "importFrom", only, where, problems);
       checkUnused(account.getLoanAccount(), "loanAccount", only, where, problems);
@@ -173,7 +173,8 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
       checkUnused(account.getLoanAccount(), "loanAccount", only, where, problems);
     }
 
-    checkFunds(account.getFunds(), where, found);
+    checkFunds(account.getFunds(), "funds", where, found);
+    checkTransactionFunds(site, account, siteWhere, found);
     if (Account.INVESTMENT.equals(type)) {
       if (account.getFunds().isEmpty()) {
         problems.add(
@@ -181,11 +182,11 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
                 + ": \"funds\" is required for an investment account (Banktivity's symbol for each"
                 + " fund name on the website).");
       }
-      if (account.importsTransactions() && !site.paysDividendsElsewhere()) {
-        checkImportedInvestment(site, account, where, found);
+      if (account.importsTransactions() && !site.hasPolicies()) {
+        checkImportedInvestment(account, where, found);
       }
     } else {
-      if (site.paysDividendsElsewhere() && account.importsTransactions()) {
+      if (site.hasPolicies() && account.importsTransactions()) {
         // without the policy's number
         problems.add(
             siteWhere
@@ -215,14 +216,8 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
     }
   }
 
-  private static void checkImportedInvestment(
-      KnownSite site, Account account, String where, Found found) {
-    if (site != KnownSite.OCBC) {
-      found.problems.add(
-          where
-              + ": transactions are only supported for OCBC investment accounts. Remove"
-              + " \"banktivityAccount\" to only write prices.");
-    } else if (isBlank(account.getLoanAccount())) {
+  private static void checkImportedInvestment(Account account, String where, Found found) {
+    if (isBlank(account.getLoanAccount())) {
       found.problems.add(
           where
               + ": \"loanAccount\" is required to import an investment account (the loan's name in"
@@ -244,10 +239,34 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
     }
   }
 
-  private static void checkFunds(java.util.Map<String, String> funds, String where, Found found) {
+  /** Without the policy's number in its problems. */
+  private static void checkTransactionFunds(
+      KnownSite site, Account account, String siteWhere, Found found) {
+    boolean used = site == KnownSite.ROYAL_LONDON && account.importsTransactions();
+    if (!used && !account.getTransactionFunds().isEmpty()) {
+      found.problems.add(
+          siteWhere
+              + ": \"transactionFunds\" only applies to a royal london policy with a"
+              + " \"banktivityAccount\".");
+      return;
+    }
+    if (!used || !Account.INVESTMENT.equals(account.getType())) return;
+    if (account.getTransactionFunds().isEmpty()) {
+      found.problems.add(
+          siteWhere
+              + ": the policy with \"banktivityAccount\" \""
+              + account.getBanktivityAccount()
+              + "\" needs \"transactionFunds\" (Banktivity's symbol for each fund name on the"
+              + " site's Transactions tab).");
+    }
+    checkFunds(account.getTransactionFunds(), "transactionFunds", siteWhere, found);
+  }
+
+  private static void checkFunds(
+      java.util.Map<String, String> funds, String field, String where, Found found) {
     funds.forEach((fund, symbol) -> {
       if (isBlank(fund) || isBlank(symbol)) {
-        found.problems.add(where + ": \"funds\" has an empty name or symbol.");
+        found.problems.add(where + ": \"" + field + "\" has an empty name or symbol.");
       } else {
         found.symbols.add(new WantedSymbol(symbol, fund, where));
       }

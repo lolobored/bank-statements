@@ -23,6 +23,8 @@ public class Account {
   private String importFrom;
   // INVESTMENT only: Banktivity's symbol by the site's fund name
   private Map<String, String> funds = new LinkedHashMap<>();
+  // ROYAL LONDON only: the same for its transactions, where funds have other names
+  private Map<String, String> transactionFunds = new LinkedHashMap<>();
   // ISO 4217 currency code — overrides the hardcoded default in the conversion service
   private String currency;
   // duplicate detection: max days a re-downloaded transaction's date may differ (default: 5)
@@ -36,6 +38,10 @@ public class Account {
 
   public void setFunds(Map<String, String> funds) {
     this.funds = funds == null ? new LinkedHashMap<>() : funds;
+  }
+
+  public void setTransactionFunds(Map<String, String> transactionFunds) {
+    this.transactionFunds = transactionFunds == null ? new LinkedHashMap<>() : transactionFunds;
   }
 
   /** How the logs and problems name an investment account: its id may be its number. */

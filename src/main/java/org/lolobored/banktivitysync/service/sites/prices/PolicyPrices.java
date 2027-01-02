@@ -18,6 +18,7 @@ import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.investment.policy.FundTransactionRow;
 import org.lolobored.banktivitysync.service.investment.policy.FundTransactionTable;
 import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTransactions;
 import org.lolobored.banktivitysync.service.prices.FundMatcher;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.prices.FundRow;
@@ -143,7 +144,7 @@ final class PolicyPrices {
         steps.put(
             "the fund transactions of " + policy,
             () -> {
-              FundTransactionTable.Result result =
+              PolicyTransactions result =
                   FundTransactionTable.read(account, transactions.get(), LocalDate.now());
               result.trades().forEach(trade -> logger.info("  {}", trade));
               trades.addAll(result.trades());

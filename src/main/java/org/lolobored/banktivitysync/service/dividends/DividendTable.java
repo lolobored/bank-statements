@@ -67,7 +67,7 @@ public final class DividendTable {
                 + "]");
         continue;
       }
-      List<String> symbols = PolicyRows.symbols(policy, row.fund());
+      List<String> symbols = PolicyRows.symbols(policy.getFunds(), row.fund());
       if (symbols.size() == 1) {
         PolicyDividend dividend =
             new PolicyDividend(

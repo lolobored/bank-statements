@@ -99,6 +99,7 @@ public class InvestmentPlanner {
       case FEE ->
           new InvestmentEntry.Fee(
               null, t.type(), t.date(), amount, t.symbol(), t.units(), t.price());
+      case REINVESTED_DIVIDEND -> throw new IllegalArgumentException("not planned yet");
     };
   }
 

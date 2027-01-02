@@ -108,6 +108,7 @@ An account can have both.
 | `type` | OCBC and investment accounts | `debit`, `credit` or `investment`, in any case. `investment` only at `ocbc`, `great eastern` and `royal london` |
 | `banktivityAccount` | yes, except for a prices-only investment account | The account's name in Banktivity, where its transactions are created. For a Great Eastern policy, the account of its dividends, fund purchases and fees, which has to be an investment account in Banktivity: several policies can have the same one |
 | `funds` | `investment` | Banktivity's symbol for each fund, by its full name on the website |
+| `transactionFunds` | Royal London policies with a `banktivityAccount` | The same, by the names of the *Transactions* tab, which differ from those of the *Investments* tab. Keep the name of a fund you left for 60 days, as its transactions are still read |
 | `importFrom` | OCBC `investment` with a `banktivityAccount` | `yyyy-MM-dd`. Nothing older is imported |
 | `loanAccount` | the same | The name in Banktivity of the loan that finances the funds |
 | `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency for the whole account. Set this when a bank holds accounts in multiple currencies. On an OCBC investment account it covers the cash, the transactions and the prices of all its funds: set it only for an account entirely in that currency. An account mixing currencies isn't supported: funds in the other currency are reported and not priced |
@@ -270,9 +271,10 @@ Then:
 - a `type` other than `debit`/`credit`/`investment`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
 - an account with neither `banktivityAccount` nor `funds`, `funds` on an account that isn't `investment`, or an `investment` account without `funds`
 - an `investment` account at a site other than `ocbc`, `great eastern` and `royal london`
-- a Great Eastern policy with a `banktivityAccount` that isn't an `investment` account
-- `importFrom` or `loanAccount` on a Great Eastern policy, or on an account that isn't an `investment` account with a `banktivityAccount`
-- an `investment` account with a `banktivityAccount` at Royal London, or an OCBC one without `loanAccount` or a valid `importFrom`
+- a Great Eastern or Royal London policy with a `banktivityAccount` that isn't an `investment` account
+- `importFrom` or `loanAccount` on a Great Eastern or Royal London policy, or on an account that isn't an `investment` account with a `banktivityAccount`
+- an OCBC `investment` account with a `banktivityAccount` but without `loanAccount` or a valid `importFrom`
+- a Royal London policy with a `banktivityAccount` but without `transactionFunds`, or `transactionFunds` anywhere else
 - a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names)
 - a symbol that doesn't exist in Banktivity, whatever its case (the error lists Banktivity's symbols)
 - Banktivity that can't be read
