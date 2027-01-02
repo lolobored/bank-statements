@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -16,6 +17,7 @@ import static org.mockito.Mockito.withSettings;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -221,7 +223,7 @@ class FundPagesTest {
     when(js.executeScript(anyString(), any(Object[].class)))
         .thenReturn(scriptResults[0], Arrays.copyOfRange(scriptResults, 1, scriptResults.length));
     return new GreatEasternFundPage(driver, 1, "https://example.test/dashboard")
-        .readFundTransactions();
+        .readFundTransactions(LocalDate.of(2026, 11, 3));
   }
 
   @Test
@@ -234,7 +236,7 @@ class FundPagesTest {
             "priceAndUnits", "1.250 SGD40.00",
             "amount", "50.00 SGD");
 
-    assertThat(greatEasternTransactionsOf(null, List.of(), List.of(row)))
+    assertThat(greatEasternTransactionsOf(null, List.of(), List.of(row), false))
         .containsExactly(
             new FundTransactionRow(
                 2, "1-Policy Fee--Fund A", "14 Dec 2026", "1.250 SGD40.00", "50.00 SGD"));
@@ -356,5 +358,71 @@ class FundPagesTest {
 
     assertThatThrownBy(() -> royalLondon().readTransactions(LocalDate.of(2026, 11, 3)))
         .hasMessageContaining("Transactions tab");
+  }
+
+  private static Map<String, String> fee(String date) {
+    return Map.of(
+        "table", "2",
+        "typeAndFund", "1-Policy Fee--Fund A",
+        "date", date,
+        "priceAndUnits", "1.250 SGD40.00",
+        "amount", "50.00 SGD");
+  }
+
+  @Test
+  void greatEasternLoadsMoreTransactionsUntilTheGivenDate() {
+    List<Map<String, String>> first = List.of(fee("29 Dec 2026"), fee("28 Nov 2026"));
+    List<Map<String, String>> second =
+        List.of(fee("29 Dec 2026"), fee("28 Nov 2026"), fee("29 Oct 2026"), fee("20 Oct 2026"));
+
+    // the old rows are still shown just after the click
+    assertThat(greatEasternTransactionsOf(first, true, first, second)).hasSize(4);
+
+    verify(js, times(1)).executeScript(contains("loadMore"), any(Object[].class));
+  }
+
+  /** Two rows were seen in the wrong order, a day apart. */
+  @Test
+  void greatEasternLoadsMoreWhenTheLastRowIsBarelyOlder() {
+    List<Map<String, String>> first = List.of(fee("2 Nov 2026"));
+    List<Map<String, String>> second = List.of(fee("2 Nov 2026"), fee("3 Nov 2026"));
+
+    assertThat(greatEasternTransactionsOf(first, true, second, false)).hasSize(2);
+  }
+
+  @Test
+  void greatEasternLoadsNoMoreWhenTheLastRowIsOldEnough() {
+    assertThat(greatEasternTransactionsOf(List.of(fee("1 Oct 2026")))).hasSize(1);
+
+    verify(js, never()).executeScript(contains("loadMore"), any(Object[].class));
+  }
+
+  @Test
+  void greatEasternTransactionsEndBeforeTheGivenDate() {
+    assertThat(greatEasternTransactionsOf(List.of(fee("29 Dec 2026")), false)).hasSize(1);
+  }
+
+  @Test
+  void greatEasternTransactionsThatDoNotLoadAreNotTakenForTheEnd() {
+    List<Map<String, String>> first = List.of(fee("29 Dec 2026"));
+
+    assertThatThrownBy(() -> greatEasternTransactionsOf(first, true, first))
+        .hasMessageContaining("Load More");
+  }
+
+  @Test
+  void greatEasternStopsLoadingAtSomePoint() {
+    List<Map<String, String>> rows = new ArrayList<>();
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenAnswer(i -> {
+          if (i.<String>getArgument(0).contains("loadMore")) return true;
+          rows.add(fee("no date"));
+          return List.copyOf(rows);
+        });
+
+    assertThatThrownBy(() ->
+            new GreatEasternFundPage(driver, 1, "https://example.test/dashboard")
+                .readFundTransactions(LocalDate.of(2026, 11, 3)))
+        .hasMessageContaining("Load More");
   }
 }
