@@ -7,8 +7,12 @@ import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.support.ui.ExpectedConditions;
 import org.openqa.selenium.support.ui.WebDriverWait;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class CreditMutLoginPage {
+
+  private static final Logger logger = LoggerFactory.getLogger(CreditMutLoginPage.class);
 
   private static final By USERNAME_FIELD = By.id("_userid");
   private static final By PASSWORD_FIELD = By.id("_pwduser");
@@ -46,7 +50,9 @@ public class CreditMutLoginPage {
     wait.until(ExpectedConditions.elementToBeClickable(LOGIN_BUTTON));
     driver.findElement(LOGIN_BUTTON).sendKeys(Keys.RETURN);
 
+    logger.info("Credit Mutuel: confirm the login in the mobile app on your phone");
     wait.until(ExpectedConditions.urlContains(ACCOUNTS_URL_FRAGMENT));
+    logger.info("Credit Mutuel: login confirmed");
   }
 
   /** The cookie box covers the login button until it's answered. */

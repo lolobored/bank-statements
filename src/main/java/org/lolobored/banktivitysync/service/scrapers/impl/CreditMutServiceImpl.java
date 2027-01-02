@@ -16,7 +16,6 @@ import org.lolobored.banktivitysync.service.scrapers.pages.creditmut.CreditMutDo
 import org.lolobored.banktivitysync.service.scrapers.pages.creditmut.CreditMutLoginPage;
 import org.lolobored.banktivitysync.utils.FileUtility;
 import org.openqa.selenium.WebDriver;
-import org.openqa.selenium.WebElement;
 import org.openqa.selenium.support.ui.WebDriverWait;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -43,14 +42,7 @@ public class CreditMutServiceImpl implements CreditMutService {
     downloadPage.navigateToDownload();
     downloadPage.selectCsvFormat();
 
-    int i = 0;
-    WebElement previousCheckbox = null;
-    while (true) {
-      WebElement checkbox = downloadPage.findAccountCheckbox(i);
-      if (checkbox == null) break;
-
-      if (previousCheckbox != null) previousCheckbox.click();
-      checkbox.click();
+    for (int i = 0; downloadPage.selectOnlyAccount(i); i++) {
       downloadPage.clickDownload();
 
       String filename = FileUtility.getDownloadedFilename(downloads, site.getWaitTime());
@@ -61,9 +53,6 @@ public class CreditMutServiceImpl implements CreditMutService {
       statements.add(
           creditMutCSVConversionService.convertTableToTransactions(
               accountNumber, Statement.DEBIT_ACCOUNT, csv));
-
-      previousCheckbox = checkbox;
-      i++;
     }
 
     if (statements.isEmpty()) {
