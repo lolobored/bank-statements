@@ -18,11 +18,15 @@ import org.lolobored.bankstatements.service.scrapers.pages.ocbc.OCBCLoginPage;
 import org.lolobored.bankstatements.utils.FileUtility;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.support.ui.WebDriverWait;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
 public class OCBCServiceImpl implements OCBCService {
+
+  private final Logger logger = LoggerFactory.getLogger(OCBCServiceImpl.class);
 
   @Autowired private OCBCCSVConversionService ocbccsvConversionService;
   @Autowired private OCBCCreditCSVConversionService ocbcCreditCSVConversionService;
@@ -68,6 +72,14 @@ public class OCBCServiceImpl implements OCBCService {
         statements.add(
             ocbcCreditCSVConversionService.convertTableToTransactions(
                 account.getAccountId(), Statement.CREDIT_CARD, csv));
+      }
+    }
+
+    for (Account account : bank.getAccounts()) {
+      if (Account.INVESTMENT.equals(account.getType())) {
+        logger.warn(
+            "Investment account [{}] is not read yet: nothing is imported for it",
+            account.getAccountId());
       }
     }
 

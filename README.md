@@ -52,7 +52,10 @@ The application is driven by a JSON file defining the banks and accounts to proc
 |------|----------|-------------|
 | `accountId` | yes | Account number as it appears on the bank website |
 | `accountName` | no | OCBC only — account name used to identify the account on the website |
-| `type` | no | OCBC only — `DEBIT` or `CREDIT` |
+| `type` | no | OCBC only — `DEBIT`, `CREDIT` or `INVESTMENT` (see [Investment accounts](#investment-accounts)) |
+| `funds` | `INVESTMENT` | Banktivity's symbol for each fund name on the OCBC website |
+| `loanAccount` | `INVESTMENT` | The name in Banktivity of the loan that finances the funds |
+| `importFrom` | `INVESTMENT` | `yyyy-MM-dd`. Nothing older is imported |
 | `banktivityAccount` | yes | The account's name in Banktivity, where its transactions are created |
 | `banktivitySuffix` | no | Suffix that tells apart two accounts with the same `accountId`, such as one per currency |
 | `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency. Set this when a bank holds accounts in multiple currencies |
@@ -93,6 +96,32 @@ The application is driven by a JSON file defining the banks and accounts to proc
 ]
 ```
 
+### Investment accounts
+
+> **In progress.** The configuration is checked and the rules below are written, but the Wealth Portfolio pages aren't read yet: an `INVESTMENT` account gives a warning and nothing is imported for it.
+
+```json
+{
+  "accountId": "wealth-1", "accountName": "Wealth Portfolio", "type": "INVESTMENT",
+  "banktivityAccount": "ocbc funds", "loanAccount": "ocbc loan", "importFrom": "2027-01-01",
+  "funds": { "Example Income Fund": "EXMPL" }
+}
+```
+
+Set `importFrom` after the last operation already in Banktivity: dividends entered there as paid straight to another account would otherwise be created twice.
+
+| OCBC row | In Banktivity |
+|----------|---------------|
+| Dividends | Dividend of the fund |
+| SELL + Securities Sale, same reference and date | One sale. Its fee is units x price minus the cash received |
+| Transfer | Transfer, paired with the other account's download |
+| Loan Drawdown, Loan Principal Repayment | Transfer with `loanAccount` |
+| A drawdown and a repayment of the same amount on the same day | Nothing: the loan was renewed |
+| Int-Pmt on Loan | Category "Investment loan interest" |
+| Redemption Fee | Category "Fees" |
+| Interest Paid or Received | Category "Interest Paid", whatever its sign |
+| Anything else, such as a conversion, a purchase, an unknown fund or a sale that doesn't add up | Reported, never created |
+
 ### Currency defaults
 
 Each bank has a hardcoded default currency. Override it per account with the `currency` field.
@@ -128,10 +157,10 @@ Before any browser opens or any MFA prompt is sent, the configuration of every *
 
 - an unknown bank `name`, a bank without `accounts`, or an account without `accountId`
 - OCBC accounts without `accountName` or `type`, or Revolut without `statementsDirectory`
-- a `type` other than `DEBIT`/`CREDIT`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
+- a `type` other than `DEBIT`/`CREDIT`/`INVESTMENT`, an `INVESTMENT` account without `funds`, `loanAccount` or a valid `importFrom`, or outside OCBC, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
 - the same account listed twice
 - an account without `banktivityAccount`
-- a `banktivityAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names), or Banktivity that can't be read
+- a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names), or Banktivity that can't be read
 - Banktivity being open (except for a dry run)
 
 Disabled banks (`"enabled": false`) aren't checked, so a half-configured bank can stay in the file.

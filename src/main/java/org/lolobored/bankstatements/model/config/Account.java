@@ -1,6 +1,7 @@
 package org.lolobored.bankstatements.model.config;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import java.util.Map;
 import lombok.Data;
 import org.lolobored.bankstatements.utils.AccountUtils;
 
@@ -10,6 +11,7 @@ import org.lolobored.bankstatements.utils.AccountUtils;
 public class Account {
   public static String DEBIT = "DEBIT";
   public static String CREDIT = "CREDIT";
+  public static String INVESTMENT = "INVESTMENT";
 
   private String accountName;
   private String accountId;
@@ -23,6 +25,13 @@ public class Account {
   private Double descriptionSimilarity;
   // the account's name in Banktivity, where its transactions are created
   private String banktivityAccount;
+
+  // INVESTMENT only: Banktivity's symbol by the bank's fund name
+  private Map<String, String> funds;
+  // INVESTMENT only: the name in Banktivity of the loan that finances the funds
+  private String loanAccount;
+  // INVESTMENT only: yyyy-MM-dd, nothing older is imported
+  private String importFrom;
 
   private void setAccountName(String accountName) {
     this.accountName = AccountUtils.getCleanedAccount(accountName);
