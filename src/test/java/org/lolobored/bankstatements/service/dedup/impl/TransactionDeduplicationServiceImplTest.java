@@ -59,7 +59,14 @@ class TransactionDeduplicationServiceImplTest {
             service.isNearDuplicate(
                 tx, new BanktivityEntry(day.plusDays(1), amount, "x", "REF1 Dividends"), 5, 0.85))
         .isFalse();
-    assertThat(service.isNearDuplicate(tx, new BanktivityEntry(day, amount, "x", null), 5, 0.85))
+    // entered by hand, so without a reference
+    assertThat(
+            service.isNearDuplicate(
+                tx, new BanktivityEntry(day.plusDays(5), amount, "x", null), 5, 0.85))
+        .isTrue();
+    assertThat(
+            service.isNearDuplicate(
+                tx, new BanktivityEntry(day.plusDays(6), amount, "x", null), 5, 0.85))
         .isFalse();
   }
 

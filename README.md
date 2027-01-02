@@ -123,7 +123,7 @@ Set `importFrom` after the last operation already in Banktivity: dividends enter
 | Interest Paid or Received | Category "Interest Paid", whatever its sign |
 | Anything else, such as a conversion, a purchase, an unknown fund or a sale that doesn't add up | Reported, never created |
 
-Each entry keeps OCBC's reference and row type as its bank description. It counts as already in Banktivity only when these, the date and the amount are all the same; `dateTolerance` and `descriptionSimilarity` aren't used. A Transfer is expected to be with the only `DEBIT` account of the same bank.
+Each entry keeps OCBC's reference and row type as its bank description. It counts as already in Banktivity when these, the date and the amount are all the same. An entry made by hand has no reference, so the amount is enough if the dates are at most `dateTolerance` days apart. One entry made by hand for several OCBC rows, such as two repayments added up, isn't recognised. A Transfer is expected to be with the only `DEBIT` account of the same bank.
 
 After each run, the cash and the units of each fund are compared with OCBC's Holdings tab. Differences are logged, and a dry run also lists them in the import plan.
 
