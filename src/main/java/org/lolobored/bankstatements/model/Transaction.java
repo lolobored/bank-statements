@@ -3,6 +3,7 @@ package org.lolobored.bankstatements.model;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import lombok.Data;
+import org.lolobored.bankstatements.service.investment.InvestmentEntry;
 
 @Data
 public class Transaction {
@@ -17,4 +18,7 @@ public class Transaction {
   private BigDecimal amount;
   private String label;
   private String additionalInformation;
+
+  /** What it is in an investment account; null in any other. */
+  private InvestmentEntry investment;
 }

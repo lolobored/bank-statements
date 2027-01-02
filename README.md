@@ -52,7 +52,10 @@ The application is driven by a JSON file defining the banks and accounts to proc
 |------|----------|-------------|
 | `accountId` | yes | Account number as it appears on the bank website |
 | `accountName` | no | OCBC only — account name used to identify the account on the website |
-| `type` | no | OCBC only — `DEBIT` or `CREDIT` |
+| `type` | no | OCBC only — `DEBIT`, `CREDIT` or `INVESTMENT` (see [Investment accounts](#investment-accounts)) |
+| `funds` | `INVESTMENT` | Banktivity's symbol for each fund name on the OCBC website |
+| `loanAccount` | `INVESTMENT` | The name in Banktivity of the loan that finances the funds |
+| `importFrom` | `INVESTMENT` | `yyyy-MM-dd`. Nothing older is imported |
 | `banktivityAccount` | yes | The account's name in Banktivity, where its transactions are created |
 | `banktivitySuffix` | no | Suffix that tells apart two accounts with the same `accountId`, such as one per currency |
 | `currency` | no | ISO 4217 currency code (e.g. `EUR`, `CHF`, `SGD`). Overrides the bank's default currency. Set this when a bank holds accounts in multiple currencies |
@@ -93,6 +96,37 @@ The application is driven by a JSON file defining the banks and accounts to proc
 ]
 ```
 
+### Investment accounts
+
+OCBC only, for its Wealth Portfolio. `accountName` is its name on the dashboard, such as `Wealth Portfolio - 1234567890-1`. It is read after the other accounts, in the same login; if that fails, they are still imported. OCBC shows about 180 days of transactions.
+
+```json
+{
+  "accountId": "wealth-1", "accountName": "Wealth Portfolio - 1234567890-1", "type": "INVESTMENT",
+  "banktivityAccount": "ocbc funds", "loanAccount": "ocbc loan", "importFrom": "2027-01-01",
+  "funds": { "Example Income Fund": "EXMPL" }
+}
+```
+
+Set `importFrom` after the last operation already in Banktivity: dividends entered there as paid straight to another account would otherwise be created twice.
+
+| OCBC row | In Banktivity |
+|----------|---------------|
+| Dividends | Dividend of the fund, category "Investment Income" |
+| SELL + Securities Sale, same reference and date | One sale. Its fee is units x price minus the cash received |
+| Transfer | Transfer, paired with the other account's download |
+| Loan Drawdown, Loan Principal Repayment | Transfer with `loanAccount` |
+| A drawdown and a repayment of the same amount on the same day | Nothing: the loan was renewed |
+| `- Loan Drawdown`, `- Reimbursement of Capital` beside the row above with the opposite amount | Nothing: it's the loan's side of the same operation |
+| Int-Pmt on Loan | Category "Investment loan interest" |
+| Redemption Fee | Category "Fees" |
+| Interest Paid or Received | Category "Interest Paid", whatever its sign |
+| Anything else, such as a conversion, a purchase, an unknown fund or a sale that doesn't add up | Reported, never created |
+
+Each entry keeps OCBC's reference and row type as its bank description. It counts as already in Banktivity when these, the date and the amount are all the same. An entry made by hand has no reference, so the amount is enough if the dates are at most `dateTolerance` days apart. One entry made by hand for several OCBC rows, such as two repayments added up, isn't recognised. A Transfer is expected to be with the only `DEBIT` account of the same bank.
+
+After each run, the cash and the units of each fund are compared with OCBC's Holdings tab. Differences are logged, and a dry run also lists them in the import plan.
+
 ### Currency defaults
 
 Each bank has a hardcoded default currency. Override it per account with the `currency` field.
@@ -128,10 +162,10 @@ Before any browser opens or any MFA prompt is sent, the configuration of every *
 
 - an unknown bank `name`, a bank without `accounts`, or an account without `accountId`
 - OCBC accounts without `accountName` or `type`, or Revolut without `statementsDirectory`
-- a `type` other than `DEBIT`/`CREDIT`, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
+- a `type` other than `DEBIT`/`CREDIT`/`INVESTMENT`, an `INVESTMENT` account without `funds`, `loanAccount` or a valid `importFrom`, or outside OCBC, a `currency` that isn't an ISO 4217 code, a negative `dateTolerance`, or a `descriptionSimilarity` outside (0, 1]
 - the same account listed twice
 - an account without `banktivityAccount`
-- a `banktivityAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names), or Banktivity that can't be read
+- a `banktivityAccount` or `loanAccount` that doesn't exist in Banktivity (the error lists the Banktivity account names), or Banktivity that can't be read
 - Banktivity being open (except for a dry run)
 
 Disabled banks (`"enabled": false`) aren't checked, so a half-configured bank can stay in the file.
@@ -445,13 +479,15 @@ The service impls (`service/scrapers/impl/`) are thin orchestrators (~30-55 line
 
 | Bank | Page objects |
 |------|-------------|
-| OCBC | `OCBCLoginPage`, `OCBCAccountsOverviewPage`, `OCBCDebitTransactionsPage`, `OCBCCreditTransactionsPage` |
+| OCBC | `OCBCLoginPage`, `OCBCAccountsOverviewPage`, `OCBCDebitTransactionsPage`, `OCBCCreditTransactionsPage`, `OCBCWealthPage` |
 | AMEX | `AmexLoginPage`, `AmexActivityPage` |
 | CommBank | `CommBankLoginPage`, `CommBankAccountsPage`, `CommBankTransactionsPage` |
 | Westpac | `WestpacLoginPage`, `WestpacExportPage` |
 | CreditMut | `CreditMutLoginPage`, `CreditMutDownloadPage` |
 | Metro | `MetroLoginPage`, `MetroSecurityPage`, `MetroAccountsPage` |
 | UOB | `UOBLoginPage`, `UOBAccountsPage`, `UOBTransactionsPage` |
+
+Investment accounts have a service of their own, `InvestmentService` in `service/investment/`, with one implementation per bank that has them: `OCBCInvestmentServiceImpl` for now. The bank's scraper calls it once logged in. What comes after is the same for every bank: `InvestmentPlanner` for the import plan, and `HoldingsComparison`.
 
 ## Account detection
 

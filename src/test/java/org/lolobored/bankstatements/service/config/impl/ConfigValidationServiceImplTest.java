@@ -37,6 +37,52 @@ class ConfigValidationServiceImplTest {
   }
 
   @Test
+  void validInvestmentAccount() throws Exception {
+    banktivity.accounts = Set.of("ocbc funds", "ocbc loan");
+
+    assertThat(service.validate(List.of(bank("ocbc", investment())), SUPPORTED)).isEmpty();
+  }
+
+  @Test
+  void investmentSettingsAreRequired() throws Exception {
+    banktivity.accounts = Set.of("ocbc funds");
+    Account acc = investment();
+    acc.setFunds(null);
+    acc.setLoanAccount(null);
+    acc.setImportFrom(null);
+
+    assertThat(service.validate(List.of(bank("ocbc", acc)), SUPPORTED))
+        .hasSize(3)
+        .anyMatch(p -> p.contains("\"funds\" is required"))
+        .anyMatch(p -> p.contains("\"loanAccount\" is required"))
+        .anyMatch(p -> p.contains("\"importFrom\" is required"));
+  }
+
+  @Test
+  void wrongInvestmentSettings() throws Exception {
+    banktivity.accounts = Set.of("ocbc funds");
+    Account acc = investment();
+    acc.setImportFrom("01/01/2027");
+
+    assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
+        .hasSize(3)
+        .anyMatch(p -> p.contains("only supported for OCBC"))
+        .anyMatch(p -> p.contains("must be yyyy-MM-dd"))
+        .anyMatch(p -> p.contains("\"loanAccount\" \"ocbc loan\" does not exist"));
+  }
+
+  private static Account investment() throws Exception {
+    return new ObjectMapper()
+        .readValue(
+            """
+            {"accountId": "wealth-1", "accountName": "Wealth Portfolio", "type": "INVESTMENT",
+             "banktivityAccount": "ocbc funds", "loanAccount": "ocbc loan",
+             "importFrom": "2027-01-01", "funds": {"Example Income Fund": "EXMPL"}}
+            """,
+            Account.class);
+  }
+
+  @Test
   void unknownBankName() {
     assertThat(service.validate(List.of(bank("hsbc", account("1"))), SUPPORTED))
         .singleElement()
@@ -68,7 +114,8 @@ class ConfigValidationServiceImplTest {
   void ocbcNeedsAccountNameAndType() {
     assertThat(service.validate(List.of(bank("ocbc", account("1"))), SUPPORTED))
         .anySatisfy(p -> assertThat(p).contains("\"accountName\" is required for OCBC"))
-        .anySatisfy(p -> assertThat(p).contains("\"type\" (DEBIT or CREDIT) is required"));
+        .anySatisfy(
+            p -> assertThat(p).contains("\"type\" (DEBIT, CREDIT or INVESTMENT) is required"));
   }
 
   @Test
@@ -89,7 +136,7 @@ class ConfigValidationServiceImplTest {
 
     assertThat(service.validate(List.of(bank("uob", acc)), SUPPORTED))
         .hasSize(4)
-        .anySatisfy(p -> assertThat(p).contains("must be DEBIT or CREDIT"))
+        .anySatisfy(p -> assertThat(p).contains("must be DEBIT, CREDIT or INVESTMENT"))
         .anySatisfy(p -> assertThat(p).contains("not an ISO 4217 code"))
         .anySatisfy(p -> assertThat(p).contains("\"dateTolerance\" must be 0 or more"))
         .anySatisfy(p -> assertThat(p).contains("\"descriptionSimilarity\" must be above 0"));
@@ -176,6 +223,7 @@ class ConfigValidationServiceImplTest {
 
   private static class FakeBanktivity implements BanktivityService {
     BanktivityException failure;
+    Set<String> accounts = Set.of("ocbc-savings", "uob-checking");
     int calls;
 
     @Override
@@ -209,10 +257,15 @@ class ConfigValidationServiceImplTest {
     }
 
     @Override
+    public org.lolobored.bankstatements.model.banktivity.InvestmentPosition position(String name) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
     public Set<String> accountNames() {
       calls++;
       if (failure != null) throw failure;
-      return Set.of("ocbc-savings", "uob-checking");
+      return accounts;
     }
 
     @Override

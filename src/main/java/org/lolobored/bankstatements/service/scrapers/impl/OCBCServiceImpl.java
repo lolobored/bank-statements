@@ -10,6 +10,8 @@ import org.lolobored.bankstatements.model.config.Account;
 import org.lolobored.bankstatements.model.config.Bank;
 import org.lolobored.bankstatements.service.conversion.OCBCCSVConversionService;
 import org.lolobored.bankstatements.service.conversion.OCBCCreditCSVConversionService;
+import org.lolobored.bankstatements.service.investment.InvestmentPlanner;
+import org.lolobored.bankstatements.service.investment.InvestmentService;
 import org.lolobored.bankstatements.service.scrapers.OCBCService;
 import org.lolobored.bankstatements.service.scrapers.pages.ocbc.OCBCAccountsOverviewPage;
 import org.lolobored.bankstatements.service.scrapers.pages.ocbc.OCBCCreditTransactionsPage;
@@ -18,12 +20,19 @@ import org.lolobored.bankstatements.service.scrapers.pages.ocbc.OCBCLoginPage;
 import org.lolobored.bankstatements.utils.FileUtility;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.support.ui.WebDriverWait;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
 public class OCBCServiceImpl implements OCBCService {
 
+  private final Logger logger = LoggerFactory.getLogger(OCBCServiceImpl.class);
+
+  private static final String CURRENCY = "SGD";
+
+  @Autowired private InvestmentService ocbcInvestmentService;
   @Autowired private OCBCCSVConversionService ocbccsvConversionService;
   @Autowired private OCBCCreditCSVConversionService ocbcCreditCSVConversionService;
 
@@ -68,6 +77,24 @@ public class OCBCServiceImpl implements OCBCService {
         statements.add(
             ocbcCreditCSVConversionService.convertTableToTransactions(
                 account.getAccountId(), Statement.CREDIT_CARD, csv));
+      }
+    }
+
+    for (Account account : bank.getAccounts()) {
+      if (Account.INVESTMENT.equals(account.getType())) {
+        try {
+          statements.add(
+              InvestmentPlanner.toStatement(
+                  account.getAccountId(),
+                  CURRENCY,
+                  ocbcInvestmentService.download(webDriver, wait, account)));
+        } catch (Exception e) {
+          // the accounts above are complete: they don't have to wait for this one
+          logger.error(
+              "Investment account [{}] could not be read, nothing is imported for it",
+              account.getAccountId(),
+              e);
+        }
       }
     }
 

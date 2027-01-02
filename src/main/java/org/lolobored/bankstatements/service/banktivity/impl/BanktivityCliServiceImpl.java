@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -27,6 +28,7 @@ import org.lolobored.bankstatements.model.BanktivityEntry;
 import org.lolobored.bankstatements.model.banktivity.BanktivityLine;
 import org.lolobored.bankstatements.model.banktivity.Category;
 import org.lolobored.bankstatements.model.banktivity.ImportRule;
+import org.lolobored.bankstatements.model.banktivity.InvestmentPosition;
 import org.lolobored.bankstatements.model.banktivity.NewTransaction;
 import org.lolobored.bankstatements.model.banktivity.ScheduledTransaction;
 import org.lolobored.bankstatements.model.banktivity.StoredTransaction;
@@ -84,6 +86,9 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
   /** The bank's description by line id, or null until it is read. */
   private Map<String, String> allDetails;
 
+  /** The cash of each trade by transaction id and account, or null until it is read. */
+  private Map<String, BigDecimal> tradeAmounts;
+
   public BanktivityCliServiceImpl() {
     this.runner = BanktivityCliServiceImpl::runProcess;
     this.environmentVault = System.getenv("BANKTIVITY_FILE_PATH");
@@ -103,6 +108,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     this.cliPath = cliPath != null && !cliPath.isBlank() ? cliPath : defaultCliPath();
     this.vaultPath = vaultPath != null && !vaultPath.isBlank() ? vaultPath : null;
     this.allDetails = null;
+    this.tradeAmounts = null;
   }
 
   @Override
@@ -140,7 +146,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
       String title = transaction.path("title").asText(null);
       for (JsonNode line : transaction.path("lineItems")) {
         if (!accountName.equals(line.path("accountName").asText())) continue;
-        BigDecimal amount = normalizeAmount(line.path("accountAmount").decimalValue());
+        BigDecimal amount = amountOf(transaction, line);
         String memo = memoOf(line);
         String rawDetails =
             memo != null
@@ -174,7 +180,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
         else others.add(line.path("accountName").asText());
       }
       for (JsonNode line : mine) {
-        BigDecimal amount = normalizeAmount(line.path("accountAmount").decimalValue());
+        BigDecimal amount = amountOf(transaction, line);
         String lineId = line.path("id").asText();
         String memo = memoOf(line);
         lines.add(
@@ -298,6 +304,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     } catch (IOException e) {
       throw new BanktivityException("cannot write the file to import: " + e.getMessage(), e);
     }
+    tradeAmounts = null;
     List<Long> ids = new ArrayList<>();
     for (JsonNode t : created) ids.add(t.path("id").asLong());
     if (ids.size() != transactions.size() || ids.contains(0L)) {
@@ -311,8 +318,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
         transaction.lines().stream()
             .map(NewTransaction.Line::amount)
             .reduce(BigDecimal.ZERO, BigDecimal::add);
-    String type =
-        transaction.lines().size() > 1 ? "transfer" : total.signum() < 0 ? "withdrawal" : "deposit";
+    String type = typeOf(transaction, total);
     ArrayNode lines =
         input
             .addObject()
@@ -323,17 +329,71 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     for (NewTransaction.Line line : transaction.lines()) {
       // like Banktivity, which matches the second download to the transfer the first one created
       String match = lines.isEmpty() ? "new" : "matched";
-      lines
-          .addObject()
-          .put("account_name", line.account())
-          .put("amount", line.amount())
-          .put("cleared", true)
-          .put("details", line.memo())
-          .put("match", match);
+      ObjectNode node =
+          lines
+              .addObject()
+              .put("account_name", line.account())
+              .put("amount", line.amount())
+              .put("cleared", line.memo() != null);
+      if (line.memo() != null) node.put("details", line.memo()).put("match", match);
+      NewTransaction.Security security = line.security();
+      if (security == null) continue;
+      ObjectNode securityNode = node.putObject("security").put("symbol", security.symbol());
+      if (security.units() != null) {
+        securityNode
+            .put("shares", security.units())
+            .put("price_per_share", security.price())
+            .put("fee", security.fee());
+      }
     }
     if (transaction.categoryId() != null) {
       lines.addObject().put("account_id", transaction.categoryId()).put("amount", total.negate());
     }
+  }
+
+  private static String typeOf(NewTransaction transaction, BigDecimal total) {
+    if (transaction.lines().size() > 1) return "transfer";
+    NewTransaction.Security security = transaction.lines().get(0).security();
+    if (security == null) return total.signum() < 0 ? "withdrawal" : "deposit";
+    if (security.units() == null) return "dividend";
+    return total.signum() < 0 ? "buy" : "sell";
+  }
+
+  @Override
+  public InvestmentPosition position(String accountName) {
+    BigDecimal cash =
+        normalizeAmount(
+            call("accounts", "balance", "--account-name", accountName)
+                .path("balance")
+                .decimalValue());
+    Map<String, BigDecimal> units = new HashMap<>();
+    for (JsonNode holding : call("securities", "holdings")) {
+      if (!accountName.equals(holding.path("accountName").asText())) continue;
+      units.merge(
+          holding.path("symbol").asText(), holding.path("shares").decimalValue(), BigDecimal::add);
+    }
+    return new InvestmentPosition(cash, units);
+  }
+
+  /**
+   * A line's amount in its account. The CLI lists the cash of a trade entered in Banktivity as 0:
+   * only its list of trades has it.
+   */
+  private BigDecimal amountOf(JsonNode transaction, JsonNode line) {
+    BigDecimal amount = normalizeAmount(line.path("accountAmount").decimalValue());
+    String account = line.path("accountName").asText();
+    if (amount.signum() != 0 || account.isEmpty()) return amount;
+    if (tradeAmounts == null) {
+      Map<String, BigDecimal> amounts = new HashMap<>();
+      for (JsonNode trade : call("securities", "trades")) {
+        amounts.merge(
+            trade.path("id").asText() + " " + trade.path("accountName").asText(),
+            normalizeAmount(trade.path("amount").decimalValue()),
+            BigDecimal::add);
+      }
+      tradeAmounts = amounts;
+    }
+    return tradeAmounts.getOrDefault(transaction.path("id").asText() + " " + account, amount);
   }
 
   @Override
@@ -350,7 +410,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
       lines.add(
           new NewTransaction.Line(
               line.path("accountName").asText(),
-              normalizeAmount(line.path("accountAmount").decimalValue()),
+              amountOf(found, line),
               line.path("memo").asText(null)));
     }
     return Optional.of(

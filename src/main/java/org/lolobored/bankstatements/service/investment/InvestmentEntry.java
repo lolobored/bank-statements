@@ -1,0 +1,60 @@
+package org.lolobored.bankstatements.service.investment;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+
+/** What an investment account's rows become in Banktivity. Amounts are the change in its cash. */
+public sealed interface InvestmentEntry {
+
+  String reference();
+
+  /** The bank's name for the kind of operation. */
+  String type();
+
+  LocalDate date();
+
+  BigDecimal amount();
+
+  /** Kept in the import record, to recognise the entry: the reference alone isn't unique. */
+  default String details() {
+    return ((reference() == null ? "" : reference()) + " " + type()).trim();
+  }
+
+  record Dividend(String reference, LocalDate date, BigDecimal amount, String symbol)
+      implements InvestmentEntry {
+    @Override
+    public String type() {
+      return "Dividends";
+    }
+  }
+
+  /**
+   * @param units always positive
+   * @param amount the cash received, after the fee
+   */
+  record Sell(
+      String reference,
+      LocalDate date,
+      BigDecimal amount,
+      String symbol,
+      BigDecimal units,
+      BigDecimal price,
+      BigDecimal fee)
+      implements InvestmentEntry {
+    @Override
+    public String type() {
+      return "SELL";
+    }
+  }
+
+  /**
+   * @param otherAccount null when it has to be found among the other downloads
+   */
+  record Transfer(
+      String reference, String type, LocalDate date, BigDecimal amount, String otherAccount)
+      implements InvestmentEntry {}
+
+  record Categorised(
+      String reference, String type, LocalDate date, BigDecimal amount, String category)
+      implements InvestmentEntry {}
+}

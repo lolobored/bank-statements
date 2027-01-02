@@ -8,6 +8,7 @@ import org.lolobored.bankstatements.model.BanktivityEntry;
 import org.lolobored.bankstatements.model.banktivity.BanktivityLine;
 import org.lolobored.bankstatements.model.banktivity.Category;
 import org.lolobored.bankstatements.model.banktivity.ImportRule;
+import org.lolobored.bankstatements.model.banktivity.InvestmentPosition;
 import org.lolobored.bankstatements.model.banktivity.ScheduledTransaction;
 import org.lolobored.bankstatements.model.banktivity.TransactionTemplate;
 
@@ -54,4 +55,7 @@ public interface BanktivityService {
 
   /** Returns every revision of every scheduled transaction, including ended ones. */
   List<ScheduledTransaction> scheduledTransactions();
+
+  /** Returns the cash and the units an investment account has now. */
+  InvestmentPosition position(String accountName);
 }

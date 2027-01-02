@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.lolobored.bankstatements.model.Transaction;
+import org.lolobored.bankstatements.model.banktivity.NewTransaction;
 
 /**
  * The transactions to create in Banktivity, with the payee and category chosen for each and whether
@@ -35,6 +36,16 @@ public class ImportPlan {
   public record Scheduled(
       String account, Transaction transaction, String title, List<Long> scheduleIds) {}
 
+  /**
+   * An investment account's entry, which needs no rules or pairing.
+   *
+   * @param category a category name, or null when it has none
+   */
+  public record Ready(
+      String account, Transaction transaction, NewTransaction toCreate, String category) {}
+
+  private final List<Ready> ready = new ArrayList<>();
+  private final Map<String, List<String>> notes = new LinkedHashMap<>();
   private final List<Scheduled> scheduled = new ArrayList<>();
   private final Map<String, String> currencyByAccount = new HashMap<>();
   private final List<Transfer> transfers = new ArrayList<>();
@@ -80,6 +91,23 @@ public class ImportPlan {
 
   public void addAlreadyThere(AlreadyThere line) {
     alreadyThere.add(line);
+  }
+
+  public void addReady(Ready entry) {
+    ready.add(entry);
+  }
+
+  public List<Ready> getReady() {
+    return ready;
+  }
+
+  /** Something to check by hand, under a title. */
+  public void note(String title, String note) {
+    notes.computeIfAbsent(title, t -> new ArrayList<>()).add(note);
+  }
+
+  public Map<String, List<String>> getNotes() {
+    return notes;
   }
 
   public void addScheduled(Scheduled occurrence) {
@@ -135,9 +163,18 @@ public class ImportPlan {
           .append(transfers.size())
           .append(" | 0 |\n");
     }
+    if (!ready.isEmpty()) {
+      md.append("| *Investment entries* | ")
+          .append(ready.size())
+          .append(" | ")
+          .append(ready.size())
+          .append(" | 0 |\n");
+    }
     errors.forEach((account, error) ->
         md.append("\n**").append(account).append(": no plan.** ").append(esc(error)).append("\n"));
 
+    appendNotes(md);
+    appendReady(md);
     appendTransfers(md);
     appendAlreadyThere(md);
     appendScheduled(md);
@@ -173,6 +210,49 @@ public class ImportPlan {
       }
     }
     return md.toString();
+  }
+
+  private void appendNotes(StringBuilder md) {
+    notes.forEach((title, lines) -> {
+      md.append("\n## ").append(title).append("\n\n");
+      lines.forEach(l -> md.append("- ").append(esc(l)).append("\n"));
+    });
+  }
+
+  private void appendReady(StringBuilder md) {
+    if (ready.isEmpty()) return;
+    md.append("\n## Investment entries\n\n");
+    md.append("| Date | Amount | Account | Title | Units | Price | Fee |");
+    md.append(" Category or other account | Bank reference |\n");
+    md.append("|---|---:|---|---|---:|---:|---:|---|---|\n");
+    for (Ready r : ready) {
+      List<NewTransaction.Line> lines = r.toCreate().lines();
+      NewTransaction.Security security = lines.get(0).security();
+      boolean trade = security != null && security.units() != null;
+      String other =
+          lines.size() > 1
+              ? "→ transfer to " + lines.get(1).account()
+              : r.category() != null ? r.category() : "";
+      md.append("| ")
+          .append(r.toCreate().date())
+          .append(" | ")
+          .append(lines.get(0).amount().toPlainString())
+          .append(" | ")
+          .append(esc(r.account()))
+          .append(" | ")
+          .append(esc(r.toCreate().title()))
+          .append(" | ")
+          .append(trade ? security.units().toPlainString() : "")
+          .append(" | ")
+          .append(trade ? security.price().toPlainString() : "")
+          .append(" | ")
+          .append(trade ? security.fee().toPlainString() : "")
+          .append(" | ")
+          .append(other)
+          .append(" | ")
+          .append(esc(r.transaction().getLabel()))
+          .append(" |\n");
+    }
   }
 
   private void appendTransfers(StringBuilder md) {

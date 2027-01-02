@@ -21,6 +21,9 @@ public class OCBCAccountsOverviewPage {
 
   // Debit accounts are rendered inside a Material UI paper block
   private static final By DEBIT_ACCOUNTS_BLOCK = By.className("mfe-cfo-portfolio--MuiPaper-root");
+  // Investment accounts are in a later block of the same kind
+  private static final By INVESTMENT_ACCOUNTS_BLOCK =
+      By.xpath("//div[contains(@class,'mfe-cfo-portfolio--MuiPaper-root')][.//*[@id='IA']]");
   // Credit accounts are rendered inside the classic OCBC container
   private static final By CREDIT_ACCOUNTS_BLOCK = By.className("wyoMainContainer");
   // Each account row is a hoverable element
@@ -53,6 +56,10 @@ public class OCBCAccountsOverviewPage {
 
   public void openDebitAccount(String accountName) throws Exception {
     openAccount(DEBIT_ACCOUNTS_BLOCK, accountName);
+  }
+
+  public void openInvestmentAccount(String accountName) throws Exception {
+    openAccount(INVESTMENT_ACCOUNTS_BLOCK, accountName);
   }
 
   public void openCreditAccount(String accountName) throws Exception {

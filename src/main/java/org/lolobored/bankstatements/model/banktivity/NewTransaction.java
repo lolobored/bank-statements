@@ -13,7 +13,19 @@ import java.util.List;
 public record NewTransaction(LocalDate date, String title, Long categoryId, List<Line> lines) {
 
   /**
-   * @param memo the bank's description, which goes in the line's import record
+   * @param memo the bank's description, which goes in the line's import record; null for a line the
+   *     bank didn't give, which has no record and isn't cleared
+   * @param security what was sold or paid income; null for plain cash
    */
-  public record Line(String account, BigDecimal amount, String memo) {}
+  public record Line(String account, BigDecimal amount, String memo, Security security) {
+
+    public Line(String account, BigDecimal amount, String memo) {
+      this(account, amount, memo, null);
+    }
+  }
+
+  /**
+   * @param units always positive, null for a dividend, as are the price and the fee
+   */
+  public record Security(String symbol, BigDecimal units, BigDecimal price, BigDecimal fee) {}
 }

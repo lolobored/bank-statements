@@ -246,6 +246,15 @@ public class TransactionDeduplicationServiceImpl implements TransactionDeduplica
 
     if (tx.getAmount().compareTo(entry.amount()) != 0) return false;
 
+    // two dividends can differ by their reference alone, which is far too similar for the rest
+    if (tx.getInvestment() != null) {
+      if (entry.rawDetails() == null || entry.rawDetails().isBlank()) {
+        // entered by hand: it has no reference to compare
+        return Math.abs(ChronoUnit.DAYS.between(tx.getDate(), entry.date())) <= dateTolerance;
+      }
+      return tx.getDate().equals(entry.date()) && tx.getLabel().equals(entry.rawDetails());
+    }
+
     LocalDate txDate = tx.getDate();
     LocalDate histDate = entry.date();
     if (Math.abs(ChronoUnit.DAYS.between(txDate, histDate)) > dateTolerance) return false;

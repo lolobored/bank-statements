@@ -1,5 +1,7 @@
 package org.lolobored.bankstatements.service.config.impl;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Currency;
 import java.util.HashSet;
@@ -18,6 +20,8 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
 
   private static final String OCBC = "ocbc";
   private static final String REVOLUT = "revolut";
+  private static final Set<String> TYPES =
+      Set.of(Account.DEBIT, Account.CREDIT, Account.INVESTMENT);
 
   private final BanktivityService banktivityService;
 
@@ -29,7 +33,8 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
   public List<String> validate(List<Bank> banks, Set<String> supportedBankNames) {
     List<String> problems = new ArrayList<>();
     Set<String> accountKeys = new HashSet<>();
-    // banktivityAccount → where it is used, checked against Banktivity at the end
+    // Banktivity account → where it is used and in which field, checked against Banktivity at the
+    // end
     List<String[]> banktivityAccounts = new ArrayList<>();
 
     for (Bank bank : banks) {
@@ -76,8 +81,15 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
         }
 
         String type = account.getType();
-        if (type != null && !type.equals(Account.DEBIT) && !type.equals(Account.CREDIT)) {
-          problems.add(acc + ": \"type\" must be DEBIT or CREDIT, not \"" + type + "\".");
+        if (type != null && !TYPES.contains(type)) {
+          problems.add(
+              acc + ": \"type\" must be DEBIT, CREDIT or INVESTMENT, not \"" + type + "\".");
+        }
+        if (Account.INVESTMENT.equals(type)) {
+          checkInvestment(bankName, account, acc, problems);
+          if (!isBlank(account.getLoanAccount())) {
+            banktivityAccounts.add(new String[] {account.getLoanAccount(), acc, "loanAccount"});
+          }
         }
         if (OCBC.equals(bankName)) {
           if (isBlank(account.getAccountName())) {
@@ -87,7 +99,7 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
                     + " website).");
           }
           if (type == null) {
-            problems.add(acc + ": \"type\" (DEBIT or CREDIT) is required for OCBC.");
+            problems.add(acc + ": \"type\" (DEBIT, CREDIT or INVESTMENT) is required for OCBC.");
           }
         }
 
@@ -116,7 +128,8 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
                   + ": \"banktivityAccount\" is required (the account's name in Banktivity, where"
                   + " its transactions are created).");
         } else {
-          banktivityAccounts.add(new String[] {account.getBanktivityAccount(), acc});
+          banktivityAccounts.add(
+              new String[] {account.getBanktivityAccount(), acc, "banktivityAccount"});
         }
       }
     }
@@ -125,6 +138,42 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
       checkBanktivityAccounts(banktivityAccounts, problems);
     }
     return problems;
+  }
+
+  private static void checkInvestment(
+      String bankName, Account account, String acc, List<String> problems) {
+    if (!OCBC.equals(bankName)) {
+      problems.add(acc + ": \"type\" INVESTMENT is only supported for OCBC.");
+    }
+    if (account.getFunds() == null || account.getFunds().isEmpty()) {
+      problems.add(
+          acc
+              + ": \"funds\" is required for INVESTMENT (Banktivity's symbol for each fund name on"
+              + " the OCBC website).");
+    } else {
+      account
+          .getFunds()
+          .forEach((fund, symbol) -> {
+            if (isBlank(fund) || isBlank(symbol)) {
+              problems.add(acc + ": \"funds\" has an empty name or symbol.");
+            }
+          });
+    }
+    if (isBlank(account.getLoanAccount())) {
+      problems.add(
+          acc + ": \"loanAccount\" is required for INVESTMENT (the loan's name in Banktivity).");
+    }
+    // required, as older dividends may already be in Banktivity in another account
+    if (isBlank(account.getImportFrom())) {
+      problems.add(acc + ": \"importFrom\" is required for INVESTMENT (yyyy-MM-dd).");
+      return;
+    }
+    try {
+      LocalDate.parse(account.getImportFrom());
+    } catch (DateTimeParseException e) {
+      problems.add(
+          acc + ": \"importFrom\" \"" + account.getImportFrom() + "\" must be yyyy-MM-dd.");
+    }
   }
 
   private void checkBanktivityAccounts(List<String[]> wanted, List<String> problems) {
@@ -143,7 +192,9 @@ public class ConfigValidationServiceImpl implements ConfigValidationService {
       if (!existing.contains(w[0])) {
         problems.add(
             w[1]
-                + ": \"banktivityAccount\" \""
+                + ": \""
+                + w[2]
+                + "\" \""
                 + w[0]
                 + "\" does not exist in Banktivity. Banktivity accounts: "
                 + new TreeSet<>(existing));

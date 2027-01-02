@@ -160,6 +160,23 @@ class BankStatementsApplicationTest {
   }
 
   @Test
+  void anInvestmentAccountsCashComesFromTheBanksOnlyDebitAccount() throws Exception {
+    String json =
+        """
+        [{"name": "ocbc", "accounts": [
+            {"accountId": "1", "type": "DEBIT", "banktivityAccount": "savings"},
+            {"accountId": "2", "type": "CREDIT", "banktivityAccount": "card"},
+            {"accountId": "3", "type": "INVESTMENT", "banktivityAccount": "funds"}]}]
+        """;
+    List<Bank> banks =
+        BankStatementsApplication.configObjectMapper()
+            .readValue(json, new TypeReference<List<Bank>>() {});
+
+    assertThat(BankStatementsApplication.cashAccounts(banks))
+        .isEqualTo(java.util.Map.of("funds", "savings"));
+  }
+
+  @Test
   void enabledAccountsLeavesOutDisabledBanksAndUnmappedAccounts() throws Exception {
     String json =
         """
