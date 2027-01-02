@@ -95,6 +95,38 @@ class BanktivityCliServiceImplTest {
   }
 
   @Test
+  void theOptionsVaultComesBeforeTheEnvironments() {
+    BanktivityCliServiceImpl service = withoutVaultOption("/vaults/Env.bank8");
+    service.configure("cli", "/vaults/Option.bank8");
+
+    service.accountNames();
+
+    assertThat(calls.get(0)).containsSequence("--vault", "/vaults/Option.bank8");
+  }
+
+  @Test
+  void aBlankVaultSettingCountsAsUnset() throws IOException {
+    Path vault = Files.createDirectories(library.resolve("SOME-ID/1.bank8"));
+    BanktivityCliServiceImpl service = withoutVaultOption(" ");
+    service.configure("cli", " ");
+
+    service.accountNames();
+
+    assertThat(calls.get(0)).containsSequence("--vault", vault.toString());
+  }
+
+  @Test
+  void noVaultInTheLibraryIsAnError() {
+    BanktivityCliServiceImpl service = withoutVaultOption(null);
+
+    assertThatThrownBy(service::accountNames)
+        .isInstanceOf(BanktivityException.class)
+        .hasMessageContaining("0 vaults")
+        .hasMessageContaining("--banktivity-vault");
+    assertThat(calls).isEmpty();
+  }
+
+  @Test
   void severalVaultsAreNotGuessedBetween() throws IOException {
     Files.createDirectories(library.resolve("SOME-ID/1.bank8"));
     Files.createDirectories(library.resolve("OTHER-ID/1.bank8"));

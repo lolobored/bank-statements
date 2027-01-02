@@ -269,6 +269,7 @@ class BanktivitySyncApplicationTest {
     assertThatThrownBy(this::runWithUobOnly).hasMessage("exit code 1");
 
     assertThat(directory.toFile().list()).anyMatch(name -> name.startsWith("error-uob-"));
+    verify(openBrowsers).close(driver);
   }
 
   @Test
