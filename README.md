@@ -96,7 +96,7 @@ An account can have both.
 | `otp` | no | `sender` and `keyword` of the SMS with the one-time password |
 | `enabled` | no | `false` skips the site: nothing in it is read or checked. Defaults to `true` |
 | `url`, `waitTime` | no | Override the site's login page, and how long in seconds to wait for its pages. The default wait is 120 for `great eastern` and `royal london`, and 60 elsewhere. `yahoo` uses neither |
-| `statementsDirectory` | `revolut` only | Folder with the Revolut CSVs downloaded by hand (files are deleted after processing) |
+| `statementsDirectory` | `revolut` only | Folder with the Revolut CSVs downloaded by hand. A file is deleted once a run has imported it: see [Import](#import) |
 | `securityCode`, `securityPin` | no | AMEX card security code, Metro 8-digit PIN. Normally from Bitwarden |
 
 ### Account fields
@@ -549,6 +549,8 @@ Each run that isn't a dry run:
 **Ctrl-C during an import** lets the write in progress finish and be recorded, so that `--undo-import` can delete it, then stops without writing anything else. It waits 2 minutes at most, and says so if it has to give up: check Banktivity then. An interrupted `--undo-import` can be run again.
 
 **Nothing is lost when something fails.** What wasn't created is still missing in Banktivity, so the next run finds it again, as long as the bank still shows it. A transaction Banktivity refuses doesn't stop the others. An account whose existing transactions can't be read isn't imported, as that could double them.
+
+**Revolut CSVs downloaded by hand** are only read while the run goes on. At its end, a file is deleted if the import succeeded and Banktivity has all of its transactions. It stays after a dry run, a failed or interrupted import, when it can't be read, when its account isn't in the config, when a date option left some of its transactions out, and while a recent transfer of its account waits for its other side. The next run reads it again and skips what is already in Banktivity. Two files of the same account may cover the same days: what they share is imported once.
 
 Good to know:
 

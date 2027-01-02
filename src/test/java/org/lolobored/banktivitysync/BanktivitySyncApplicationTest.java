@@ -19,8 +19,10 @@ import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -46,16 +48,19 @@ import org.lolobored.banktivitysync.service.browser.BrowserFactory.Browser;
 import org.lolobored.banktivitysync.service.browser.OpenBrowsers;
 import org.lolobored.banktivitysync.service.config.ConfigReader;
 import org.lolobored.banktivitysync.service.config.ConfigValidationService;
+import org.lolobored.banktivitysync.service.conversion.impl.RevolutCSVConversionServiceImpl;
 import org.lolobored.banktivitysync.service.dedup.DedupReport;
 import org.lolobored.banktivitysync.service.dedup.TransactionDeduplicationService;
 import org.lolobored.banktivitysync.service.directimport.DirectImporter;
 import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
+import org.lolobored.banktivitysync.service.filter.impl.StatementsFilterServiceImpl;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.prices.PendingPrices;
 import org.lolobored.banktivitysync.service.rules.CategorizationService;
 import org.lolobored.banktivitysync.service.rules.Categorizer;
 import org.lolobored.banktivitysync.service.rules.ImportSuggestion;
 import org.lolobored.banktivitysync.service.scrapers.UOBService;
+import org.lolobored.banktivitysync.service.scrapers.impl.RevolutServiceImpl;
 import org.lolobored.banktivitysync.service.sites.Only;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.SiteService;
@@ -80,6 +85,14 @@ class BanktivitySyncApplicationTest {
   private Runnable beforeKeeping = () -> {};
 
   private Consumer<DedupReport> dedupDecides = report -> {};
+
+  private ImportSuggestion suggestion =
+      new ImportSuggestion("shop", null, null, false, "rule", List.of());
+
+  private String uobAccount = "";
+
+  private Runnable whenImporting = () -> {};
+  private BanktivityException importFails;
 
   /** Ends the run in place of the JVM. */
   private static class Exit extends RuntimeException {
@@ -323,9 +336,15 @@ class BanktivitySyncApplicationTest {
           dedupDecides.accept(invocation.getArgument(2));
           return List.of(statement);
         });
+    importInto(dedup);
+    runUob(options);
+    return writer;
+  }
+
+  /** A real importer writing to {@link #writer}, with what it needs to import anything. */
+  private void importInto(TransactionDeduplicationService dedup) throws Exception {
     Categorizer categorizer = mock(Categorizer.class);
-    when(categorizer.suggest(any()))
-        .thenReturn(new ImportSuggestion("shop", null, null, false, "rule", List.of()));
+    when(categorizer.suggest(any())).thenReturn(suggestion);
     CategorizationService categorization = mock(CategorizationService.class);
     when(categorization.load(any(), any())).thenReturn(categorizer);
 
@@ -333,14 +352,17 @@ class BanktivitySyncApplicationTest {
     Files.writeString(vault.resolve("core.sql"), "original");
     when(writer.vault()).thenReturn(vault);
     when(writer.canImport()).thenReturn(true);
-    when(writer.importAll(any())).thenReturn(List.of(1L));
+    when(writer.importAll(any()))
+        .thenAnswer(i -> {
+          whenImporting.run();
+          if (importFails != null) throw importFails;
+          return List.of(1L);
+        });
 
     ReflectionTestUtils.setField(application, "transactionDeduplicationService", dedup);
     ReflectionTestUtils.setField(application, "categorizationService", categorization);
     ReflectionTestUtils.setField(
         application, "directImporter", new DirectImporter(banktivity, writer, new WriteGuard()));
-    runUob(options);
-    return writer;
   }
 
   private Map<KnownSite, SiteService> servicesOfMocks() {
@@ -763,6 +785,173 @@ class BanktivitySyncApplicationTest {
 
     assertThat(output).contains(option.replaceAll("=.*", "") + " needs");
     verifyNoInteractions(bitwarden, openBrowsers);
+  }
+
+  private static final String REVOLUT_HEADER =
+      "Date;Reference;Paid Out (GBP);Paid In (GBP);Exchange Out;Exchange In;Balance;Category\n";
+
+  private Path revolutFile(String name, String lines) throws Exception {
+    Path folder = Files.createDirectories(directory.resolve("revolut"));
+    return Files.writeString(folder.resolve(name), REVOLUT_HEADER + lines);
+  }
+
+  /** A run that reads real files, where duplicate detection finds everything new. */
+  private void runRevolut(String... options) throws Exception {
+    RevolutServiceImpl revolut = new RevolutServiceImpl();
+    ReflectionTestUtils.setField(
+        revolut, "revolutCSVConversionService", new RevolutCSVConversionServiceImpl());
+    ReflectionTestUtils.setField(application, "revolutService", revolut);
+    when(filter.filterStatements(any(), any()))
+        .thenAnswer(i ->
+            new StatementsFilterServiceImpl().filterStatements(i.getArgument(0), i.getArgument(1)));
+    TransactionDeduplicationService dedup = mock(TransactionDeduplicationService.class);
+    when(dedup.dropKnown(any(), any(), any()))
+        .thenAnswer(i -> {
+          dedupDecides.accept(i.getArgument(2));
+          return i.getArgument(0);
+        });
+    importInto(dedup);
+    run(
+        """
+        {"revolut": {"statementsDirectory": "%s",
+                     "accounts": [{"id": "revolut-gbp", "banktivityAccount": "a"}]},
+         "uob": {"accounts": [%s]}}
+        """
+            .formatted(directory.resolve("revolut"), uobAccount),
+        options);
+  }
+
+  private static final String COFFEE = "01 March 2024;COFFEE;3.50;;;;100;Food\n";
+
+  @Test
+  void aStatementDownloadedByHandIsDeletedOnceImported() throws Exception {
+    Path file = revolutFile("Revolut-GBP-Statement-Mar.csv", COFFEE);
+    Path notConfigured = revolutFile("Revolut-EUR-Statement-Mar.csv", COFFEE);
+
+    runRevolut();
+
+    verify(writer).importAll(any());
+    assertThat(file).doesNotExist();
+    assertThat(notConfigured).exists();
+  }
+
+  @Test
+  void aStatementWithNothingNewIsDeletedToo() throws Exception {
+    Path file = revolutFile("Revolut-GBP-Statement-Mar.csv", "");
+
+    runRevolut();
+
+    verify(writer, never()).importAll(any());
+    assertThat(file).doesNotExist();
+  }
+
+  @Test
+  void aDryRunKeepsTheStatementsDownloadedByHand() throws Exception {
+    Path file = revolutFile("Revolut-GBP-Statement-Mar.csv", COFFEE);
+
+    runRevolut("--import-plan=" + directory.resolve("plan.md"));
+
+    assertThat(Files.readString(directory.resolve("plan.md"))).contains("COFFEE");
+    assertThat(file).hasContent(REVOLUT_HEADER + COFFEE);
+  }
+
+  @Test
+  void aStatementThatCannotBeParsedIsKeptAndTheOthersAreImported(CapturedOutput output)
+      throws Exception {
+    Path broken = revolutFile("Revolut-GBP-Statement-Feb.csv", "yesterday;TEA;2;;;;100;Food\n");
+    Path good = revolutFile("Revolut-GBP-Statement-Mar.csv", COFFEE);
+
+    runRevolut();
+
+    verify(writer).importAll(any());
+    assertThat(broken).exists();
+    assertThat(good).doesNotExist();
+    assertThat(output).contains("Problem: revolut: [Revolut-GBP-Statement-Feb.csv]");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"timed out", "[invalid_input] Nothing was imported, because of it"})
+  void aFailedImportKeepsTheStatementsDownloadedByHand(String failure) throws Exception {
+    Path file = revolutFile("Revolut-GBP-Statement-Mar.csv", COFFEE);
+    importFails = new BanktivityException(failure);
+
+    assertThatThrownBy(this::runRevolut).hasMessage("exit code 1");
+
+    assertThat(file).hasContent(REVOLUT_HEADER + COFFEE);
+  }
+
+  @Test
+  void anAccountThatCannotBeReadKeepsTheStatementsDownloadedByHand() throws Exception {
+    Path file = revolutFile("Revolut-GBP-Statement-Mar.csv", COFFEE);
+    dedupDecides =
+        report -> report.section("revolut-gbp", DedupReport.Mode.BANKTIVITY_UNREADABLE, "a");
+
+    assertThatThrownBy(this::runRevolut).hasMessage("exit code 1");
+
+    assertThat(file).exists();
+  }
+
+  @Test
+  void anInterruptedRunKeepsTheStatementsDownloadedByHand() throws Exception {
+    Path file = revolutFile("Revolut-GBP-Statement-Mar.csv", COFFEE);
+    AtomicBoolean interrupted = new AtomicBoolean();
+    when(openBrowsers.isClosing()).thenAnswer(i -> interrupted.get());
+    whenImporting = () -> interrupted.set(true);
+
+    assertThatThrownBy(this::runRevolut).hasMessage("exit code 1");
+
+    verify(writer).importAll(any());
+    assertThat(file).exists();
+  }
+
+  @Test
+  void aRunForPricesOnlyKeepsTheStatementsDownloadedByHand() throws Exception {
+    Path file = revolutFile("Revolut-GBP-Statement-Mar.csv", COFFEE);
+
+    runRevolut("--only=prices");
+
+    assertThat(file).exists();
+  }
+
+  @Test
+  void aStatementWithTransactionsBeforeTheAskedDateIsKept() throws Exception {
+    Path file = revolutFile("Revolut-GBP-Statement-Mar.csv", COFFEE);
+
+    runRevolut("--date=2024-03-02");
+
+    assertThat(file).exists();
+  }
+
+  @Test
+  void aStatementWithATransferLeftForLaterIsKept() throws Exception {
+    suggestion = new ImportSuggestion("transfer", null, null, true, "rule", List.of());
+    String today =
+        LocalDate.now().format(DateTimeFormatter.ofPattern("dd MMMM yyyy", Locale.ENGLISH));
+    Path waiting =
+        revolutFile("Revolut-GBP-Statement-Mar.csv", today + ";TO SAVINGS;50;;;;100;Transfers\n");
+    when(uobService.download(any(), any(), any(), any()))
+        .thenReturn(new SiteResult(List.of(), List.of(), List.of()));
+    // a transfer only waits for an account that is downloaded too
+    uobAccount = "{\"id\": \"1\", \"banktivityAccount\": \"b\"}";
+
+    runRevolut();
+
+    verify(writer, never()).importAll(any());
+    assertThat(waiting).exists();
+  }
+
+  @Test
+  void aStatementThatCannotBeDeletedIsOnlyAWarning(CapturedOutput output) throws Exception {
+    Path file = revolutFile("Revolut-GBP-Statement-Mar.csv", COFFEE);
+    file.getParent().toFile().setWritable(false);
+
+    try {
+      runRevolut();
+    } finally {
+      file.getParent().toFile().setWritable(true);
+    }
+
+    assertThat(output).contains("Could not delete [" + file);
   }
 
   private static FundPrice examplePrice() {

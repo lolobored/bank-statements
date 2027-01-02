@@ -242,6 +242,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     }
 
     ImportPlan plan = new ImportPlan();
+    List<Path> importedFiles = new ArrayList<>();
     boolean succeeded =
         SyncRun.write(
             openBrowsers::isClosing,
@@ -255,6 +256,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                             outcome.statements(),
                             startingDate,
                             plan,
+                            importedFiles,
                             summary)),
             summary.recording(
                 "Prices",
@@ -274,6 +276,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
                   return true;
                 }));
     if (openBrowsers.isClosing()) summary.problem("The run was interrupted before its end");
+    else deleteFiles(importedFiles);
 
     if (dryRun) {
       summary.problems().forEach(problem -> plan.note("Problems", problem));
@@ -427,6 +430,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
    * dry run.
    *
    * @param sites those read for their transactions
+   * @param importedFiles gets the files downloaded by hand of which nothing is left to import
    * @return whether all went well
    */
   private boolean importTransactions(
@@ -435,9 +439,11 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       List<Statement> statements,
       LocalDate startingDate,
       ImportPlan plan,
+      List<Path> importedFiles,
       SyncRun.Summary summary)
       throws IOException {
     boolean dryRun = args.containsOption("import-plan");
+    List<Statement> downloaded = statements;
     Map<String, Account> accountSettings = accountSettings(sites);
 
     // Apply per-account currency overrides
@@ -492,10 +498,42 @@ public class BanktivitySyncApplication implements ApplicationRunner {
       return plan.getErrors().isEmpty() && unreadable.isEmpty();
     }
     if (openBrowsers.isClosing()) return false;
+    Set<String> waiting = new HashSet<>();
     boolean imported =
-        importIntoBanktivity(plan, accountSettings, dedupReport, importDirectory(args), summary);
+        importIntoBanktivity(
+            plan, accountSettings, dedupReport, importDirectory(args), waiting, summary);
     compareHoldings(investments, funds);
-    return imported && unreadable.isEmpty();
+    if (!imported || !unreadable.isEmpty()) return false;
+    downloaded.stream()
+        .filter(s -> s.getSource() != null)
+        .filter(s -> nothingLeft(s, accountSettings, startingDate, waiting))
+        .forEach(s -> importedFiles.add(s.getSource()));
+    return true;
+  }
+
+  /** Whether Banktivity now has every transaction of a statement, in a run that succeeded. */
+  private static boolean nothingLeft(
+      Statement statement,
+      Map<String, Account> accountSettings,
+      LocalDate startingDate,
+      Set<String> waiting) {
+    Account account = accountSettings.get(statement.getAccountNumber());
+    return account != null
+        && !waiting.contains(account.getBanktivityAccount())
+        && statement.getTransactions().stream()
+            .noneMatch(tx -> tx.getDate().isBefore(startingDate));
+  }
+
+  private void deleteFiles(List<Path> files) {
+    for (Path file : files) {
+      try {
+        Files.delete(file);
+        logger.info("Deleted [{}], which is imported", file);
+      } catch (IOException e) {
+        logger.warn(
+            "Could not delete [{}], which is imported ({})", file, e.getClass().getSimpleName());
+      }
+    }
   }
 
   private void show(SyncRun.Summary summary, boolean dryRun) {
@@ -620,12 +658,17 @@ public class BanktivitySyncApplication implements ApplicationRunner {
     return warnings;
   }
 
-  /** Creates the plan's transactions in Banktivity, and returns whether all went well. */
+  /**
+   * Creates the plan's transactions in Banktivity, and returns whether all went well.
+   *
+   * @param waiting gets the Banktivity accounts with a transfer left for a later run
+   */
   private boolean importIntoBanktivity(
       ImportPlan plan,
       Map<String, Account> accountSettings,
       DedupReport dedupReport,
       Path directory,
+      Set<String> waiting,
       SyncRun.Summary summary) {
     if (!plan.getErrors().isEmpty()) {
       logger.error("Nothing was imported. Run again once this is fixed: nothing is lost");
@@ -647,6 +690,7 @@ public class BanktivitySyncApplication implements ApplicationRunner {
 
     DirectImporter.Result result =
         directImporter.run(plan, dateTolerance, warnings, directory, LocalDate.now());
+    waiting.addAll(result.waitingAccounts());
     summary.transactions(result.created(), result.failed().size());
     if (result.alreadyThere() > 0) {
       logger.info("Transfers already there from the other account: {}", result.alreadyThere());

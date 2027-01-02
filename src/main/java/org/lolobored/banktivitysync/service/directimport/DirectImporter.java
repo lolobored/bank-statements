@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -57,6 +58,7 @@ public class DirectImporter {
   public static final class Result {
     private final List<String> toCheck = new ArrayList<>();
     private final List<String> failed = new ArrayList<>();
+    private final Set<String> waitingAccounts = new HashSet<>();
     private int created;
     private int waiting;
     private int alreadyThere;
@@ -69,6 +71,11 @@ public class DirectImporter {
     /** Recent transfers left for a later run, as their other side isn't downloaded yet. */
     public int waiting() {
       return waiting;
+    }
+
+    /** The Banktivity accounts of these transfers. */
+    public Set<String> waitingAccounts() {
+      return waitingAccounts;
     }
 
     public int alreadyThere() {
@@ -210,6 +217,7 @@ public class DirectImporter {
         ImportSuggestion s = item.suggestion();
         if (mayStillBePaired(plan, item, today)) {
           result.waiting++;
+          result.waitingAccounts.add(account.getKey());
           continue;
         }
         List<String> reasons = new ArrayList<>(s.reviewReasons());

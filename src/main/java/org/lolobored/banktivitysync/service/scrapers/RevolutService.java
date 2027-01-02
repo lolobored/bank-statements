@@ -1,3 +1,5 @@
 package org.lolobored.banktivitysync.service.scrapers;
 
-public interface RevolutService extends BankGenericService {}
+import org.lolobored.banktivitysync.service.sites.SiteService;
+
+public interface RevolutService extends SiteService {}

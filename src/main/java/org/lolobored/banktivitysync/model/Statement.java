@@ -1,5 +1,6 @@
 package org.lolobored.banktivitysync.model;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.Data;
@@ -17,6 +18,9 @@ public class Statement {
 
   /** Only on an investment account's statement as it was downloaded. */
   private InvestmentDownload investment;
+
+  /** The file of the user it was read from, if any: it is deleted once it is fully imported. */
+  private Path source;
 
   private List<Transaction> transactions = new ArrayList<>();
 
