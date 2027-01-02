@@ -1,0 +1,35 @@
+package org.lolobored.banktivitysync.service.filter.impl;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import org.lolobored.banktivitysync.model.Statement;
+import org.lolobored.banktivitysync.model.Transaction;
+import org.lolobored.banktivitysync.service.filter.StatementsFilterService;
+import org.springframework.stereotype.Service;
+
+@Service
+public class StatementsFilterServiceImpl implements StatementsFilterService {
+  @Override
+  public List<Statement> filterStatements(
+      List<Statement> currentStatements, LocalDate startingDate) {
+    List<Statement> statements = new ArrayList<>();
+
+    for (Statement currentStatement : currentStatements) {
+      Statement statement = new Statement();
+      statement.setCurrency(currentStatement.getCurrency());
+      statement.setAccountType(currentStatement.getAccountType());
+      statement.setAccountNumber(currentStatement.getAccountNumber());
+
+      for (Transaction currentTransaction : currentStatement.getTransactions()) {
+        LocalDate currentTransactionDate = currentTransaction.getDate();
+        if (currentTransactionDate.isAfter(startingDate)
+            || currentTransactionDate.isEqual(startingDate)) {
+          statement.addTransaction(currentTransaction);
+        }
+      }
+      statements.add(statement);
+    }
+    return statements;
+  }
+}

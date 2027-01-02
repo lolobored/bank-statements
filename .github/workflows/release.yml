@@ -42,11 +42,11 @@ jobs:
 
       - name: Create GitHub Release
         run: |
-          JAR=$(ls build/libs/bank-statements-*.jar | grep -v plain)
+          JAR=$(ls build/libs/banktivity-sync-*.jar | grep -v plain)
           gh release create "${{ github.ref_name }}" \
             --title "${{ github.ref_name }}" \
             --generate-notes \
             "$JAR" \
-            download-ofx
+            banktivity-sync
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

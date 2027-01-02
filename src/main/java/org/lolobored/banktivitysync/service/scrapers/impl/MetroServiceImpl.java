@@ -1,0 +1,60 @@
+package org.lolobored.banktivitysync.service.scrapers.impl;
+
+import java.io.File;
+import java.io.IOException;
+import java.text.ParseException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.commons.io.FileUtils;
+import org.lolobored.banktivitysync.model.Statement;
+import org.lolobored.banktivitysync.model.config.Site;
+import org.lolobored.banktivitysync.service.conversion.MetroCSVConversionService;
+import org.lolobored.banktivitysync.service.scrapers.MetroService;
+import org.lolobored.banktivitysync.service.scrapers.pages.metro.MetroAccountInfo;
+import org.lolobored.banktivitysync.service.scrapers.pages.metro.MetroAccountsPage;
+import org.lolobored.banktivitysync.service.scrapers.pages.metro.MetroLoginPage;
+import org.lolobored.banktivitysync.service.scrapers.pages.metro.MetroSecurityPage;
+import org.lolobored.banktivitysync.utils.FileUtility;
+import org.openqa.selenium.WebDriver;
+import org.openqa.selenium.support.ui.WebDriverWait;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+@Service
+public class MetroServiceImpl implements MetroService {
+
+  @Autowired private MetroCSVConversionService metroCSVConversionService;
+
+  @Override
+  public List<Statement> downloadStatements(WebDriver webDriver, Site site, String downloadDir)
+      throws InterruptedException, IOException, ParseException {
+    WebDriverWait wait = new WebDriverWait(webDriver, Duration.ofSeconds(site.getWaitTime()));
+
+    File downloads = new File(downloadDir);
+    FileUtils.deleteDirectory(downloads);
+    downloads.mkdirs();
+
+    MetroLoginPage loginPage = new MetroLoginPage(webDriver, wait);
+    loginPage.submitUsername(site.getUrl(), site.getUsername());
+
+    MetroSecurityPage securityPage = new MetroSecurityPage(webDriver, wait);
+    securityPage.completeSecurityChallenge(site.getPassword(), site.getSecurityPin());
+
+    MetroAccountsPage accountsPage = new MetroAccountsPage(webDriver, wait);
+    List<MetroAccountInfo> accounts = accountsPage.collectAccounts();
+
+    List<Statement> statements = new ArrayList<>();
+    for (MetroAccountInfo account : accounts) {
+      accountsPage.openAccountById(account.getLinkId());
+      accountsPage.downloadStatements();
+      String csv = FileUtility.readDownloadedFile(downloads, site.getWaitTime());
+      statements.add(
+          metroCSVConversionService.convertTableToTransactions(
+              account.getAccountNumber(), account.getAccountType(), csv));
+      accountsPage.goBack();
+    }
+
+    return statements;
+  }
+}

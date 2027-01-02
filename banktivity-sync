@@ -1,0 +1,200 @@
+#!/bin/bash
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="lolobored/banktivity-sync"
+
+# Release jars, oldest first (development builds end in -SNAPSHOT and are handled separately)
+release_jars() {
+  ls "$SCRIPT_DIR"/banktivity-sync-*.jar 2>/dev/null | grep -v -- '-SNAPSHOT\.jar$' | sort -V
+}
+
+# version of a jar path: banktivity-sync-2026.3.13-SNAPSHOT.jar -> 2026.3.13-SNAPSHOT
+jar_version() {
+  basename "$1" .jar | sed 's/^banktivity-sync-//'
+}
+
+# true if version $1 is strictly newer than version $2
+newer_than() {
+  [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
+}
+
+# Installs a release: its jar and its script, or neither. Both are downloaded to a folder beside
+# them first. The jar is renamed last, as it is what says that the release is installed: until then,
+# whatever goes wrong, the next run tries again.
+install_release() {
+  local tag="$1" dir="$2" jar="banktivity-sync-$1.jar" old
+  gh release download "$tag" --repo "$REPO" \
+    --pattern "banktivity-sync-*.jar" --pattern "banktivity-sync" --dir "$dir" || return 1
+  [ -s "$dir/$jar" ] && [ -s "$dir/banktivity-sync" ] || return 1
+  chmod +x "$dir/banktivity-sync" || return 1
+  cp -p "$SCRIPT_DIR/banktivity-sync" "$dir/previous" || return 1
+  # Renamed and not overwritten: bash goes on reading the old file, which is this script
+  mv -f "$dir/banktivity-sync" "$SCRIPT_DIR/banktivity-sync" || return 1
+  if ! mv -f "$dir/$jar" "$SCRIPT_DIR/$jar"; then
+    mv -f "$dir/previous" "$SCRIPT_DIR/banktivity-sync"
+    return 1
+  fi
+  release_jars | while read -r old; do
+    if newer_than "$tag" "$(jar_version "$old")"; then
+      rm -f "$old" && echo "Removed old jar: $(basename "$old")"
+    fi
+  done
+  return 0
+}
+
+# What a run killed during its update left behind
+rm -rf "$SCRIPT_DIR"/.update.* || true
+
+# Auto-update: if gh is available, check for a newer release, install it and run its script
+if command -v gh &>/dev/null; then
+  LATEST_TAG=$(gh release view --repo "$REPO" --json tagName -q .tagName 2>/dev/null || true)
+  if [ -n "$LATEST_TAG" ] && [ ! -f "$SCRIPT_DIR/banktivity-sync-${LATEST_TAG}.jar" ]; then
+    echo "New version $LATEST_TAG available, updating..."
+    UPDATED=
+    if UPDATE_DIR=$(mktemp -d "$SCRIPT_DIR/.update.XXXXXX"); then
+      trap 'rm -rf "$UPDATE_DIR"' EXIT
+      # gh may end normally after a Ctrl-C, and the run would then go on
+      trap 'exit 130' INT
+      if install_release "$LATEST_TAG" "$UPDATE_DIR"; then UPDATED=1; fi
+      rm -rf "$UPDATE_DIR"
+      trap - EXIT INT
+    fi
+    if [ -n "$UPDATED" ]; then
+      echo "Updated to $LATEST_TAG."
+      exec "$SCRIPT_DIR/banktivity-sync" "$@"
+    fi
+    echo "Could not update to $LATEST_TAG: nothing was changed, and the next run tries again."
+  fi
+fi
+
+# Installs the latest banktivity-cli, and banktivity-mcp that comes with it. Whatever goes wrong
+# here (no network, no gh), the installed version is kept and the run goes on.
+CLI_REPO="lolobored/banktivity-swift-mcp"
+CLI_DIR="$HOME/.local/bin"
+CLI_ARCHIVE="banktivity-macos-universal.tar.gz"
+CLI_VERSION_FILE="$CLI_DIR/.banktivity-cli-version"
+
+install_cli() {
+  local tag="$1" dir="$2" b
+  gh release download "$tag" --repo "$CLI_REPO" --pattern "$CLI_ARCHIVE*" --dir "$dir" || return 1
+  (cd "$dir" && shasum -a 256 -c "$CLI_ARCHIVE.sha256" >/dev/null && tar xzf "$CLI_ARCHIVE") || return 1
+  # A build that doesn't run, or can't import, must not replace one that does
+  "$dir/banktivity-cli" transactions import --help 2>/dev/null | grep -q -- --file || return 1
+  mkdir -p "$CLI_DIR" || return 1
+  # Copied next to the old one, then renamed: overwriting a program in use makes macOS kill it
+  for b in banktivity-cli banktivity-mcp; do
+    cp "$dir/$b" "$CLI_DIR/$b.new" && mv -f "$CLI_DIR/$b.new" "$CLI_DIR/$b" || return 1
+  done
+  echo "$tag" > "$CLI_VERSION_FILE"
+}
+
+update_cli() {
+  local tag dir
+  command -v gh &>/dev/null || return 0
+  tag=$(gh release view --repo "$CLI_REPO" --json tagName -q .tagName 2>/dev/null || true)
+  [ -n "$tag" ] || return 0
+  if [ -x "$CLI_DIR/banktivity-cli" ] && [ "$(cat "$CLI_VERSION_FILE" 2>/dev/null)" = "$tag" ]; then
+    return 0
+  fi
+  echo "Updating banktivity-cli to $tag..."
+  dir=$(mktemp -d)
+  install_cli "$tag" "$dir" || echo "banktivity-cli could not be updated, keeping the installed one."
+  rm -rf "$dir"
+}
+
+update_cli
+
+# Use the newest release, unless a development build (-SNAPSHOT) of a later version is present.
+# A development build that a release has caught up with is removed.
+JAR=$(release_jars | tail -1)
+SNAPSHOT_JAR=$(ls "$SCRIPT_DIR"/banktivity-sync-*-SNAPSHOT.jar 2>/dev/null | sort -V | tail -1)
+if [ -n "$SNAPSHOT_JAR" ]; then
+  SNAPSHOT_BASE=$(jar_version "$SNAPSHOT_JAR" | sed 's/-SNAPSHOT$//')
+  if [ -z "$JAR" ] || newer_than "$SNAPSHOT_BASE" "$(jar_version "$JAR")"; then
+    echo "Using development build $(basename "$SNAPSHOT_JAR")"
+    JAR="$SNAPSHOT_JAR"
+  else
+    echo "Removed development build $(basename "$SNAPSHOT_JAR"): release $(jar_version "$JAR") replaces it"
+    rm "$SNAPSHOT_JAR"
+  fi
+fi
+if [ -z "$JAR" ]; then
+  echo "No banktivity-sync jar found in $SCRIPT_DIR."
+  echo "Install the GitHub CLI (gh) and re-run — the script will download the latest release automatically."
+  exit 1
+fi
+
+JSON="$SCRIPT_DIR/banktivity-sync.json"
+
+# Use SDKMAN's Java 25, or else its current one; otherwise rely on PATH
+for SDKMAN_JAVA in "$HOME/.sdkman/candidates/java/25-amzn" "$HOME/.sdkman/candidates/java/current"; do
+  if [ -d "$SDKMAN_JAVA" ]; then
+    export JAVA_HOME="$SDKMAN_JAVA"
+    export PATH="$JAVA_HOME/bin:$PATH"
+    break
+  fi
+done
+if ! command -v java &>/dev/null; then
+  echo "Java not found. Install Java 25+ via SDKMAN (https://sdkman.io) or any other method and ensure it is on your PATH."
+  exit 1
+fi
+
+SESSION_FILE="$HOME/.bw_session"
+
+# Load a previously stored session so we don't prompt every run
+if [ -f "$SESSION_FILE" ]; then
+  export BW_SESSION=$(cat "$SESSION_FILE")
+fi
+
+# Check vault status (uses BW_SESSION if set)
+BW_STATUS=$(bw status 2>/dev/null | grep -o '"status":"[^"]*"' | cut -d'"' -f4)
+
+case "$BW_STATUS" in
+  unauthenticated)
+    echo "Not logged in to Bitwarden. Please run: bw login"
+    exit 1
+    ;;
+  locked)
+    echo "Unlocking Bitwarden vault..."
+    export BW_SESSION=$(bw unlock --raw)
+    echo "$BW_SESSION" > "$SESSION_FILE"
+    chmod 600 "$SESSION_FILE"
+    ;;
+  unlocked)
+    ;;
+  *)
+    echo "Could not determine Bitwarden status. Proceeding without unlock."
+    ;;
+esac
+
+# --dry-run is an option of this script, not of the jar, which refuses it. It writes nothing to
+# Banktivity, and its reports to ~/Downloads:
+#   import-plan.md   what would be created in Banktivity, with payee and category, and the prices
+#   dedup-report.md  per account, what is new and what was skipped as already in Banktivity. Not
+#                    with --only=prices
+# Every other option, such as --only=prices or --only=transactions, is passed on to the jar,
+# which refuses the ones it doesn't know.
+REPORTS="$HOME/Downloads"
+ARGS=()
+OWN_JSON=
+OWN_OTP=
+for arg in "$@"; do
+  case "$arg" in
+    --json|--json=*) OWN_JSON=1 ;;
+    --otp-messages|--otp-messages=*) OWN_OTP=1 ;;
+  esac
+  if [ "$arg" = "--dry-run" ]; then
+    ARGS+=("--dedup-report=$REPORTS/dedup-report.md" "--import-plan=$REPORTS/import-plan.md")
+  else
+    ARGS+=("$arg")
+  fi
+done
+
+# What the script adds unless it was given, as the jar refuses an option given twice.
+# --otp-messages: read SMS OTP codes from the Messages app (falls back to the terminal)
+if [ -z "$OWN_JSON" ]; then ARGS+=("--json=$JSON"); fi
+if [ -z "$OWN_OTP" ]; then ARGS+=("--otp-messages"); fi
+
+echo "Running $(basename "$JAR")"
+java -jar "$JAR" "${ARGS[@]}"
