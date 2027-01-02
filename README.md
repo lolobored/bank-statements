@@ -76,7 +76,7 @@ The sites are `metro`, `amex`, `credit mutuel`, `comm bank`, `westpac`, `uob`, `
 ### The rules to remember
 
 - The file is organised by site, and a site is logged in to once.
-- `id` is what the site itself calls the account: its number, or for OCBC its name on the dashboard. Spaces, hyphens and case don't count, so two accounts of a site can't differ only by these.
+- `id` is what the site itself calls the account: its number, or for OCBC its name on the dashboard. Write it exactly as the site shows it. The exceptions are OCBC, which ignores spaces, hyphens and case when it looks for the account, and UOB, which ignores spaces and hyphens. Separately, two accounts of one site can't differ only by spaces, hyphens or case.
 - **`banktivityAccount` means: import this account's transactions.**
 - **`funds` means: write these funds' prices.** It gives Banktivity's symbol for each fund name.
 
