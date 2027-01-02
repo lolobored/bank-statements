@@ -53,6 +53,7 @@ class DirectImporterTest {
     private boolean canImport = true;
     private boolean canImportIncome = true;
     private boolean canImportFees = true;
+    private boolean canImportReinvested = true;
     private boolean open;
     private long nextId = 100;
     private Runnable duringImport = () -> {};
@@ -85,6 +86,11 @@ class DirectImporterTest {
     @Override
     public boolean canImportFees() {
       return canImportFees;
+    }
+
+    @Override
+    public boolean canImportReinvested() {
+      return canImportReinvested;
     }
 
     @Override
@@ -821,6 +827,63 @@ class DirectImporterTest {
     String line = Files.readString(created);
     assertThat(line).contains(",\"paidOut\":true");
     Files.writeString(created, line.replace(",\"paidOut\":true", ""));
+
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.stored).isEmpty();
+  }
+
+  private void planReinvested(String category) {
+    Transaction dividend = tx(14, "30.00", "Regular AMC");
+    var security =
+        NewTransaction.Security.reinvested("EXGR", new BigDecimal("25"), new BigDecimal("1.2"));
+    var line = new NewTransaction.Line("pension", dividend.getAmount(), "Regular AMC", security);
+    plan.addReady(
+        new ImportPlan.Ready(
+            "pension",
+            dividend,
+            new NewTransaction(dividend.getDate(), "Dividend EXGR", null, List.of(line)),
+            category));
+  }
+
+  @Test
+  void aReinvestedDividendWithoutItsCategoryFailsAloneWithoutBeingTried() {
+    planReinvested("Unknown");
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+
+    DirectImporter.Result result = run();
+
+    assertThat(result.created()).isEqualTo(1);
+    assertThat(result.failed())
+        .singleElement()
+        .asString()
+        .contains("Dividend EXGR", "not exactly one category is named Unknown");
+    assertThat(vault.calls).containsExactly(1);
+  }
+
+  @Test
+  void createsAndUndoesAReinvestedDividend() throws Exception {
+    planReinvested("Rent");
+
+    assertThat(run().created()).isEqualTo(1);
+    // the income, although an expense has the same name
+    assertThat(vault.created.get(100L).categoryId()).isNotNull().isNotEqualTo(2L);
+
+    // as Banktivity returns it
+    NewTransaction created = vault.created.get(100L);
+    vault.stored.put(
+        100L,
+        new StoredTransaction(
+            100L,
+            created.date(),
+            created.title(),
+            List.of(
+                new NewTransaction.Line("pension", new BigDecimal("30.00"), null),
+                new NewTransaction.Line("Rent", new BigDecimal("-30.00"), null))));
+    // a version without them wrote no such mark
+    Path file = onlyRun().resolve("created.jsonl");
+    String line = Files.readString(file);
+    assertThat(line).contains(",\"reinvested\":true");
+    Files.writeString(file, line.replace(",\"reinvested\":true", ""));
 
     assertThat(importer.undoLast(imports).finished()).isTrue();
     assertThat(vault.stored).isEmpty();

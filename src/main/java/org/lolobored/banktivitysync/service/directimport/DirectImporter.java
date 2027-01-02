@@ -273,8 +273,8 @@ public class DirectImporter {
       if (r.category() != null) {
         if (categories == null) categories = reader.categories();
         Long id = categoryId(categories, r.category(), r.transaction().getAmount());
-        if (id == null && tx.lines().stream().anyMatch(DirectImporter::isPaidOut)) {
-          // a sale has to be paid out to something
+        if (id == null && tx.lines().stream().anyMatch(DirectImporter::needsCategory)) {
+          // a sale has to be paid out to something, and a reinvested dividend to come from it
           result.failed.add(describe(tx) + ": not exactly one category is named " + r.category());
           continue;
         }
@@ -307,8 +307,9 @@ public class DirectImporter {
     return jobs;
   }
 
-  private static boolean isPaidOut(NewTransaction.Line line) {
-    return line.security() != null && line.security().paidOut();
+  private static boolean needsCategory(NewTransaction.Line line) {
+    NewTransaction.Security security = line.security();
+    return security != null && (security.paidOut() || security.reinvested());
   }
 
   /** All at once, which is fast. If one is refused, one by one, to create the others. */

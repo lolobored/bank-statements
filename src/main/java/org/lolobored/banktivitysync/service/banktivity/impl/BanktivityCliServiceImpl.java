@@ -312,6 +312,11 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     return importHelp().contains("\"Fees\"");
   }
 
+  @Override
+  public boolean canImportReinvested() {
+    return importHelp().contains("reinvested");
+  }
+
   /** Empty when the CLI can't be run. */
   private String importHelp() {
     try {
@@ -407,7 +412,7 @@ public class BanktivityCliServiceImpl implements BanktivityService, BanktivityWr
     if (transaction.lines().size() > 1) return "transfer";
     NewTransaction.Security security = transaction.lines().get(0).security();
     if (security == null) return total.signum() < 0 ? "withdrawal" : "deposit";
-    if (security.units() == null) return "dividend";
+    if (security.units() == null || security.reinvested()) return "dividend";
     if (security.paidOut()) return "sell";
     return total.signum() < 0 ? "buy" : "sell";
   }

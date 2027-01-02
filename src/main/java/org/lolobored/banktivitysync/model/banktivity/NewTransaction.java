@@ -31,6 +31,8 @@ public record NewTransaction(LocalDate date, String title, Long categoryId, List
    * @param paidOut whether a sale paid the transaction's category, such as a fee. This line's
    *     amount is then minus the proceeds, as Banktivity stores it, and the account's cash doesn't
    *     change
+   * @param reinvested whether a dividend of the transaction's category bought these units. This
+   *     line's amount is then what they were worth, and the account's cash doesn't change
    */
   public record Security(
       String symbol,
@@ -38,11 +40,12 @@ public record NewTransaction(LocalDate date, String title, Long categoryId, List
       BigDecimal price,
       BigDecimal fee,
       BigDecimal income,
-      boolean paidOut) {
+      boolean paidOut,
+      boolean reinvested) {
 
     public Security(
         String symbol, BigDecimal units, BigDecimal price, BigDecimal fee, BigDecimal income) {
-      this(symbol, units, price, fee, income, false);
+      this(symbol, units, price, fee, income, false, false);
     }
 
     public Security(String symbol, BigDecimal units, BigDecimal price, BigDecimal fee) {
@@ -50,7 +53,11 @@ public record NewTransaction(LocalDate date, String title, Long categoryId, List
     }
 
     public static Security paidOut(String symbol, BigDecimal units, BigDecimal price) {
-      return new Security(symbol, units, price, BigDecimal.ZERO, null, true);
+      return new Security(symbol, units, price, BigDecimal.ZERO, null, true, false);
+    }
+
+    public static Security reinvested(String symbol, BigDecimal units, BigDecimal price) {
+      return new Security(symbol, units, price, BigDecimal.ZERO, null, false, true);
     }
   }
 }

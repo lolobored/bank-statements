@@ -184,6 +184,19 @@ class InvestmentPlannerTest {
     return trade(Kind.FEE, DAY, "40.00", "1.250", "50.00");
   }
 
+  private static PolicyTrade dividend(String units, String amount) {
+    return new PolicyTrade(
+        POLICY,
+        Kind.REINVESTED_DIVIDEND,
+        "Regular AMC",
+        "EXIN",
+        DAY,
+        dec(units),
+        dec("1.2"),
+        dec(amount),
+        5);
+  }
+
   private static BanktivityTrade existing(int daysAway, String units, String amount) {
     return new BanktivityTrade(DAY.plusDays(daysAway), "exin", dec(units), dec(amount));
   }
@@ -343,5 +356,68 @@ class InvestmentPlannerTest {
     compared(List.of(purchase(), trade(Kind.FEE, DAY.minusDays(2), "40", "1.25", "50")));
 
     assertThat(created()).containsExactly("Policy fee EXIN", "Buy EXIN");
+  }
+
+  @Test
+  void aReinvestedDividendIsAnIncomeThatBoughtUnits() {
+    compared(List.of(dividend("25.000", "30.00")));
+
+    assertThat(plan.getReady())
+        .singleElement()
+        .satisfies(r -> {
+          assertThat(r.category()).isEqualTo("Investment Income");
+          // chooses the income when a category of expenses has the same name
+          assertThat(r.transaction().getAmount()).isEqualTo("30.00");
+          assertThat(r.toCreate())
+              .isEqualTo(
+                  new NewTransaction(
+                      DAY,
+                      "Dividend EXIN",
+                      null,
+                      List.of(
+                          new NewTransaction.Line(
+                              POLICY,
+                              dec("30.00"),
+                              "Regular AMC",
+                              NewTransaction.Security.reinvested(
+                                  "EXIN", dec("25.000"), dec("1.2"))))));
+        });
+    assertThat(plan.toMarkdown())
+        .contains(
+            "| 30.00 | Example Policy | Dividend EXIN | 25.000 | 1.2 | 0 | Investment Income |");
+  }
+
+  /** Banktivity gives its units as added, and its amount as spent. */
+  @Test
+  void aReinvestedDividendThatBanktivityHasIsNotCreated() {
+    compared(List.of(dividend("25.000", "30.00")), existing(5, "25", "-30"));
+    assertThat(plan.getReady()).isEmpty();
+    assertThat(plan.getNotes()).isEmpty();
+
+    compared(List.of(dividend("25.000", "30.00")), existing(6, "25", "-30"));
+    assertThat(created()).containsExactly("Dividend EXIN");
+  }
+
+  @Test
+  void oneOfTwoDividendsOfTheSameDayIsMissing() {
+    compared(
+        List.of(dividend("25.000", "30.00"), dividend("12.500", "15.00")),
+        existing(0, "25", "-30"));
+
+    assertThat(plan.getReady())
+        .singleElement()
+        .satisfies(r -> assertThat(r.transaction().getAmount()).isEqualTo("15.00"));
+  }
+
+  @Test
+  void aReinvestedDividendWithAnotherAmountIsToCheck() {
+    compared(List.of(dividend("25.000", "30.00")), existing(0, "25", "-30.01"));
+
+    assertThat(plan.getReady()).isEmpty();
+    assertThat(plan.getHeldTrades()).isEqualTo(1);
+    assertThat(plan.getNotes().get(TO_CHECK))
+        .singleElement()
+        .asString()
+        .contains("25 units for 30.01");
   }
 }

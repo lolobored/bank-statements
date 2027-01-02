@@ -3,7 +3,10 @@ package org.lolobored.banktivitysync.service.investment;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
-/** What an investment account's rows become in Banktivity. Amounts are the change in its cash. */
+/**
+ * What an investment account's rows become in Banktivity. Amounts are the change in its cash,
+ * unless said otherwise.
+ */
 public sealed interface InvestmentEntry {
 
   String reference();
@@ -68,6 +71,22 @@ public sealed interface InvestmentEntry {
    * @param amount what the units were worth, negative
    */
   record Fee(
+      String reference,
+      String type,
+      LocalDate date,
+      BigDecimal amount,
+      String symbol,
+      BigDecimal units,
+      BigDecimal price)
+      implements InvestmentEntry {}
+
+  /**
+   * A dividend that bought units of its own fund, and never reached the account.
+   *
+   * @param units always positive
+   * @param amount what the units were worth, positive
+   */
+  record ReinvestedDividend(
       String reference,
       String type,
       LocalDate date,
