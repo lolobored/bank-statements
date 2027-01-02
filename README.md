@@ -392,7 +392,7 @@ Great Eastern and Royal London send a code by SMS. `banktivity-sync` reads it fr
 - `otp.sender` on the site: the sender exactly as shown in Messages
 - `otp.keyword`, optionally: a text the SMS contains (case-insensitive). Needed when other messages share the sender: in Singapore, SMS from unregistered overseas senders such as Royal London all arrive as `Likely-SCAM`
 
-The newest unused message from the sender, received in the last 2 minutes, is searched for a 6-digit code. Messages is polled every 2 seconds for up to 3 minutes. The database is opened read-only, only that sender's messages are queried, and message text is never logged.
+The newest unused message from the sender, received since the run started, is searched for a 6-digit code. Messages is polled every 2 seconds for up to 3 minutes. The database is opened read-only, only that sender's messages are queried, and message text is never logged.
 
 Without `otp.sender`, without access to the database, or when no code arrives, the code is asked on the terminal, one site at a time. With `--otp-file` it is read from a file instead: `/tmp/ge-otp.txt` for Great Eastern, `/tmp/rl-otp.txt` for Royal London.
 
