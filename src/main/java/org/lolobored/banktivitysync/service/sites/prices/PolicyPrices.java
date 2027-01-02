@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.Site;
@@ -15,8 +16,6 @@ import org.lolobored.banktivitysync.service.browser.OpenBrowsers;
 import org.lolobored.banktivitysync.service.dividends.DividendRow;
 import org.lolobored.banktivitysync.service.dividends.DividendTable;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
-import org.lolobored.banktivitysync.service.investment.policy.FundTransactionRow;
-import org.lolobored.banktivitysync.service.investment.policy.FundTransactionTable;
 import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
 import org.lolobored.banktivitysync.service.investment.policy.PolicyTransactions;
 import org.lolobored.banktivitysync.service.prices.FundMatcher;
@@ -51,14 +50,14 @@ final class PolicyPrices {
    * Reads the policies in this browser, until it is closed or the thread is interrupted.
    *
    * @param dividends reads those of the policy that was read last. Null at a site without dividends
-   * @param transactions the same for the fund transactions
+   * @param transactions the same for the fund transactions, which each site shows in its own way
    */
   static SiteResult read(
       Site site,
       Wanted wanted,
       PolicyFunds policies,
       Supplier<List<DividendRow>> dividends,
-      Supplier<List<FundTransactionRow>> transactions,
+      Function<Account, PolicyTransactions> transactions,
       WebDriver driver,
       OpenBrowsers openBrowsers,
       ApplicationArguments arguments)
@@ -79,7 +78,7 @@ final class PolicyPrices {
    * from being read.
    *
    * @param dividends reads those of the policy that was read last. Null at a site without dividends
-   * @param transactions the same for the fund transactions
+   * @param transactions the same for the fund transactions, which each site shows in its own way
    * @param stopped whether the run is being stopped: a failure is then no problem of the policy
    * @param keepPage takes a picture of the page a policy failed on, before the next one is opened
    * @throws Exception when stopped, or when no policy could be read
@@ -89,7 +88,7 @@ final class PolicyPrices {
       Wanted wanted,
       PolicyFunds policies,
       Supplier<List<DividendRow>> dividends,
-      Supplier<List<FundTransactionRow>> transactions,
+      Function<Account, PolicyTransactions> transactions,
       BooleanSupplier stopped,
       Runnable keepPage)
       throws Exception {
@@ -144,8 +143,7 @@ final class PolicyPrices {
         steps.put(
             "the fund transactions of " + policy,
             () -> {
-              PolicyTransactions result =
-                  FundTransactionTable.read(account, transactions.get(), LocalDate.now());
+              PolicyTransactions result = transactions.apply(account);
               result.trades().forEach(trade -> logger.info("  {}", trade));
               trades.addAll(result.trades());
               if (!result.toCheck().isEmpty()) {

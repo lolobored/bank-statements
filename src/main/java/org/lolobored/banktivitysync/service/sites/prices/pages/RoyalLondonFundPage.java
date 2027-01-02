@@ -3,12 +3,16 @@ package org.lolobored.banktivitysync.service.sites.prices.pages;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
+import org.lolobored.banktivitysync.service.investment.policy.RoyalLondonTransactionRow;
 import org.lolobored.banktivitysync.service.prices.FundMatcher;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
+import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.support.ui.ExpectedConditions;
@@ -49,6 +53,35 @@ public class RoyalLondonFundPage {
           + "  }"
           + "}"
           + "return result;";
+
+  private static final By TRANSACTIONS_TAB = By.id("MemDetsTabHeader4");
+
+  private static final List<String> TRANSACTION_TITLES =
+      List.of("Date", "Fund", "Type", "Amount (£)", "Price (p)", "Units");
+
+  private static final DateTimeFormatter TYPED_DATE = DateTimeFormatter.ofPattern("dd/MM/uuuu");
+
+  private static final String NO_TRANSACTION = "No transaction information found";
+
+  // The titles are in a table of their own. While the rows load there is none.
+  private static final String EXTRACT_TRANSACTIONS_JS =
+      "var text = function(e) { return e.textContent.replace(/\\s+/g, ' ').trim(); };"
+          + "var all = function(s, e) { return Array.from(e.querySelectorAll(s)); };"
+          + "return {"
+          + "  titles: all('#MemDetsTabPage4 th', document).map(text)"
+          + "    .filter(function(t) { return t; }),"
+          + "  rows: all('#DIVTRN tr', document).map(function(r) { return all('td', r).map(text); })"
+          + "};";
+
+  // Empties the table first, so that the rows read next are those of the new date.
+  private static final String REFRESH_TRANSACTIONS_JS =
+      "var from = document.querySelector('#MemDetsTabPage4 input[name=txtFrmDate]');"
+          + "var refresh = document.querySelector('#MemDetsTabPage4 #refbtn2');"
+          + "if (!from || !refresh) return false;"
+          + "from.value = arguments[0];"
+          + "document.querySelectorAll('#DIVTRN tr').forEach(function(r) { r.remove(); });"
+          + "refresh.click();"
+          + "return true;";
 
   private final WebDriver driver;
   private final WebDriverWait wait;
@@ -133,6 +166,64 @@ public class RoyalLondonFundPage {
     return rows.stream()
         .map(row -> new FundRow((String) row.get("name"), pounds((String) row.get("price"))))
         .toList();
+  }
+
+  /**
+   * The transactions since this date of the policy that {@link #readFunds} left open.
+   *
+   * @throws RuntimeException when the tab is missing or can't be understood
+   */
+  public List<RoyalLondonTransactionRow> readTransactions(LocalDate from) {
+    driver.switchTo().defaultContent();
+    driver.switchTo().frame("frameBody");
+    JavascriptExecutor js = (JavascriptExecutor) driver;
+    List<List<String>> rows;
+    try {
+      WebElement tab = wait.until(ExpectedConditions.presenceOfElementLocated(TRANSACTIONS_TAB));
+      js.executeScript("arguments[0].click();", tab);
+      // the first rows too: coming late, they would be taken for those of the date
+      rows = wait.until(d -> shownTransactions());
+      if (Boolean.TRUE.equals(js.executeScript(REFRESH_TRANSACTIONS_JS, TYPED_DATE.format(from)))) {
+        rows = wait.until(d -> shownTransactions());
+      } else {
+        logger.warn("The start date of the transactions can't be set: reading those shown");
+      }
+    } catch (TimeoutException e) {
+      throw new RuntimeException(
+          "The Transactions tab is missing, didn't load or can't be understood: page structure may"
+              + " have changed.",
+          e);
+    }
+    driver.switchTo().defaultContent();
+
+    // the others have a single cell, with a message
+    List<List<String>> transactions = rows.stream().filter(row -> row.size() != 1).toList();
+    if (transactions.stream().anyMatch(row -> row.size() != 7)) {
+      throw new RuntimeException(
+          "The Transactions tab has a row that can't be understood: page structure may have"
+              + " changed.");
+    }
+    logger.info("Found {} rows on the Transactions tab", transactions.size());
+    return transactions.stream()
+        // the third one is an icon
+        .map(row ->
+            new RoyalLondonTransactionRow(
+                row.get(0), row.get(1), row.get(3), row.get(4), row.get(5), row.get(6)))
+        .toList();
+  }
+
+  /** Null until there are rows, or the message that there are none, under the known titles. */
+  @SuppressWarnings("unchecked")
+  private List<List<String>> shownTransactions() {
+    Map<String, Object> shown =
+        (Map<String, Object>) ((JavascriptExecutor) driver).executeScript(EXTRACT_TRANSACTIONS_JS);
+    if (shown == null || !TRANSACTION_TITLES.equals(shown.get("titles"))) return null;
+    List<List<String>> rows = (List<List<String>>) shown.get("rows");
+    boolean loaded =
+        rows.stream()
+            .anyMatch(row ->
+                row.size() > 1 || (row.size() == 1 && row.get(0).startsWith(NO_TRANSACTION)));
+    return loaded ? rows : null;
   }
 
   /** Prices on this portal are in pence. */

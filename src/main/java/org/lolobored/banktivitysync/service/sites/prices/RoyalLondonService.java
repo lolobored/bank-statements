@@ -1,8 +1,11 @@
 package org.lolobored.banktivitysync.service.sites.prices;
 
 import java.nio.file.Path;
+import java.time.LocalDate;
 import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.browser.OpenBrowsers;
+import org.lolobored.banktivitysync.service.investment.policy.FundTransactionTable;
+import org.lolobored.banktivitysync.service.investment.policy.RoyalLondonTransactionTable;
 import org.lolobored.banktivitysync.service.otp.OtpGate;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.SiteService;
@@ -15,7 +18,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.stereotype.Service;
 
-/** The fund prices of Royal London policies. */
+/** The fund prices and reinvested dividends of Royal London policies. */
 @Service
 public class RoyalLondonService implements SiteService {
 
@@ -44,6 +47,17 @@ public class RoyalLondonService implements SiteService {
     RoyalLondonFundPage fundPage =
         new RoyalLondonFundPage(driver, site.getWaitTime(), driver.getCurrentUrl());
     return PolicyPrices.read(
-        site, wanted, fundPage::readFunds, null, null, driver, openBrowsers, arguments);
+        site,
+        wanted,
+        fundPage::readFunds,
+        null,
+        policy -> {
+          LocalDate today = LocalDate.now();
+          LocalDate from = today.minusDays(FundTransactionTable.MAX_AGE_DAYS);
+          return RoyalLondonTransactionTable.read(policy, fundPage.readTransactions(from), today);
+        },
+        driver,
+        openBrowsers,
+        arguments);
   }
 }

@@ -1,8 +1,10 @@
 package org.lolobored.banktivitysync.service.sites.prices;
 
 import java.nio.file.Path;
+import java.time.LocalDate;
 import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.browser.OpenBrowsers;
+import org.lolobored.banktivitysync.service.investment.policy.FundTransactionTable;
 import org.lolobored.banktivitysync.service.otp.OtpGate;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
 import org.lolobored.banktivitysync.service.sites.SiteService;
@@ -49,7 +51,8 @@ public class GreatEasternService implements SiteService {
         wanted,
         fundPage::readFunds,
         fundPage::readDividends,
-        fundPage::readFundTransactions,
+        policy ->
+            FundTransactionTable.read(policy, fundPage.readFundTransactions(), LocalDate.now()),
         driver,
         openBrowsers,
         arguments);
