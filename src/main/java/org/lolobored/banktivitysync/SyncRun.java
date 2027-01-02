@@ -64,7 +64,7 @@ final class SyncRun {
     /** Says nothing when every purchase and fee of a policy was created, or is in Banktivity. */
     void policyTrades(int notCreated) {
       if (notCreated == 0) return;
-      results.add("Purchases and fees: " + notCreated + " not created, to check by hand");
+      results.add("Policy transactions: " + notCreated + " not created, to check by hand");
     }
 
     void prices(SyncSummary prices) {

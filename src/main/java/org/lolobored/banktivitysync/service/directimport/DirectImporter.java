@@ -18,6 +18,7 @@ import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.banktivity.StoredTransaction;
+import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
@@ -110,10 +111,9 @@ public class DirectImporter {
   /**
    * What would keep an import from writing, to find out before the banks are contacted.
    *
-   * @param policies whether it may create dividends paid into another account and fees paid by
-   *     selling units
+   * @param sitesWithPolicies those with a policy whose transactions may be created
    */
-  public Optional<String> whyNotReady(boolean policies) {
+  public Optional<String> whyNotReady(Set<KnownSite> sitesWithPolicies) {
     if (writer.isOpen()) return Optional.of("Close Banktivity first, then run again");
     try {
       Path vault = writer.vault();
@@ -124,16 +124,22 @@ public class DirectImporter {
         return Optional.of(
             "banktivity-cli can't import transactions: install the version from " + CLI_SOURCE);
       }
-      if (policies && !writer.canImportIncome()) {
+      boolean greatEastern = sitesWithPolicies.contains(KnownSite.GREAT_EASTERN);
+      if (greatEastern && !writer.canImportIncome()) {
         return Optional.of(
             "banktivity-cli can't import dividends paid into another account: install the latest"
                 + " version from "
                 + CLI_SOURCE);
       }
-      if (policies && !writer.canImportFees()) {
+      if (greatEastern && !writer.canImportFees()) {
         return Optional.of(
             "banktivity-cli can't import fees paid by selling units: install the latest version"
                 + " from "
+                + CLI_SOURCE);
+      }
+      if (sitesWithPolicies.contains(KnownSite.ROYAL_LONDON) && !writer.canImportReinvested()) {
+        return Optional.of(
+            "banktivity-cli can't import reinvested dividends: install the latest version from "
                 + CLI_SOURCE);
       }
       return Optional.empty();
@@ -273,8 +279,8 @@ public class DirectImporter {
       if (r.category() != null) {
         if (categories == null) categories = reader.categories();
         Long id = categoryId(categories, r.category(), r.transaction().getAmount());
-        if (id == null && tx.lines().stream().anyMatch(DirectImporter::isPaidOut)) {
-          // a sale has to be paid out to something
+        if (id == null && tx.lines().stream().anyMatch(DirectImporter::needsCategory)) {
+          // a sale has to be paid out to something, and a reinvested dividend to come from it
           result.failed.add(describe(tx) + ": not exactly one category is named " + r.category());
           continue;
         }
@@ -307,8 +313,9 @@ public class DirectImporter {
     return jobs;
   }
 
-  private static boolean isPaidOut(NewTransaction.Line line) {
-    return line.security() != null && line.security().paidOut();
+  private static boolean needsCategory(NewTransaction.Line line) {
+    NewTransaction.Security security = line.security();
+    return security != null && (security.paidOut() || security.reinvested());
   }
 
   /** All at once, which is fast. If one is refused, one by one, to create the others. */

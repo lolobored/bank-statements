@@ -96,13 +96,16 @@ public class ImportPlan {
     return heldCredits;
   }
 
-  /** Notes a purchase, sale or fee of a policy that is left out, for the user to check. */
+  /**
+   * Notes a purchase, fee or reinvested dividend of a policy that is left out, for the user to
+   * check.
+   */
   public void holdTrade(String banktivityAccount, String text) {
     note("Not created, to check by hand: " + banktivityAccount, text);
     heldTrades++;
   }
 
-  /** How many purchases, sales and fees of policies were left out. */
+  /** How many transactions read on the sites of policies were left out. */
   public int getHeldTrades() {
     return heldTrades;
   }

@@ -966,4 +966,41 @@ class BanktivityCliServiceImplTest {
         });
     assertThat(calls.get(0)).containsSequence("securities", "trades", "--start-date", "2026-11-01");
   }
+
+  @Test
+  void importsAReinvestedDividend() throws IOException {
+    NewTransaction dividend =
+        new NewTransaction(
+            LocalDate.of(2026, 12, 31),
+            "Dividend EXGR",
+            12L,
+            List.of(
+                new NewTransaction.Line(
+                    "pension",
+                    new BigDecimal("30"),
+                    "Regular AMC",
+                    NewTransaction.Security.reinvested(
+                        "EXGR", new BigDecimal("25"), new BigDecimal("1.2")))));
+
+    JsonNode file = imported(List.of(dividend), "[{\"id\":7}]", new ArrayList<>());
+
+    assertThat(file)
+        .isEqualTo(
+            new ObjectMapper()
+                .readTree(
+                    """
+                    [{"date":"2026-12-31","title":"Dividend EXGR","transaction_type":"dividend",
+                      "line_items":[{"account_name":"pension","amount":30,"cleared":true,
+                        "details":"Regular AMC","match":"new",
+                        "security":{"symbol":"EXGR","shares":25,"price_per_share":1.2,"fee":0}},
+                       {"account_id":12,"amount":-30}]}]
+                    """));
+  }
+
+  @Test
+  void knowsWhetherTheCliCanImportReinvestedDividends() {
+    String help = "USAGE: transactions import --file <file>";
+    assertThat(recording(help + " A reinvested dividend has").canImportReinvested()).isTrue();
+    assertThat(recording(help).canImportReinvested()).isFalse();
+  }
 }

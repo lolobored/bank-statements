@@ -42,6 +42,13 @@ class ConfigValidationServiceImplTest {
        "funds": {"Example Fund": "GLEX"}}\
       """;
 
+  /** A Royal London policy whose reinvested dividends are imported. */
+  private static final String PENSION =
+      """
+      {"id": "0123456789", "type": "investment", "banktivityAccount": "life insurance",
+       "funds": {"Example Fund": "GLEX"}, "transactionFunds": {"Short Name": "GLEX"}}\
+      """;
+
   private final FakeBanktivity banktivity = new FakeBanktivity();
   private final ConfigValidationServiceImpl service = new ConfigValidationServiceImpl(banktivity);
 
@@ -264,11 +271,55 @@ class ConfigValidationServiceImplTest {
   }
 
   @Test
-  void royalLondonTransactionsAreNotSupported() throws Exception {
-    assertThat(problems(site("royal london", INVESTMENT)))
+  void aRoyalLondonPolicyWithABanktivityAccount() throws Exception {
+    assertThat(problems(site("royal london", PENSION))).isEmpty();
+  }
+
+  @Test
+  void aRoyalLondonPolicyNeedsTheNamesOfItsTransactions() throws Exception {
+    assertThat(problems(site("royal london", POLICY)))
         .singleElement()
         .asString()
-        .contains("transactions are only supported for OCBC");
+        .contains("\"life insurance\" needs \"transactionFunds\"")
+        .doesNotContain("0123456789");
+  }
+
+  @Test
+  void transactionFundsAreOnlyForRoyalLondonPoliciesThatAreImported() throws Exception {
+    String pricesOnly = PENSION.replace("\"banktivityAccount\": \"life insurance\",", "");
+
+    for (String json : List.of(site("great eastern", PENSION), site("royal london", pricesOnly))) {
+      assertThat(problems(json))
+          .singleElement()
+          .asString()
+          .contains(
+              "\"transactionFunds\" only applies to a royal london policy with a"
+                  + " \"banktivityAccount\"");
+    }
+  }
+
+  @Test
+  void transactionFundsAreCheckedLikeFunds() throws Exception {
+    assertThat(problems(site("royal london", PENSION.replace("\"GLEX\"}}", "\"\"}}"))))
+        .singleElement()
+        .asString()
+        .contains("\"transactionFunds\" has an empty name or symbol");
+    assertThat(problems(site("royal london", PENSION.replace("\"GLEX\"}}", "\"TYPO\"}}"))))
+        .singleElement()
+        .asString()
+        .contains("symbol \"TYPO\" of fund \"Short Name\" does not exist");
+  }
+
+  @Test
+  void aRoyalLondonPolicyHasNoImportFromNorLoanAccount() throws Exception {
+    String account =
+        PENSION.replace(
+            "\"funds\"",
+            "\"importFrom\": \"2027-01-01\", \"loanAccount\": \"ocbc loan\", \"funds\"");
+
+    assertThat(problems(site("royal london", account)))
+        .hasSize(2)
+        .allMatch(p -> p.contains("only applies to an OCBC investment account"));
   }
 
   @Test

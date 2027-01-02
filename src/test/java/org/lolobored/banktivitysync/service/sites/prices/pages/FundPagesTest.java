@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -13,6 +15,7 @@ import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -21,9 +24,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.lolobored.banktivitysync.service.dividends.DividendRow;
 import org.lolobored.banktivitysync.service.investment.policy.FundTransactionRow;
+import org.lolobored.banktivitysync.service.investment.policy.RoyalLondonTransactionRow;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
+import org.openqa.selenium.NoSuchElementException;
 import org.openqa.selenium.TimeoutException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebDriver.Navigation;
@@ -247,5 +252,109 @@ class FundPagesTest {
     assertThatThrownBy(() -> greatEasternTransactionsOf(new Object[] {null}))
         .isInstanceOf(RuntimeException.class)
         .hasMessageContaining("Fund Transaction Records");
+  }
+
+  private static final List<String> TITLES =
+      List.of("Date", "Fund", "Type", "Amount (£)", "Price (p)", "Units");
+
+  private static final List<String> DIVIDEND =
+      List.of("31/12/2026", "Fund A", "", "Regular AMC", "30.00", "120.00", "25.000");
+
+  private static final List<String> NO_TRANSACTION =
+      List.of("No transaction information found for the selected criteria");
+
+  @SafeVarargs
+  private static Map<String, Object> tab(List<String> titles, List<String>... rows) {
+    return Map.of("titles", titles, "rows", List.of(rows));
+  }
+
+  /** The tab as it is first shown, whether its dates could be set, and the tab after that. */
+  private List<RoyalLondonTransactionRow> royalLondonTransactionsOf(Object... scriptResults) {
+    when(js.executeScript(anyString(), any(Object[].class)))
+        // the click on the tab
+        .thenReturn(null, scriptResults);
+    return royalLondon().readTransactions(LocalDate.of(2026, 11, 3));
+  }
+
+  @Test
+  void royalLondonTransactions() {
+    // no title yet, then no row yet; none for the site's own dates; then no row yet
+    assertThat(
+            royalLondonTransactionsOf(
+                tab(List.of()),
+                tab(TITLES),
+                tab(TITLES, NO_TRANSACTION),
+                true,
+                tab(TITLES),
+                tab(TITLES, DIVIDEND, List.of("For more information, click"))))
+        .containsExactly(
+            new RoyalLondonTransactionRow(
+                "31/12/2026", "Fund A", "Regular AMC", "30.00", "120.00", "25.000"));
+  }
+
+  @Test
+  void royalLondonTransactionsStartAtTheGivenDate() {
+    royalLondonTransactionsOf(tab(TITLES, DIVIDEND), true, tab(TITLES, DIVIDEND));
+
+    verify(js).executeScript(contains("txtFrmDate"), eq("03/11/2026"));
+  }
+
+  @Test
+  void royalLondonWithoutTransactions() {
+    assertThat(
+            royalLondonTransactionsOf(
+                tab(TITLES, DIVIDEND), true, tab(TITLES, NO_TRANSACTION, List.of("For more"))))
+        .isEmpty();
+  }
+
+  @Test
+  void royalLondonTransactionsWithoutADateField() {
+    // those shown may not go back far enough
+    assertThatThrownBy(() -> royalLondonTransactionsOf(tab(TITLES, DIVIDEND), false))
+        .hasMessageContaining("Transactions tab");
+  }
+
+  @Test
+  void royalLondonLogsNoPolicyNumber(CapturedOutput output) throws Exception {
+    when(js.executeScript(anyString(), any(Object[].class)))
+        .thenReturn(Map.of("funds", List.of(row("Fund A", "100"))));
+    listing("0123456789");
+
+    royalLondon().readFunds("0123456789");
+
+    assertThat(output).contains("Found 1 fund rows").doesNotContain("0123456789");
+  }
+
+  @Test
+  void royalLondonTransactionsThatNeverLoad() {
+    assertThatThrownBy(() -> royalLondonTransactionsOf(tab(TITLES)))
+        .hasMessageContaining("Transactions tab");
+    assertThatThrownBy(() -> royalLondonTransactionsOf(tab(TITLES, DIVIDEND), true, tab(TITLES)))
+        .hasMessageContaining("Transactions tab");
+  }
+
+  @Test
+  void royalLondonTransactionsWithOtherTitles() {
+    List<String> swapped = List.of("Date", "Fund", "Type", "Price (p)", "Amount (£)", "Units");
+
+    assertThatThrownBy(() -> royalLondonTransactionsOf(tab(swapped, DIVIDEND)))
+        .hasMessageContaining("Transactions tab");
+  }
+
+  @Test
+  void royalLondonTransactionsWithOtherCells() {
+    Map<String, Object> shown = tab(TITLES, DIVIDEND, DIVIDEND.subList(0, 6));
+
+    assertThatThrownBy(() -> royalLondonTransactionsOf(shown, true, shown))
+        .hasMessageContaining("Transactions tab");
+  }
+
+  @Test
+  void royalLondonWithoutATransactionsTab() {
+    when(driver.findElement(By.id("MemDetsTabHeader4")))
+        .thenThrow(new NoSuchElementException("no such element"));
+
+    assertThatThrownBy(() -> royalLondon().readTransactions(LocalDate.of(2026, 11, 3)))
+        .hasMessageContaining("Transactions tab");
   }
 }

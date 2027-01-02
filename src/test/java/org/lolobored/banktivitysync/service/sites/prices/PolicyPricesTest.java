@@ -18,17 +18,21 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.model.config.Site;
 import org.lolobored.banktivitysync.service.browser.OpenBrowsers;
 import org.lolobored.banktivitysync.service.config.ConfigReader;
 import org.lolobored.banktivitysync.service.dividends.DividendRow;
 import org.lolobored.banktivitysync.service.dividends.PolicyDividend;
 import org.lolobored.banktivitysync.service.investment.policy.FundTransactionRow;
+import org.lolobored.banktivitysync.service.investment.policy.FundTransactionTable;
 import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
+import org.lolobored.banktivitysync.service.investment.policy.PolicyTransactions;
 import org.lolobored.banktivitysync.service.prices.FundPrice;
 import org.lolobored.banktivitysync.service.prices.FundRow;
 import org.lolobored.banktivitysync.service.sites.SiteResult;
@@ -103,7 +107,7 @@ class PolicyPricesTest {
       Wanted wanted,
       PolicyPrices.PolicyFunds policies,
       Supplier<List<DividendRow>> dividends,
-      Supplier<List<FundTransactionRow>> transactions)
+      Function<Account, PolicyTransactions> transactions)
       throws Exception {
     return PolicyPrices.read(
         site,
@@ -378,6 +382,11 @@ class PolicyPricesTest {
   }
 
   /** Fee, unknown type and unreadable row. */
+  private PolicyTransactions transactionsOf(Account policy, int count) {
+    return FundTransactionTable.read(
+        policy, transactionsOfTheOpenPolicy().subList(0, count), LocalDate.now());
+  }
+
   private List<FundTransactionRow> transactionsOfTheOpenPolicy() {
     String date = LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM uuuu", Locale.ENGLISH));
     return List.of(
@@ -397,7 +406,7 @@ class PolicyPricesTest {
             new Wanted(true, true),
             policy -> bondAndGrowth(),
             List::of,
-            this::transactionsOfTheOpenPolicy);
+            policy -> transactionsOf(policy, 3));
 
     assertThat(result.prices()).hasSize(2);
     assertThat(result.trades()).singleElement().extracting(PolicyTrade::symbol).isEqualTo("exgr");
@@ -418,7 +427,7 @@ class PolicyPricesTest {
             PRICES,
             policy -> bondAndGrowth(),
             List::of,
-            () -> {
+            policy -> {
               throw new AssertionError("fund transactions were read");
             });
 
@@ -434,7 +443,7 @@ class PolicyPricesTest {
             new Wanted(true, true),
             policy -> bondAndGrowth(),
             () -> dividendsOfTheOpenPolicy().subList(0, 1),
-            () -> {
+            policy -> {
               throw new IllegalStateException("no table for P-22");
             });
 
@@ -456,7 +465,7 @@ class PolicyPricesTest {
             () -> {
               throw new IllegalStateException("no table");
             },
-            () -> transactionsOfTheOpenPolicy().subList(0, 1));
+            policy -> transactionsOf(policy, 1));
 
     assertThat(result.trades()).hasSize(1);
     assertThat(result.problems()).hasSize(1);
@@ -477,7 +486,7 @@ class PolicyPricesTest {
             new Wanted(true, false),
             policy -> bondAndGrowth(),
             List::of,
-            () -> transactionsOfTheOpenPolicy().subList(0, 2));
+            policy -> transactionsOf(policy, 2));
 
     assertThat(result.trades()).hasSize(2);
     assertThat(result.toCheck().get("life insurance")).hasSize(2);

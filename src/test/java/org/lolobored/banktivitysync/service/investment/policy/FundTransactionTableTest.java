@@ -40,7 +40,7 @@ class FundTransactionTableTest {
     return policy;
   }
 
-  private static FundTransactionTable.Result read(FundTransactionRow... rows) {
+  private static PolicyTransactions read(FundTransactionRow... rows) {
     return FundTransactionTable.read(policy(Map.of(FUND, "EXIN")), List.of(rows), TODAY);
   }
 
@@ -58,7 +58,7 @@ class FundTransactionTableTest {
         5);
   }
 
-  private static void assertNothing(FundTransactionTable.Result result) {
+  private static void assertNothing(PolicyTransactions result) {
     assertThat(result.trades()).isEmpty();
     assertThat(result.toCheck()).isEmpty();
     assertThat(result.problems()).isEmpty();
@@ -66,7 +66,7 @@ class FundTransactionTableTest {
 
   @Test
   void aFeeIsReadWhenTheTextsTouch() {
-    FundTransactionTable.Result result = read(FEE);
+    PolicyTransactions result = read(FEE);
 
     assertThat(result.trades())
         .containsExactly(trade(Kind.FEE, "Policy Fee", 14, "40.00", "1.250", "50.00"));
@@ -76,7 +76,7 @@ class FundTransactionTableTest {
 
   @Test
   void aPurchaseIsReadWithThousandsAndLineBreaks() {
-    FundTransactionTable.Result result =
+    PolicyTransactions result =
         read(
             row(
                 "10001-Net Investment\u00a0Premium--\n   example  Income Fund",
@@ -92,7 +92,7 @@ class FundTransactionTableTest {
 
   @Test
   void unitsAreRoundedSoTheyCanBeSlightlyOff() {
-    FundTransactionTable.Result result =
+    PolicyTransactions result =
         read(
             row(
                 "10001-Net Investment Premium--" + FUND,
@@ -112,7 +112,7 @@ class FundTransactionTableTest {
 
   @Test
   void anUnknownTypeIsToCheck() {
-    FundTransactionTable.Result result =
+    PolicyTransactions result =
         read(row("10001-Fund Switch--" + FUND, "16 Dec 2026", "1.250 SGD480.00", "600.00 SGD"));
 
     assertThat(result.trades()).isEmpty();
@@ -141,7 +141,7 @@ class FundTransactionTableTest {
         "10001-Policy Fee--Example Growth Fund | 14 Dec 2026 | 1.250 SGD40.00 | 50.00 SGD",
       })
   void whatCannotBeReadIsAProblem(String type, String date, String units, String amount) {
-    FundTransactionTable.Result result = read(row(type, date, units, amount), FEE);
+    PolicyTransactions result = read(row(type, date, units, amount), FEE);
 
     assertThat(result.trades()).hasSize(1);
     assertThat(result.toCheck()).isEmpty();
@@ -150,7 +150,7 @@ class FundTransactionTableTest {
 
   @Test
   void aFundWithSeveralSymbolsIsAProblem() {
-    FundTransactionTable.Result result =
+    PolicyTransactions result =
         FundTransactionTable.read(
             policy(Map.of(FUND, "EXIN", "EXAMPLE INCOME FUND", "OTHER")), List.of(FEE), TODAY);
 
@@ -211,7 +211,7 @@ class FundTransactionTableTest {
 
   @Test
   void thePolicyNumberIsNeverShown() {
-    FundTransactionTable.Result result =
+    PolicyTransactions result =
         read(
             row("1-Fund Switch--Fund " + NUMBER, "16 Dec 2026", "1.250 SGD480.00", NUMBER),
             row("1-Policy Fee--Fund " + NUMBER, "16 Dec 2026", "1.250 SGD40.00", "50.00 SGD"),

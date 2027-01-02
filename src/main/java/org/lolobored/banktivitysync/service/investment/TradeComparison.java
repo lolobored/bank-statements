@@ -24,7 +24,7 @@ record TradeComparison(List<PolicyTrade> missing, List<Doubt> unclear) {
 
   record Doubt(PolicyTrade trade, BanktivityTrade entry) {}
 
-  /** Units have 2 decimals, and Banktivity stores them as binary floats. */
+  /** Units have 2 or 3 decimals, and Banktivity stores them as binary floats. */
   private static final BigDecimal SAME_UNITS = new BigDecimal("0.005");
 
   private record Pair(int trade, BanktivityTrade entry, long days) {}
@@ -64,7 +64,7 @@ record TradeComparison(List<PolicyTrade> missing, List<Doubt> unclear) {
         long days = Math.abs(ChronoUnit.DAYS.between(trade.date(), entry.date()));
         if (days <= trade.dateTolerance()
             && trade.symbol().equalsIgnoreCase(entry.symbol())
-            && entry.units().signum() == (trade.kind() == Kind.PURCHASE ? 1 : -1)
+            && entry.units().signum() == (trade.kind() == Kind.FEE ? -1 : 1)
             && agree.test(trade, entry)) {
           pairs.add(new Pair(i, entry, days));
         }

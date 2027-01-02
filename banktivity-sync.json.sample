@@ -75,13 +75,17 @@
     ]
   },
 
-  // Prices only. "id" is the policy number
+  // Prices, and reinvested dividends into "banktivityAccount" (leave it and "transactionFunds" out
+  // for prices only). "id" is the policy number.
+  // "funds" has the names of the Investments tab, "transactionFunds" those of the Transactions tab
   "royal london": {
     "bitwarden": "Royal London",
     "otp": { "sender": "Likely-SCAM", "keyword": "one-time security code" },
     "accounts": [
       { "id": "9876543210", "type": "investment",
-        "funds": { "Example Pension Fund": "rlex" } }
+        "banktivityAccount": "pension",
+        "funds": { "Example Pension Fund": "rlex" },
+        "transactionFunds": { "Example Pension": "rlex" } }
     ]
   },
 

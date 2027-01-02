@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import org.lolobored.banktivitysync.model.Transaction;
 import org.lolobored.banktivitysync.model.banktivity.Category;
 import org.lolobored.banktivitysync.model.banktivity.NewTransaction;
 import org.lolobored.banktivitysync.model.banktivity.StoredTransaction;
+import org.lolobored.banktivitysync.model.config.KnownSite;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityException;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityService;
 import org.lolobored.banktivitysync.service.banktivity.BanktivityWriter;
@@ -53,6 +55,7 @@ class DirectImporterTest {
     private boolean canImport = true;
     private boolean canImportIncome = true;
     private boolean canImportFees = true;
+    private boolean canImportReinvested = true;
     private boolean open;
     private long nextId = 100;
     private Runnable duringImport = () -> {};
@@ -85,6 +88,11 @@ class DirectImporterTest {
     @Override
     public boolean canImportFees() {
       return canImportFees;
+    }
+
+    @Override
+    public boolean canImportReinvested() {
+      return canImportReinvested;
     }
 
     @Override
@@ -522,47 +530,47 @@ class DirectImporterTest {
 
   @Test
   void readyOnlyWhenBanktivityIsClosedAndTheVaultIsThere() throws Exception {
-    assertThat(importer.whyNotReady(false)).isEmpty();
+    assertThat(importer.whyNotReady(Set.of())).isEmpty();
 
     vault.open = true;
-    assertThat(importer.whyNotReady(false)).get().asString().contains("Close Banktivity");
+    assertThat(importer.whyNotReady(Set.of())).get().asString().contains("Close Banktivity");
 
     vault.open = false;
     Files.delete(temp.resolve("Test.bank8/StoreContent/core.sql"));
     Files.delete(temp.resolve("Test.bank8/StoreContent"));
     Files.delete(temp.resolve("Test.bank8"));
-    assertThat(importer.whyNotReady(false)).get().asString().contains("Test.bank8");
+    assertThat(importer.whyNotReady(Set.of())).get().asString().contains("Test.bank8");
   }
 
   @Test
   void notReadyWithoutTheImportCommand() {
     vault.canImport = false;
 
-    assertThat(importer.whyNotReady(false)).get().asString().contains("banktivity-cli");
+    assertThat(importer.whyNotReady(Set.of())).get().asString().contains("banktivity-cli");
   }
 
   @Test
   void onlyARunWithDividendsNeedsTheirSupport() {
-    assertThat(importer.whyNotReady(true)).isEmpty();
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN))).isEmpty();
 
     vault.canImportIncome = false;
 
-    assertThat(importer.whyNotReady(true))
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN)))
         .get()
         .asString()
         .contains("banktivity-cli can't import dividends paid into another account");
-    assertThat(importer.whyNotReady(false)).isEmpty();
+    assertThat(importer.whyNotReady(Set.of())).isEmpty();
   }
 
   @Test
   void onlyARunWithPoliciesNeedsTheSupportForFees() {
     vault.canImportFees = false;
 
-    assertThat(importer.whyNotReady(true))
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN)))
         .get()
         .asString()
         .contains("banktivity-cli can't import fees paid by selling units");
-    assertThat(importer.whyNotReady(false)).isEmpty();
+    assertThat(importer.whyNotReady(Set.of())).isEmpty();
   }
 
   @Test
@@ -824,5 +832,77 @@ class DirectImporterTest {
 
     assertThat(importer.undoLast(imports).finished()).isTrue();
     assertThat(vault.stored).isEmpty();
+  }
+
+  private void planReinvested(String category) {
+    Transaction dividend = tx(14, "30.00", "Regular AMC");
+    var security =
+        NewTransaction.Security.reinvested("EXGR", new BigDecimal("25"), new BigDecimal("1.2"));
+    var line = new NewTransaction.Line("pension", dividend.getAmount(), "Regular AMC", security);
+    plan.addReady(
+        new ImportPlan.Ready(
+            "pension",
+            dividend,
+            new NewTransaction(dividend.getDate(), "Dividend EXGR", null, List.of(line)),
+            category));
+  }
+
+  @Test
+  void aReinvestedDividendWithoutItsCategoryFailsAloneWithoutBeingTried() {
+    planReinvested("Unknown");
+    plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
+
+    DirectImporter.Result result = run();
+
+    assertThat(result.created()).isEqualTo(1);
+    assertThat(result.failed())
+        .singleElement()
+        .asString()
+        .contains("Dividend EXGR", "not exactly one category is named Unknown");
+    assertThat(vault.calls).containsExactly(1);
+  }
+
+  @Test
+  void createsAndUndoesAReinvestedDividend() throws Exception {
+    planReinvested("Rent");
+
+    assertThat(run().created()).isEqualTo(1);
+    // the income, although an expense has the same name
+    assertThat(vault.created.get(100L).categoryId()).isNotNull().isNotEqualTo(2L);
+
+    // as Banktivity returns it
+    NewTransaction created = vault.created.get(100L);
+    vault.stored.put(
+        100L,
+        new StoredTransaction(
+            100L,
+            created.date(),
+            created.title(),
+            List.of(
+                new NewTransaction.Line("pension", new BigDecimal("30.00"), null),
+                new NewTransaction.Line("Rent", new BigDecimal("-30.00"), null))));
+    // a version without them wrote no such mark
+    Path file = onlyRun().resolve("created.jsonl");
+    String line = Files.readString(file);
+    assertThat(line).contains(",\"reinvested\":true");
+    Files.writeString(file, line.replace(",\"reinvested\":true", ""));
+
+    assertThat(importer.undoLast(imports).finished()).isTrue();
+    assertThat(vault.stored).isEmpty();
+  }
+
+  @Test
+  void eachSiteNeedsTheSupportForItsOwnPolicies() {
+    vault.canImportReinvested = false;
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN))).isEmpty();
+    assertThat(importer.whyNotReady(Set.of(KnownSite.GREAT_EASTERN, KnownSite.ROYAL_LONDON)))
+        .get()
+        .asString()
+        .contains("banktivity-cli can't import reinvested dividends");
+
+    vault.canImportReinvested = true;
+    vault.canImportIncome = false;
+    vault.canImportFees = false;
+    assertThat(importer.whyNotReady(Set.of(KnownSite.ROYAL_LONDON))).isEmpty();
   }
 }

@@ -15,6 +15,9 @@ import org.lolobored.banktivitysync.service.rules.ImportPlan;
 /** The dividends of every site: how they are found, and what they become in Banktivity. */
 public interface DividendService {
 
+  /** Banktivity's category of dividends. */
+  String INCOME_CATEGORY = "Investment Income";
+
   /**
    * @param policies the policies that have a Banktivity account
    * @param statements everything downloaded, before duplicate detection

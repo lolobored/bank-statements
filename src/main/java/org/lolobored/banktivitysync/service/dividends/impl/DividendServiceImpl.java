@@ -36,8 +36,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class DividendServiceImpl implements DividendService {
 
-  private static final String CATEGORY = "Investment Income";
-
   private final Logger logger = LoggerFactory.getLogger(DividendServiceImpl.class);
 
   /**
@@ -289,7 +287,7 @@ public class DividendServiceImpl implements DividendService {
             account,
             tx,
             new NewTransaction(tx.getDate(), "Dividend " + symbol, null, lines),
-            CATEGORY));
+            INCOME_CATEGORY));
   }
 
   /**

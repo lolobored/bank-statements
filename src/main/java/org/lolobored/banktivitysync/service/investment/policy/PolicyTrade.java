@@ -4,7 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 
 /**
- * Units a policy bought or sold. Units, price and amount are always positive.
+ * Units a policy got or sold. Units, price and amount are always positive.
  *
  * @param banktivityAccount the policy's account in Banktivity
  * @param type the insurer's name for it
@@ -25,7 +25,9 @@ public record PolicyTrade(
     /** Paid with the account's cash. */
     PURCHASE,
     /** Paid by selling units, whose proceeds never reach the account. */
-    FEE
+    FEE,
+    /** Units bought with a dividend that never reached the account. */
+    REINVESTED_DIVIDEND
   }
 
   @Override

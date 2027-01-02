@@ -73,6 +73,14 @@ public enum KnownSite {
   }
 
   /**
+   * Whether the site's investment accounts are policies, which never get the other side of a bank's
+   * transfer.
+   */
+  public boolean hasPolicies() {
+    return this == GREAT_EASTERN || this == ROYAL_LONDON;
+  }
+
+  /**
    * Whether the site's dividends are paid into a bank account, so that a policy's own transactions
    * are never downloaded.
    */

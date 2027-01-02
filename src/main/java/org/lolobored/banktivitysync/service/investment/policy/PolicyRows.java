@@ -1,16 +1,19 @@
 package org.lolobored.banktivitysync.service.investment.policy;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.lolobored.banktivitysync.model.config.Account;
 import org.lolobored.banktivitysync.service.prices.FundMatcher;
 import org.lolobored.banktivitysync.utils.Failures;
@@ -50,16 +53,33 @@ public final class PolicyRows {
     }
   }
 
-  /** The different symbols configured for the fund of this full name. */
-  public static List<String> symbols(Account policy, String fund) {
+  /** Null unless the text is a positive number or 0. */
+  public static BigDecimal number(String text) {
+    String digits = withoutSpaces(text);
+    return digits.matches(NUMBER) ? new BigDecimal(digits.replace(",", "")) : null;
+  }
+
+  /** The different symbols that these funds have for the one of this full name. */
+  public static List<String> symbols(Map<String, String> funds, String fund) {
     String wanted = FundMatcher.normalized(fund);
     Set<String> known = new HashSet<>();
-    return policy.getFunds().entrySet().stream()
+    return funds.entrySet().stream()
         .filter(entry -> FundMatcher.normalized(entry.getKey()).equals(wanted))
         .map(Map.Entry::getValue)
         // Banktivity finds a symbol whatever its case
         .filter(symbol -> known.add(symbol.toLowerCase(Locale.ROOT)))
         .toList();
+  }
+
+  /** A problem with a row, which shows the texts of its cells. */
+  public static String problem(Account policy, String what, String... cells) {
+    return policy.describeInvestment()
+        + ": "
+        + what
+        + ": "
+        + Arrays.stream(cells)
+            .map(cell -> "[" + shown(cell, policy) + "]")
+            .collect(Collectors.joining(" "));
   }
 
   /** A text of the page, as a problem may show it. */

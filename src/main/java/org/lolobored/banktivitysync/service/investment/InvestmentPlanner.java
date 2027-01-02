@@ -14,6 +14,7 @@ import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Buy;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Categorised;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Dividend;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Fee;
+import org.lolobored.banktivitysync.service.investment.InvestmentEntry.ReinvestedDividend;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Sell;
 import org.lolobored.banktivitysync.service.investment.InvestmentEntry.Transfer;
 import org.lolobored.banktivitysync.service.investment.policy.PolicyTrade;
@@ -58,8 +59,8 @@ public class InvestmentPlanner {
   }
 
   /**
-   * Adds the purchases and fees of policies that Banktivity doesn't have. They don't go through
-   * duplicate detection, which compares cash: a fee moves none.
+   * Adds the purchases, fees and reinvested dividends of policies that Banktivity doesn't have.
+   * They don't go through duplicate detection, which compares cash: most of them move none.
    *
    * @param existing Banktivity's trades by account, for every account of these trades
    */
@@ -99,6 +100,9 @@ public class InvestmentPlanner {
       case FEE ->
           new InvestmentEntry.Fee(
               null, t.type(), t.date(), amount, t.symbol(), t.units(), t.price());
+      case REINVESTED_DIVIDEND ->
+          new InvestmentEntry.ReinvestedDividend(
+              null, t.type(), t.date(), t.amount(), t.symbol(), t.units(), t.price());
     };
   }
 
@@ -136,6 +140,14 @@ public class InvestmentPlanner {
               "Policy fee " + f.symbol(),
               "Fees",
               NewTransaction.Security.paidOut(f.symbol(), f.units(), f.price()));
+      case ReinvestedDividend r ->
+          ready(
+              plan,
+              account,
+              tx,
+              "Dividend " + r.symbol(),
+              DividendService.INCOME_CATEGORY,
+              NewTransaction.Security.reinvested(r.symbol(), r.units(), r.price()));
       case Categorised c -> ready(plan, account, tx, c.type(), c.category(), null);
       case Transfer t when t.otherAccount() != null -> {
         BigDecimal other = t.amount().negate();
