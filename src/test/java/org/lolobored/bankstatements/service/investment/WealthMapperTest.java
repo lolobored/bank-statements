@@ -81,7 +81,7 @@ class WealthMapperTest {
   @Test
   void aTransferIsLeftToBePaired() {
     assertThat(map(cash("REF4", DAY, "Transfer", null, "-50")).entries())
-        .containsExactly(new Transfer("REF4", LocalDate.parse(DAY), dec("-50"), null));
+        .containsExactly(new Transfer("REF4", "Transfer", LocalDate.parse(DAY), dec("-50"), null));
   }
 
   @Test
@@ -95,9 +95,10 @@ class WealthMapperTest {
     LocalDate day = LocalDate.parse(DAY);
     assertThat(result.entries())
         .containsExactly(
-            new Categorised("REF5", day, dec("-3.21"), "Investment loan interest"),
-            new Categorised("REF5", day, dec("-1.50"), "Fees"),
-            new Transfer("REF5", day, dec("-400"), "ocbc loan"));
+            new Categorised(
+                "REF5", "Int-Pmt on Loan", day, dec("-3.21"), "Investment loan interest"),
+            new Categorised("REF5", "Redemption Fee", day, dec("-1.50"), "Fees"),
+            new Transfer("REF5", "Loan Principal Repayment", day, dec("-400"), "ocbc loan"));
   }
 
   @Test
@@ -138,7 +139,12 @@ class WealthMapperTest {
   void interestHasOneCategoryWhateverItsSign(String amount) {
     assertThat(map(cash("REF9", DAY, "Interest Paid or Received", null, amount)).entries())
         .containsExactly(
-            new Categorised("REF9", LocalDate.parse(DAY), dec(amount), "Interest Paid"));
+            new Categorised(
+                "REF9",
+                "Interest Paid or Received",
+                LocalDate.parse(DAY),
+                dec(amount),
+                "Interest Paid"));
   }
 
   @ParameterizedTest

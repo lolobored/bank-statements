@@ -257,6 +257,11 @@ class ConfigValidationServiceImplTest {
     }
 
     @Override
+    public org.lolobored.bankstatements.model.banktivity.InvestmentPosition position(String name) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
     public Set<String> accountNames() {
       calls++;
       if (failure != null) throw failure;

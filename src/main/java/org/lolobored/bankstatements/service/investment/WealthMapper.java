@@ -39,7 +39,7 @@ public final class WealthMapper {
   public record Result(
       List<InvestmentEntry> entries, List<WealthRow> renewals, List<Skipped> toReport) {}
 
-  private final Map<String, String> symbolByFund = new LinkedHashMap<>();
+  private final Map<String, String> funds;
   private final String loanAccount;
   private final LocalDate importFrom;
 
@@ -48,7 +48,7 @@ public final class WealthMapper {
   private final List<Skipped> toReport = new ArrayList<>();
 
   private WealthMapper(Map<String, String> funds, String loanAccount, LocalDate importFrom) {
-    funds.forEach((fund, symbol) -> symbolByFund.put(normalize(fund), symbol));
+    this.funds = funds;
     this.loanAccount = loanAccount;
     this.importFrom = importFrom;
   }
@@ -150,12 +150,14 @@ public final class WealthMapper {
 
   private void transfer(WealthRow row, String otherAccount) {
     entries.add(
-        new InvestmentEntry.Transfer(row.reference(), row.date(), row.amount(), otherAccount));
+        new InvestmentEntry.Transfer(
+            row.reference(), typeOf(row), row.date(), row.amount(), otherAccount));
   }
 
   private void categorise(WealthRow row, String category) {
     entries.add(
-        new InvestmentEntry.Categorised(row.reference(), row.date(), row.amount(), category));
+        new InvestmentEntry.Categorised(
+            row.reference(), typeOf(row), row.date(), row.amount(), category));
   }
 
   /** One row has the units and their price, the other the cash, which is lower by the fee. */
@@ -205,7 +207,21 @@ public final class WealthMapper {
   }
 
   private String symbol(WealthRow row) {
-    return symbolByFund.get(normalize(row.fund()));
+    return symbol(funds, row.fund());
+  }
+
+  /** Banktivity's symbol for a fund, whatever its case and spaces, or null. */
+  static String symbol(Map<String, String> funds, String fund) {
+    String wanted = normalize(fund);
+    return funds.entrySet().stream()
+        .filter(e -> normalize(e.getKey()).equals(wanted))
+        .map(Map.Entry::getValue)
+        .findFirst()
+        .orElse(null);
+  }
+
+  private static String typeOf(WealthRow row) {
+    return row.type().replaceAll("\\s+", " ").trim();
   }
 
   private void report(WealthRow row, String reason) {

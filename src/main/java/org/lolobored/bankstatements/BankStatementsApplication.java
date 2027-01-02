@@ -30,6 +30,9 @@ import org.lolobored.bankstatements.service.dedup.DedupReport;
 import org.lolobored.bankstatements.service.dedup.TransactionDeduplicationService;
 import org.lolobored.bankstatements.service.directimport.DirectImporter;
 import org.lolobored.bankstatements.service.filter.StatementsFilterService;
+import org.lolobored.bankstatements.service.investment.HoldingsComparison;
+import org.lolobored.bankstatements.service.investment.InvestmentPlanner;
+import org.lolobored.bankstatements.service.investment.WealthDownload;
 import org.lolobored.bankstatements.service.rules.CategorizationService;
 import org.lolobored.bankstatements.service.rules.Categorizer;
 import org.lolobored.bankstatements.service.rules.ImportPlan;
@@ -362,6 +365,16 @@ public class BankStatementsApplication implements ApplicationRunner {
         if (currency != null) s.setCurrency(currency);
       });
 
+      // by Banktivity account; the steps below only keep the transactions
+      Map<String, WealthDownload> wealth = new LinkedHashMap<>();
+      Map<String, Map<String, String>> funds = new HashMap<>();
+      for (Statement s : statements) {
+        if (s.getWealth() == null) continue;
+        Account account = investmentAccount(banks, s.getAccountNumber());
+        wealth.put(account.getBanktivityAccount(), s.getWealth());
+        funds.put(account.getBanktivityAccount(), account.getFunds());
+      }
+
       statements =
           statementsFilterService.filterStatements(statements, startingDate, accountReplacements);
 
@@ -374,22 +387,93 @@ public class BankStatementsApplication implements ApplicationRunner {
       }
 
       ImportPlan plan =
-          importPlan(args, statements, accountSettings, unreadableAccounts(dedupReport));
+          importPlan(
+              args,
+              statements,
+              accountSettings,
+              unreadableAccounts(dedupReport),
+              cashAccounts(banks));
+      wealth.forEach((account, download) ->
+          download
+              .rows()
+              .toReport()
+              .forEach(skipped -> {
+                String note = skipped.reason() + ": " + skipped.row();
+                plan.note("Not created, to check by hand: " + account, note);
+                logger.warn("Not created in [{}]: {}", account, note);
+              }));
       enabledAccounts(banks).stream()
           .filter(a -> !plan.getItemsByAccount().containsKey(a))
           .forEach(plan::notDownloaded);
       if (dryRun) {
+        compareHoldings(wealth, funds)
+            .forEach((account, differences) ->
+                differences.forEach(d ->
+                    plan.note(
+                        "OCBC's holdings and Banktivity, before this import: " + account, d)));
         writeReport(args, "import-plan", plan.toMarkdown());
         logger.info("Dry run: nothing was written to Banktivity");
       } else {
         succeeded =
             importIntoBanktivity(plan, accountSettings, dedupReport, importDirectory(args))
                 && unreadableAccounts(dedupReport).isEmpty();
+        compareHoldings(wealth, funds);
       }
     } finally {
       FileUtils.deleteDirectory(downloads.toFile());
     }
     if (!succeeded) System.exit(1);
+  }
+
+  private static Account investmentAccount(List<Bank> banks, String accountNumber) {
+    return banks.stream()
+        .filter(Bank::isEnabled)
+        .flatMap(b -> b.getAccounts().stream())
+        .filter(a -> Account.INVESTMENT.equals(a.getType()))
+        .filter(a -> accountNumber.equals(a.getAccountId()))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  /**
+   * By investment account, the account its cash most likely comes from: the only debit account of
+   * the same bank. Both are names in Banktivity.
+   */
+  static Map<String, String> cashAccounts(List<Bank> banks) {
+    Map<String, String> cashAccounts = new HashMap<>();
+    for (Bank bank : banks) {
+      if (!bank.isEnabled() || bank.getAccounts() == null) continue;
+      List<String> debit =
+          bank.getAccounts().stream()
+              .filter(a -> Account.DEBIT.equals(a.getType()))
+              .map(Account::getBanktivityAccount)
+              .toList();
+      if (debit.size() != 1) continue;
+      bank.getAccounts().stream()
+          .filter(a -> Account.INVESTMENT.equals(a.getType()))
+          .forEach(a -> cashAccounts.put(a.getBanktivityAccount(), debit.get(0)));
+    }
+    return cashAccounts;
+  }
+
+  /** The differences by Banktivity account, which are logged too. */
+  private Map<String, List<String>> compareHoldings(
+      Map<String, WealthDownload> wealth, Map<String, Map<String, String>> funds) {
+    Map<String, List<String>> result = new LinkedHashMap<>();
+    wealth.forEach((account, download) -> {
+      List<String> differences;
+      try {
+        differences =
+            HoldingsComparison.differences(
+                download, banktivityService.position(account), funds.get(account));
+      } catch (BanktivityException e) {
+        differences = List.of("Could not be compared: " + e.getMessage());
+      }
+      if (differences.isEmpty()) logger.info("[{}] agrees with OCBC's holdings", account);
+      differences.forEach(d -> logger.warn("[{}] differs from OCBC's holdings: {}", account, d));
+      result.put(account, differences);
+    });
+    return result;
   }
 
   private void writeReport(ApplicationArguments args, String option, String content)
@@ -462,9 +546,12 @@ public class BankStatementsApplication implements ApplicationRunner {
         .forEach(a ->
             dateTolerance.put(
                 a.getBanktivityAccount(),
-                a.getDateTolerance() != null
-                    ? a.getDateTolerance()
-                    : TransactionDeduplicationService.DEFAULT_DATE_TOLERANCE));
+                // found again by its exact date only, so a transfer has to keep that one
+                Account.INVESTMENT.equals(a.getType())
+                    ? Integer.valueOf(0)
+                    : a.getDateTolerance() != null
+                        ? a.getDateTolerance()
+                        : TransactionDeduplicationService.DEFAULT_DATE_TOLERANCE));
     Map<Transaction, String> warnings = possibleDuplicates(dedupReport);
 
     DirectImporter.Result result =
@@ -493,7 +580,8 @@ public class BankStatementsApplication implements ApplicationRunner {
       ApplicationArguments args,
       List<Statement> statements,
       Map<String, Account> accountSettings,
-      Set<String> excludedAccounts) {
+      Set<String> excludedAccounts,
+      Map<String, String> cashAccounts) {
     Map<Statement, String> banktivityAccountOf = new LinkedHashMap<>();
     for (Statement statement : statements) {
       Account account = accountSettings.get(statement.getAccountNumber());
@@ -528,7 +616,14 @@ public class BankStatementsApplication implements ApplicationRunner {
           plan.account(banktivityAccount, statement.getCurrency());
           statement
               .getTransactions()
-              .forEach(tx -> plan.add(banktivityAccount, tx, categorizer.suggest(tx.getLabel())));
+              .forEach(tx -> {
+                if (tx.getInvestment() != null) {
+                  InvestmentPlanner.add(
+                      plan, banktivityAccount, tx, cashAccounts.get(banktivityAccount));
+                } else {
+                  plan.add(banktivityAccount, tx, categorizer.suggest(tx.getLabel()));
+                }
+              });
         });
         ScheduleMatcher.match(
             plan,

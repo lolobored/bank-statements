@@ -8,12 +8,25 @@ public sealed interface InvestmentEntry {
 
   String reference();
 
+  /** OCBC's name for the kind of row. */
+  String type();
+
   LocalDate date();
 
   BigDecimal amount();
 
+  /** Kept in the import record, to recognise the entry: the reference alone isn't unique. */
+  default String details() {
+    return ((reference() == null ? "" : reference()) + " " + type()).trim();
+  }
+
   record Dividend(String reference, LocalDate date, BigDecimal amount, String symbol)
-      implements InvestmentEntry {}
+      implements InvestmentEntry {
+    @Override
+    public String type() {
+      return "Dividends";
+    }
+  }
 
   /**
    * @param units always positive
@@ -27,14 +40,21 @@ public sealed interface InvestmentEntry {
       BigDecimal units,
       BigDecimal price,
       BigDecimal fee)
-      implements InvestmentEntry {}
+      implements InvestmentEntry {
+    @Override
+    public String type() {
+      return "SELL";
+    }
+  }
 
   /**
    * @param otherAccount null when it has to be found among the other downloads
    */
-  record Transfer(String reference, LocalDate date, BigDecimal amount, String otherAccount)
+  record Transfer(
+      String reference, String type, LocalDate date, BigDecimal amount, String otherAccount)
       implements InvestmentEntry {}
 
-  record Categorised(String reference, LocalDate date, BigDecimal amount, String category)
+  record Categorised(
+      String reference, String type, LocalDate date, BigDecimal amount, String category)
       implements InvestmentEntry {}
 }

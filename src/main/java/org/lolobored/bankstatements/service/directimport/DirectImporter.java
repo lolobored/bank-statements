@@ -213,6 +213,20 @@ public class DirectImporter {
         jobs.add(single(account.getKey(), tx, s.payee(), categoryId, reasons));
       }
     }
+    for (ImportPlan.Ready r : plan.getReady()) {
+      List<String> reasons = new ArrayList<>();
+      if (warnings.get(r.transaction()) != null) {
+        reasons.add("maybe a duplicate: " + warnings.get(r.transaction()));
+      }
+      NewTransaction tx = r.toCreate();
+      if (r.category() != null) {
+        if (categories == null) categories = reader.categories();
+        Long id = categoryId(categories, r.category(), r.transaction().getAmount());
+        if (id == null) reasons.add("no category: not exactly one is named " + r.category());
+        tx = new NewTransaction(tx.date(), tx.title(), id, tx.lines());
+      }
+      jobs.add(new Job(tx, reasons));
+    }
     for (ImportPlan.Transfer t : plan.getTransfers()) {
       LocalDate date = dateForBoth(t, dateTolerance);
       if (date == null) {

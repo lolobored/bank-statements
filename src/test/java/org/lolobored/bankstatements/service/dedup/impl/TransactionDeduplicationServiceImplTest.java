@@ -39,6 +39,31 @@ class TransactionDeduplicationServiceImplTest {
   }
 
   @Test
+  void anInvestmentEntryNeedsTheSameReferenceTypeAndDate() {
+    LocalDate day = LocalDate.of(2027, 1, 15);
+    Transaction tx = tx(day, "7.00", "REF1 Dividends");
+    tx.setInvestment(
+        new org.lolobored.bankstatements.service.investment.InvestmentEntry.Dividend(
+            "REF1", day, tx.getAmount(), "EXMPL"));
+    BigDecimal amount = new BigDecimal("7.0");
+
+    assertThat(
+            service.isNearDuplicate(
+                tx, new BanktivityEntry(day, amount, "x", "REF1 Dividends"), 5, 0.85))
+        .isTrue();
+    assertThat(
+            service.isNearDuplicate(
+                tx, new BanktivityEntry(day, amount, "x", "REF2 Dividends"), 5, 0.85))
+        .isFalse();
+    assertThat(
+            service.isNearDuplicate(
+                tx, new BanktivityEntry(day.plusDays(1), amount, "x", "REF1 Dividends"), 5, 0.85))
+        .isFalse();
+    assertThat(service.isNearDuplicate(tx, new BanktivityEntry(day, amount, "x", null), 5, 0.85))
+        .isFalse();
+  }
+
+  @Test
   void differentAmountIsNotDuplicate() {
     Transaction tx = tx(LocalDate.of(2026, 1, 1), "-50.00", "UBER EATS");
     var historical = historical("2026-01-01", "-49.00", "uber eats");
@@ -465,6 +490,11 @@ class TransactionDeduplicationServiceImplTest {
     @Override
     public List<org.lolobored.bankstatements.model.banktivity.ScheduledTransaction>
         scheduledTransactions() {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public org.lolobored.bankstatements.model.banktivity.InvestmentPosition position(String name) {
       throw new UnsupportedOperationException();
     }
 

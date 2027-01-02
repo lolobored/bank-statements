@@ -177,6 +177,37 @@ class DirectImporterTest {
   }
 
   @Test
+  void createsAndUndoesInvestmentEntries() {
+    Transaction fee = tx(20, "-1.50", "REF5 Redemption Fee");
+    NewTransaction toCreate =
+        new NewTransaction(
+            fee.getDate(),
+            "Redemption Fee",
+            null,
+            List.of(new NewTransaction.Line("funds", fee.getAmount(), fee.getLabel())));
+    plan.addReady(new ImportPlan.Ready("funds", fee, toCreate, "Groceries"));
+    Transaction sold = tx(21, "1045", "REF2 SELL");
+    var security =
+        new NewTransaction.Security(
+            "EXMPL", new BigDecimal("100"), new BigDecimal("10.5"), new BigDecimal("5"));
+    NewTransaction sale =
+        new NewTransaction(
+            sold.getDate(),
+            "Sell EXMPL",
+            null,
+            List.of(new NewTransaction.Line("funds", sold.getAmount(), sold.getLabel(), security)));
+    plan.addReady(new ImportPlan.Ready("funds", sold, sale, null));
+
+    assertThat(run().created()).isEqualTo(2);
+    assertThat(vault.created.values())
+        .containsExactly(
+            new NewTransaction(fee.getDate(), "Redemption Fee", 1L, toCreate.lines()), sale);
+
+    importer.undoLast(imports);
+    assertThat(vault.stored).isEmpty();
+  }
+
+  @Test
   void importsEverythingAtOnce() throws Exception {
     plan(CARD, tx(20, "-1", "A"), "a", "Groceries");
     plan(CARD, tx(21, "-2", "B"), "b", "Groceries");

@@ -308,6 +308,108 @@ class BanktivityCliServiceImplTest {
   }
 
   @Test
+  void importsInvestments() throws IOException {
+    LocalDate day = LocalDate.of(2027, 1, 15);
+    var sale =
+        new NewTransaction.Security(
+            "EXMPL", new BigDecimal("100"), new BigDecimal("10.5"), new BigDecimal("5"));
+    var income = new NewTransaction.Security("EXMPL", null, null, null);
+    JsonNode file =
+        imported(
+            List.of(
+                new NewTransaction(
+                    day,
+                    "Sell EXMPL",
+                    null,
+                    List.of(
+                        new NewTransaction.Line(
+                            "funds", new BigDecimal("1045"), "REF2 SELL", sale))),
+                new NewTransaction(
+                    day,
+                    "Dividend EXMPL",
+                    null,
+                    List.of(
+                        new NewTransaction.Line(
+                            "funds", new BigDecimal("7"), "REF1 Dividends", income))),
+                new NewTransaction(
+                    day,
+                    "Loan Drawdown",
+                    null,
+                    List.of(
+                        new NewTransaction.Line(
+                            "funds", new BigDecimal("400"), "REF5 Loan Drawdown"),
+                        new NewTransaction.Line("loan", new BigDecimal("-400"), null)))),
+            "[{\"id\":7},{\"id\":8},{\"id\":9}]",
+            new ArrayList<>());
+
+    assertThat(file)
+        .isEqualTo(
+            new ObjectMapper()
+                .readTree(
+                    """
+                    [{"date":"2027-01-15","title":"Sell EXMPL","transaction_type":"sell",
+                      "line_items":[{"account_name":"funds","amount":1045,"cleared":true,
+                        "details":"REF2 SELL","match":"new",
+                        "security":{"symbol":"EXMPL","shares":100,"price_per_share":10.5,"fee":5}}]},
+                     {"date":"2027-01-15","title":"Dividend EXMPL","transaction_type":"dividend",
+                      "line_items":[{"account_name":"funds","amount":7,"cleared":true,
+                        "details":"REF1 Dividends","match":"new","security":{"symbol":"EXMPL"}}]},
+                     {"date":"2027-01-15","title":"Loan Drawdown","transaction_type":"transfer",
+                      "line_items":[{"account_name":"funds","amount":400,"cleared":true,
+                        "details":"REF5 Loan Drawdown","match":"new"},
+                       {"account_name":"loan","amount":-400,"cleared":false}]}]
+                    """));
+  }
+
+  @Test
+  void aTradeListedWithoutItsCashGetsItFromTheTrades() {
+    BanktivityCliServiceImpl service =
+        configured(command -> {
+          calls.add(command);
+          if (command.get(0).endsWith("sqlite3")) return "[]";
+          if (command.contains("trades")) {
+            return "[{\"id\":3,\"accountName\":\"funds\",\"amount\":1045.0}]";
+          }
+          String transaction =
+              """
+              {"date":"2027-01-15","id":3,"title":"Sell",
+               "lineItems":[{"accountAmount":0,"accountName":"funds","id":5},
+                            {"accountAmount":0,"accountName":"","id":6}]}
+              """;
+          return command.contains("get") ? transaction : "[" + transaction + "]";
+        });
+    service.configure("cli", "/tmp/Test.bank8");
+    LocalDate day = LocalDate.of(2027, 1, 15);
+
+    assertThat(service.findEntries("funds", day, day, Set.of()))
+        .singleElement()
+        .satisfies(e -> assertThat(e.amount()).isEqualByComparingTo("1045"));
+    assertThat(service.lines("funds", day).get(0).amount()).isEqualByComparingTo("1045");
+    assertThat(service.find(3).orElseThrow().lines().get(0).amount()).isEqualByComparingTo("1045");
+    // read once for all of them
+    assertThat(calls.stream().filter(c -> c.contains("trades"))).hasSize(1);
+  }
+
+  @Test
+  void positionOnlyHasTheAccountsOwnUnits() {
+    BanktivityCliServiceImpl service =
+        configured(command ->
+            command.contains("balance")
+                ? "{\"balance\":12.3}"
+                : """
+                [{"accountName":"funds","symbol":"EXMPL","shares":100.5},
+                 {"accountName":"other","symbol":"EXMPL","shares":7}]
+                """);
+    service.configure("cli", "/tmp/Test.bank8");
+
+    var position = service.position("funds");
+
+    assertThat(position.cash()).isEqualByComparingTo("12.30");
+    assertThat(position.unitsBySymbol()).containsOnlyKeys("EXMPL");
+    assertThat(position.unitsBySymbol().get("EXMPL")).isEqualByComparingTo("100.5");
+  }
+
+  @Test
   void importsWithTheBankTextClearedAndNew() throws IOException {
     List<Long> ids = new ArrayList<>();
 
